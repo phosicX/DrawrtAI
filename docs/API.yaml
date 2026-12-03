@@ -1,0 +1,19 @@
+api:
+  - id: "001"
+    name: drawrtAI_prompt
+    model: deepseek-v4.1-flash
+    base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
+    api_key: DRAWRTAI_PROMPT_KEY
+    description: 负责根据普通模式用户传来的内容进行撰写提示词
+
+  - id: "002"
+    name: drawrtAI_review
+    model: deepseek-v4.1-flash
+    base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
+    api_key: DRAWRTAI_REVIEW_KEY
+    description: 负责审查提示词/图像是否不合规
+
+  - id: "003"
+    name: comfyUI_local_api
+    base_url: 127.0.0.1:8188
+    description: 负责本机ComfyUI生图

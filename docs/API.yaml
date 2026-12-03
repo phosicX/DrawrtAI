@@ -15,5 +15,5 @@ api:
 
   - id: "003"
     name: comfyUI_local_api
-    base_url: 127.0.0.1:8188
+    base_url: 172.16.191.27:8188
     description: 负责本机ComfyUI生图

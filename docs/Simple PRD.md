@@ -8,7 +8,7 @@
 
 截止时间：2026-12-24
 
-开发者：phosicX, q-u123, 1OvO1666, 3543824173
+开发者：phosicX, q-u123, 1OvO1666, zhaonaozi
 
 
 
@@ -65,7 +65,7 @@
 
 
 ## 本机模型分类
-E:\AI-Generation\stable-diffusion-webui-1.10.1\models\Stable-diffusion
+E:\AI-Generation\stable-diffusion-webui-1.10.1\models\Stable-diffusion1`
 
 ### Anima
 - [Anima_base-v1.0](https://civitai.red/models/2458426/anima) (anim)
@@ -80,6 +80,9 @@ E:\AI-Generation\stable-diffusion-webui-1.10.1\models\Stable-diffusion
 ### SD1
 - [Counterfeit_v3.0](https://civitai.red/models/4468/counterfeit-v30) (anim)
 - [MajicMIX-realistic_v7](https://civitai.red/models/43331/majicmix-realistic) (realistic)
+
+
+> *Anima模型生图需使用（Unet）工作流，配专属clip和vae。其余模型使用（Merge）工作流*
 
 
 

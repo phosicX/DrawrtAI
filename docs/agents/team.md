@@ -8,7 +8,7 @@ never from the folder, never from IP, never from the Windows account.
 | `phosicX` | phosicX | repo admin, ComfyUI host, ADR/审核 | 有 ComfyUI + 全部模型；局域网 `172.16.191.27:8188` |
 | `q-u123` | q-u123 | 待分配 | 无本地 ComfyUI，走 `COMFY_BASE_URL` |
 | `1OvO1666` | 1OvO1666 | 待分配 | 同上 |
-| `3543824173` | 3543824173 | 待分配 | 同上 |
+| `zhaonaozi` | zhaonaozi | 待分配 | 同上 |
 
 Rules:
 

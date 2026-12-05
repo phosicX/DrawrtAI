@@ -11,7 +11,7 @@ api:
     model: deepseek-v4.1-flash
     base_url: https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1
     api_key: DRAWRTAI_REVIEW_KEY
-    description: 负责审查提示词/图像是否不合规
+    description: 负责审查用户提示词是否不合规（只读文本；图片审核在本地 L2 完成，不外传）
 
   - id: "003"
     name: comfyUI_local_api

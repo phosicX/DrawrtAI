@@ -1,0 +1,88 @@
+model:
+  - model_directory: E:\AI-Generation\stable-diffusion-webui-1.10.1\models
+  - notes: Anima_base-v1.0模型生图需使用(Unet)工作流, 配专属clip和vae。其余模型使用(Merge)工作流
+
+  - type: Anima
+    resolutions:            # 白名单；Anima 仅实测过 1024×1024，其它待测
+      - { width: 1024, height: 1024 }
+    models:
+      - name: Anima_base-v1.0
+        clip: anima_baseV10_txt
+        vae: qwenImage_qwenImageVAE
+        web_url: https://civitai.red/models/2458426/anima
+        def_para:
+          steps: 25
+          cfg: 6
+          sampler_name: euler_ancestral
+          scheduler: normal
+          denoise: 1
+        paint_style: anim
+        
+
+  - type: Illustrious (IL)
+    resolutions:
+      - { width: 1024, height: 1024 }
+      - { width: 832, height: 1216 }
+      - { width: 1216, height: 832 }
+    models:
+      - name: WAI-illustrious_v17.0
+        web_url: https://civitai.red/models/827184/wai-illustrious-sdxl
+        def_para:
+          steps: 25
+          cfg: 6
+          sampler_name: euler_ancestral
+          scheduler: normal
+          denoise: 1
+        paint_style: anim
+
+  - type: SDXL (XL)
+    resolutions:
+      - { width: 1024, height: 1024 }
+      - { width: 832, height: 1216 }
+      - { width: 1216, height: 832 }
+    models:
+      - name: AnythingXL_XL
+        web_url: https://civitai.red/models/9409/or-anything-xl
+        def_para:
+          steps: 25
+          cfg: 6
+          sampler_name: euler_ancestral
+          scheduler: normal
+          denoise: 1
+        paint_style: anim
+
+      - name: JuggernautXL_Ragnarok
+        web_url: https://civitai.red/models/133005/juggernaut-xl
+        def_para:
+          steps: 25
+          cfg: 6
+          sampler_name: euler_ancestral
+          scheduler: normal
+          denoise: 1
+        paint_style: realistic
+
+  - type: SD1.5 (SD1)
+    resolutions:            # SD1.5 原生分辨率，别拉到 1024
+      - { width: 512, height: 512 }
+      - { width: 512, height: 768 }
+      - { width: 768, height: 512 }
+    models:
+      - name: Counterfeit_v3.0
+        web_url: https://civitai.red/models/4468/counterfeit-v30
+        def_para:
+          steps: 25
+          cfg: 6
+          sampler_name: dpmpp_2m
+          scheduler: karras
+          denoise: 1
+        paint_style: anim
+      
+      - name: MajicMIX-realistic_v7
+        web_url: https://civitai.red/models/43331/majicmix-realistic
+        def_para:
+          steps: 25
+          cfg: 6
+          sampler_name: dpmpp_2m
+          scheduler: karras
+          denoise: 1
+        paint_style: realistic

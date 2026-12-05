@@ -1,0 +1,208 @@
+{
+  "1": {
+    "inputs": {
+      "ckpt_name": "Anima_base-v1.0.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "Checkpoint加载器（简易）"
+    }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "anima_baseV10_txt.safetensors",
+      "type": "stable_diffusion",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP"
+    }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "qwenImage_qwenImageVAE.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE"
+    }
+  },
+  "4": {
+    "inputs": {
+      "seed": 0,
+      "steps": 25,
+      "cfg": 6,
+      "sampler_name": "euler_ancestral",
+      "scheduler": "normal",
+      "denoise": 1,
+      "model": [
+        "1",
+        0
+      ],
+      "positive": [
+        "5",
+        0
+      ],
+      "negative": [
+        "6",
+        0
+      ],
+      "latent_image": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "K采样器"
+    }
+  },
+  "5": {
+    "inputs": {
+      "text": "",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP文本编码"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP文本编码"
+    }
+  },
+  "7": {
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "空Latent图像"
+    }
+  },
+  "8": {
+    "inputs": {
+      "samples": [
+        "4",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码"
+    }
+  },
+  "10": {
+    "inputs": {
+      "model": "nudenet.onnx"
+    },
+    "class_type": "NudenetModelLoader",
+    "_meta": {
+      "title": "Nudenet Model Loader"
+    }
+  },
+  "11": {
+    "inputs": {
+      "image": "censored.jpg"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像"
+    }
+  },
+  "12": {
+    "inputs": {
+      "censor_method": "image",
+      "min_score": 0.3,
+      "blocks": 3,
+      "block_count_scaling": "fixed",
+      "overlay_strength": 1,
+      "full_image_overlay": true,
+      "nudenet_model": [
+        "10",
+        0
+      ],
+      "image": [
+        "8",
+        0
+      ],
+      "filtered_labels": [
+        "14",
+        0
+      ],
+      "overlay_image": [
+        "11",
+        0
+      ],
+      "alpha_mask": [
+        "11",
+        1
+      ]
+    },
+    "class_type": "ApplyNudenet",
+    "_meta": {
+      "title": "Apply Nudenet"
+    }
+  },
+  "14": {
+    "inputs": {
+      "FEMALE_GENITALIA_COVERED": false,
+      "FACE_FEMALE": false,
+      "BUTTOCKS_EXPOSED": true,
+      "FEMALE_BREAST_EXPOSED": true,
+      "FEMALE_GENITALIA_EXPOSED": true,
+      "MALE_BREAST_EXPOSED": true,
+      "ANUS_EXPOSED": true,
+      "FEET_EXPOSED": false,
+      "BELLY_COVERED": false,
+      "FEET_COVERED": false,
+      "ARMPITS_COVERED": false,
+      "ARMPITS_EXPOSED": false,
+      "FACE_MALE": false,
+      "BELLY_EXPOSED": false,
+      "MALE_GENITALIA_EXPOSED": true,
+      "ANUS_COVERED": false,
+      "FEMALE_BREAST_COVERED": false,
+      "BUTTOCKS_COVERED": false
+    },
+    "class_type": "FilterdLabel",
+    "_meta": {
+      "title": "Filtered Labels"
+    }
+  },
+  "15": {
+    "inputs": {
+      "filename_prefix": "ComfyUI",
+      "format": "png",
+      "format.bit_depth": "8-bit",
+      "format.input_color_space": "sRGB",
+      "images": [
+        "12",
+        0
+      ]
+    },
+    "class_type": "SaveImageAdvanced",
+    "_meta": {
+      "title": "保存图像（高级）"
+    }
+  }
+}

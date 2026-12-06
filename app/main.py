@@ -66,9 +66,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
+    async def handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
         # 八码里没有"内部错误"：生成侧不可用统一按 E_COMFY_DOWN 上报，绝不裸抛 500。
-        logger.exception("unhandled error: %s", type(exc).__name__)
+        # 为什么 v0.1 不新增 E_INTERNAL、以及日志如何区分故障类型，见 ADR-0004。
+        logger.exception(
+            "unhandled error at %s %s: %s",
+            request.method,
+            request.url.path,
+            type(exc).__name__,
+        )
         error = ApiError(ErrorCode.E_COMFY_DOWN, "服务内部错误，请稍后重试")
         return JSONResponse(status_code=error.http_status, content=error.to_payload())
 

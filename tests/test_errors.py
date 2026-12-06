@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 import pytest
@@ -11,6 +12,9 @@ from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ERROR_SPECS, ApiError, ErrorCode, catalogue
 from app.main import create_app
 from app.models.api import GenerateRequest
+from app.services.queue import TaskService
+from app.services.workflow import WorkflowTemplateError
+from tests.helpers import wait_for_terminal
 
 # 期望值来自 issue #1 的 Implementation Decisions，不来自实现本身。
 EXPECTED_HTTP_STATUS: dict[str, int] = {
@@ -73,15 +77,43 @@ def test_contract_document_lists_the_same_codes() -> None:
     assert dict(rows) == {code: str(status) for code, status in EXPECTED_HTTP_STATUS.items()}
 
 
-def test_unexpected_service_error_returns_stable_json(settings: Settings, monkeypatch) -> None:
-    """§5：不许裸抛 500；未预期异常也要落成八码之一（八码里没有内部错误，用 E_COMFY_DOWN）。"""
+def test_contract_document_points_internal_errors_to_adr_0004() -> None:
+    """ADR-0004：维持八码，内部错误由 E_COMFY_DOWN 兜底；契约表必须指向这篇 ADR。"""
+
+    doc = (REPO_ROOT / "docs" / "api.md").read_text(encoding="utf-8")
+    comfy_row = next(
+        line for line in doc.splitlines() if line.startswith("| `E_COMFY_DOWN` |")
+    )
+    assert "内部错误" in comfy_row
+    assert "ADR-0004" in comfy_row
+
+    adr = REPO_ROOT / "docs" / "adr" / "0004-internal-errors-use-comfy-down.md"
+    assert adr.is_file()
+
+
+def _generate_and_wait(client: TestClient, *, timeout: float = 10.0) -> tuple[dict, str]:
+    """提交一个最简任务并轮询到终态，返回任务 JSON 与任务号。"""
+
+    submitted = client.post("/api/generate", json={"prompt": "x"})
+    assert submitted.status_code == 202, submitted.text
+    task_id = submitted.json()["task_id"]
+    return wait_for_terminal(client, task_id, timeout), task_id
+
+
+def test_unexpected_service_error_returns_stable_json(
+    settings: Settings, monkeypatch, caplog
+) -> None:
+    """ADR-0004：未预期异常落成八码之一（E_COMFY_DOWN），堆栈只进日志、不进响应体。"""
 
     app = create_app(settings)
 
     def boom(_request: GenerateRequest) -> None:
         raise RuntimeError("boom")
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with (
+        caplog.at_level(logging.ERROR, logger="drawrtai"),
+        TestClient(app, raise_server_exceptions=False) as client,
+    ):
         monkeypatch.setattr(client.app.state.runtime.tasks, "submit", boom)
         response = client.post("/api/generate", json={"prompt": "x"})
 
@@ -89,3 +121,65 @@ def test_unexpected_service_error_returns_stable_json(settings: Settings, monkey
     assert response.json() == {
         "error": {"code": "E_COMFY_DOWN", "message": "服务内部错误，请稍后重试"}
     }
+    # 客户端拿不到内部细节；排查靠服务端日志里的请求位置与异常类型。
+    assert "boom" not in response.text
+    assert "unhandled error at POST /api/generate: RuntimeError" in caplog.text
+
+
+def test_unexpected_worker_error_fails_task_as_comfy_down(
+    settings: Settings, monkeypatch, caplog
+) -> None:
+    """ADR-0004：worker 意外异常 → 任务 failed + E_COMFY_DOWN；堆栈只进日志。"""
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("internal secret")
+
+    monkeypatch.setattr("app.services.queue.build_workflow", boom)
+
+    app = create_app(settings)
+    with (
+        caplog.at_level(logging.ERROR, logger="drawrtai"),
+        TestClient(app) as client,
+    ):
+        task, task_id = _generate_and_wait(client)
+
+    assert task["status"] == "failed"
+    assert task["error"] == {"code": "E_COMFY_DOWN", "message": "生成失败，请稍后重试"}
+    # 异常消息与堆栈只出现在日志，不在 API 响应里。
+    assert "internal secret" not in str(task)
+    assert f"task failed unexpectedly id={task_id}" in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_disk_failure_fails_task_as_comfy_down(settings: Settings, monkeypatch) -> None:
+    """ADR-0004：图片落盘 OSError → 任务 failed + E_COMFY_DOWN，异常文本只进日志。"""
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(TaskService, "_download_images", boom)
+
+    app = create_app(settings)
+    with TestClient(app) as client:
+        task, _ = _generate_and_wait(client)
+
+    assert task["status"] == "failed"
+    assert task["error"] == {"code": "E_COMFY_DOWN", "message": "图片落盘失败"}
+    assert "disk full" not in str(task)
+
+
+def test_template_error_fails_task_as_comfy_down(settings: Settings, monkeypatch) -> None:
+    """ADR-0004：运行期工作流模板错误 → 任务 failed + E_COMFY_DOWN，原因只进日志。"""
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise WorkflowTemplateError("missing node")
+
+    monkeypatch.setattr("app.services.queue.build_workflow", boom)
+
+    app = create_app(settings)
+    with TestClient(app) as client:
+        task, _ = _generate_and_wait(client)
+
+    assert task["status"] == "failed"
+    assert task["error"] == {"code": "E_COMFY_DOWN", "message": "工作流模板不可用"}
+    assert "missing node" not in str(task)

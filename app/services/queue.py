@@ -193,6 +193,7 @@ class TaskService:
             logger.exception("task disk failure id=%s", task.id)
             self._fail(task, ApiError(ErrorCode.E_COMFY_DOWN, "图片落盘失败", detail=str(exc)))
         except Exception as exc:  # noqa: BLE001 - 意外异常也必须让任务结清
+            # 八码里没有"内部错误"：失败码维持 E_COMFY_DOWN，完整堆栈只进日志（ADR-0004）。
             logger.exception("task failed unexpectedly id=%s", task.id)
             self._fail(
                 task,
@@ -268,6 +269,7 @@ class TaskService:
     def _to_api_error(exc: ComfyFailure | WorkflowTemplateError) -> ApiError:
         # 启动自检（app/services/runtime.py）已经挡住模板结构错误；这里只兜底
         # "运行期模板被替换"这种边缘情况——八码里没有部署配置错误码，绝不裸抛 500。
+        # 映射到 E_COMFY_DOWN 的取舍见 ADR-0004。
         if isinstance(exc, WorkflowTemplateError):
             return ApiError(ErrorCode.E_COMFY_DOWN, "工作流模板不可用", detail=str(exc))
         messages = {

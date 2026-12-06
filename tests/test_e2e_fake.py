@@ -288,6 +288,7 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     assert "fetch('/api/generate'" in page.text
     assert "fetch('/api/tasks/'" in page.text
     assert "/js/results.js" in page.text  # 渲染逻辑在可测模块里
+    assert 'type="module"' in page.text  # 少了它 import 就是 SyntaxError，整页 JS 全死
     # 调用必须真的在跑：`// renderImages(task, resultsEl);` 这种注释掉的行里同样含这串字符，
     # 所以只在"行首"匹配，排除被注释/被绕开的版本。
     calls = [

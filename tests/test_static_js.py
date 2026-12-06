@@ -1,6 +1,6 @@
 """页面渲染的契约测试：用 node 真跑 `static/js/results.js`，而不是 grep 源码（#20）。
 
-`test_landing_page_renders_the_urls_the_api_returns` 目前只断言源码里出现过某几个字符串，
+`test_landing_page_wires_the_result_renderer`（tests/test_e2e_fake.py）只能断言页面接线，
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 """

@@ -35,10 +35,10 @@
 |---|---|---|
 | `E_BAD_REQUEST` | 400 | 入参校验失败、任务号或图片序号不存在（v0.1 未单列 NOT_FOUND） |
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，根本不出图（#6） |
-| `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的下载/访问（#2；命中任务本身仍返回 200 + blocked） |
+| `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的取图入口（#2）；命中任务本身仍返回 200，展示位是 CENSORED 占位图 |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
 | `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 生成侧配置或内部错误（ADR-0004） |
-| `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict，按 fail-closed 拒绝（#2；本票尚未消费 verdict） |
+| `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写或云端复核超时（#7） |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
 
@@ -54,6 +54,8 @@ queued ──→ generating ──→ completed
                      ├──→ failed     （带 error 码）
                      └──→ blocked    （命中审核，图被占位图替换；#2）
 ```
+
+同一批次逐张判定：只要有一张命中，任务就是 `blocked`，未命中的图仍照常交付。
 
 ## 3. 端点
 
@@ -132,18 +134,23 @@ queued ──→ generating ──→ completed
 - `queue_position`：前方还有几个**仍在排队**的任务（正在生成的不算）。
 - 失败时 `error = {"code": "...", "message": "..."}`，任务不会 500。
 - 未知任务号 → `400 E_BAD_REQUEST`。
-- `degraded` 由 #6 填值；`images[].blocked` 由 #2 填值，**`blocked=true` 时 `download_url` 为 `null`**。
-  当前 L2 尚未接入，`blocked` 恒为 `false`。
+- `degraded` 由 #6 填值；`images[].blocked` 由 #2（L2 图像闸）填值：`blocked=true` 时
+  `download_url` 为 `null`，`url` 指向静态占位图 `/censored.jpg`，**不再返回原图 URL**。
+- 命中审核的图不会落盘（§6），所以任务目录里没有对应文件；直接按序号请求仍见 3.5 / 3.6 的 `422`。
 
 ### 3.5 `GET /api/tasks/{task_id}/images/{index}` — 展示图
 
 `200`，`image/png`（#4 改成 WEBP 并加懒转码缓存）。图不存在或未生成 → `400 E_BAD_REQUEST`，
 `blocked=true` → `422 E_BLOCKED_IMG`，TTL 到期后由 #4 改为 `410 E_IMAGE_GONE`。
 
+命中审核的图不落盘，展示位由 `GET /api/tasks/{task_id}` 的 `images[].url` 指向 `/censored.jpg`
+（`static/` 下的静态占位图，`200 image/jpeg`）；直接请求本端点仍然 `422`。
+
 ### 3.6 `GET /api/tasks/{task_id}/images/{index}/download` — 下载 PNG 原件
 
 `200`，`image/png` + `Content-Disposition: attachment; filename="drawrtai-<task>-<index>.png"`。
-`blocked=true` 时同 3.5 返回 `422 E_BLOCKED_IMG`（§6：违规图不给下载）；TTL 语义同 3.5。
+`blocked=true` 时同 3.5 返回 `422 E_BLOCKED_IMG`（§6：违规图不给下载，也不存在可下载的原件）；
+TTL 语义同 3.5。
 
 ### 3.7 `GET /api/queue` — 队列概览
 
@@ -169,7 +176,12 @@ queued ──→ generating ──→ completed
 - `GET /view?filename=&subfolder=&type=`：图片字节
 - `GET /system_stats`：健康检查探测
 
-判定字段形状见 issue #1。**本票不消费 `nudenet_verdict`**：L2 在 #2 落地，
-届时"拿不到 verdict → `E_REVIEW_DOWN` fail-closed（ADR-0002）"才会生效；在此之前
-`verdict_missing` 剧本的任务会正常完成，这是已知的中间态（`tests/test_e2e_fake.py` 有对应用例，
-#2 接入时应把它改成断言失败）。
+判定字段形状见 issue #1。L2 只认这条结构化 verdict，判读实现在 `app/services/review.py`：
+
+- 工作流里必须恰好有一个 `ApplyNudenet` 节点，且 history 里带 `nudenet_verdict`。缺节点、
+  缺输出、JSON 解析失败、`schema` 不是 `drawrtai.nudenet.verdict/1`、图片序号缺失或重复、
+  覆盖张数与实际出图数对不上——一律任务失败并返回 `E_REVIEW_DOWN`（fail-closed，ADR-0002）。
+- `blocked=true` 的图**不下载、不落盘**：磁盘上不会出现被判违规的像素；展示位用静态占位图
+  `/censored.jpg`，两个取图入口对它仍返回 `E_BLOCKED_IMG`。
+- 日志只记 `task_id + 序号 + max_score + 检出标签`，不记提示词、不记图片；命中图从未被取回，
+  因此没有 sha256 可记。

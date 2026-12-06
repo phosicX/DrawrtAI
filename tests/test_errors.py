@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +14,6 @@ from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ERROR_SPECS, ApiError, ErrorCode, catalogue
 from app.main import create_app
 from app.models.api import GenerateRequest
-from app.services.queue import TaskService
 from app.services.workflow import WorkflowTemplateError
 from tests.helpers import wait_for_terminal
 
@@ -151,21 +152,20 @@ def test_unexpected_worker_error_fails_task_as_comfy_down(
     assert "RuntimeError" in caplog.text
 
 
-def test_disk_failure_fails_task_as_comfy_down(settings: Settings, monkeypatch) -> None:
+def test_disk_failure_fails_task_as_comfy_down(settings: Settings, tmp_path: Path) -> None:
     """ADR-0004：图片落盘 OSError → 任务 failed + E_COMFY_DOWN，异常文本只进日志。"""
 
-    def boom(*_args: object, **_kwargs: object) -> None:
-        raise OSError("disk full")
+    # 让任务目录的父路径是一个普通文件：落盘必然抛 OSError，不需要打桩私有方法。
+    occupied_path = tmp_path / "not-a-directory"
+    occupied_path.write_text("occupied", encoding="utf-8")
 
-    monkeypatch.setattr(TaskService, "_download_images", boom)
-
-    app = create_app(settings)
+    app = create_app(replace(settings, data_dir=occupied_path))
     with TestClient(app) as client:
         task, _ = _generate_and_wait(client)
 
     assert task["status"] == "failed"
     assert task["error"] == {"code": "E_COMFY_DOWN", "message": "图片落盘失败"}
-    assert "disk full" not in str(task)
+    assert "not-a-directory" not in str(task)
 
 
 def test_template_error_fails_task_as_comfy_down(settings: Settings, monkeypatch) -> None:

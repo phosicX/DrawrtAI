@@ -48,10 +48,12 @@ class GenerateRequest(BaseModel):
 
 
 class ImageInfo(BaseModel):
-    """一张可展示的图。命中审核时 `blocked=true`，此时**不提供下载**。"""
+    """一张可展示的图。命中审核时 `blocked=true`，此时**不提供下载、也不给原图 URL**。"""
 
     index: int = Field(description="批次内序号，从 0 开始")
-    url: str = Field(description="展示图 URL（相对路径）")
+    url: str = Field(
+        description="展示图 URL（相对路径）；`blocked=true` 时指向 CENSORED 占位图"
+    )
     download_url: str | None = Field(
         default=None,
         description="下载图 URL（相对路径，PNG 原件）；`blocked=true` 时为 null",

@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
-from tests.fake_comfy import HTTP_500, SUCCESS, TIMEOUT, VERDICT_MISSING, FakeComfyServer
+from tests.fake_comfy import (
+    HIT,
+    HIT_PARTIAL,
+    HTTP_500,
+    SUCCESS,
+    TIMEOUT,
+    VERDICT_MISSING,
+    FakeComfyServer,
+)
 from tests.helpers import wait_for_terminal as _wait_for_terminal
 
 
@@ -26,7 +36,9 @@ def _submit(client: TestClient, **payload: Any) -> dict[str, Any]:
     return submitted
 
 
-def test_submit_poll_and_fetch_image(client: TestClient, fake_comfy: FakeComfyServer) -> None:
+def test_submit_poll_and_fetch_image(
+    client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
+) -> None:
     fake_comfy.fake.reset(SUCCESS)
     submitted = _submit(client)
     task = _wait_for_terminal(client, submitted["task_id"])
@@ -34,6 +46,9 @@ def test_submit_poll_and_fetch_image(client: TestClient, fake_comfy: FakeComfySe
     assert task["status"] == "completed"
     assert task["error"] is None
     assert len(task["images"]) == 1
+    # 未命中时 PNG 真的落在任务目录里（AC：未命中 → PNG 落盘）。
+    assert [path.name for path in _stored_files(settings, submitted["task_id"])] == ["00.png"]
+    assert len(fake_comfy.fake.views) == 1
 
     image = client.get(task["images"][0]["url"])
     assert image.status_code == 200
@@ -87,10 +102,13 @@ def test_comfy_5xx_fails_the_task_with_comfy_down(
 def test_comfy_timeout_fails_the_task(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
-    fast_timeout = replace(settings, comfy_poll_timeout_s=0.2, poll_interval_s=0.02)
+    fast_timeout = replace(settings, comfy_poll_timeout_s=1.0, poll_interval_s=0.02)
     with TestClient(create_app(fast_timeout)) as client:
         fake_comfy.fake.reset(TIMEOUT)
         submitted = _submit(client, prompt="slow one")
+        # AC：状态能从 queued → generating 被轮询到（timeout 剧本会一直停在 generating）。
+        running = _wait_for_status(client, submitted["task_id"], "generating")
+        assert running["queue_position"] == 0
         task = _wait_for_terminal(client, submitted["task_id"])
 
     assert task["status"] == "failed"
@@ -129,49 +147,138 @@ def test_queue_overview_returns_to_idle(client: TestClient, fake_comfy: FakeComf
     assert queue.json() == {"waiting": 0, "running": False}
 
 
-def test_blocked_image_is_never_deliverable(
+def _stored_files(settings: Settings, task_id: str) -> list[Path]:
+    directory = settings.data_dir / "images" / task_id
+    return sorted(directory.glob("*")) if directory.is_dir() else []
+
+
+def _wait_for_status(
+    client: TestClient, task_id: str, status: str, timeout: float = 10.0
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        payload = client.get(f"/api/tasks/{task_id}").json()
+        if payload["status"] == status:
+            return payload
+        time.sleep(0.02)
+    raise AssertionError(f"任务 {task_id} 在 {timeout}s 内没有进入 {status}")
+
+
+def test_hit_marks_the_task_blocked_and_swaps_in_the_placeholder(
     client: TestClient, fake_comfy: FakeComfyServer
 ) -> None:
-    """§6：命中审核的图不给下载地址，展示与下载两个入口都拒绝。
+    """L2 命中：任务标记拦截，展示位换成 CENSORED 占位图，下载地址消失。"""
 
-    T1 的 L2 还没接（blocked 恒 False），所以这里直接把已完成任务的图标记为 blocked，
-    先把这个安全契约钉死；#2 接上判定后应改成通过假服务的 hit 剧本来构造。
-    """
-
-    fake_comfy.fake.reset(SUCCESS)
-    submitted = _submit(client)
+    fake_comfy.fake.reset(HIT)
+    submitted = _submit(client, count=2)
     task = _wait_for_terminal(client, submitted["task_id"])
-    image = task["images"][0]
 
-    stored = client.app.state.runtime.tasks.get(submitted["task_id"])
-    assert stored is not None and stored.images
-    stored.images[0].blocked = True
+    assert task["status"] == "blocked"
+    assert task["error"] is None
+    assert [image["index"] for image in task["images"]] == [0, 1]
+    assert [image["blocked"] for image in task["images"]] == [True, True]
+    for image in task["images"]:
+        assert image["url"] == "/censored.jpg"
+        assert image["download_url"] is None
 
-    listed = client.get(f"/api/tasks/{submitted['task_id']}").json()
-    assert listed["images"][0]["blocked"] is True
-    assert listed["images"][0]["download_url"] is None
+    placeholder = client.get("/censored.jpg")
+    assert placeholder.status_code == 200
+    assert placeholder.headers["content-type"] == "image/jpeg"
+    assert placeholder.content.startswith(b"\xff\xd8")  # JPEG 魔数
 
-    display = client.get(image["url"])
-    assert display.status_code == 422
-    assert display.json()["error"]["code"] == "E_BLOCKED_IMG"
-
-    download = client.get(image["download_url"])
-    assert download.status_code == 422
-    assert download.json()["error"]["code"] == "E_BLOCKED_IMG"
+    # 判定来自 verdict 而不是像素：命中的图一次都没被取回（/view 没被调用）。
+    assert fake_comfy.fake.views == []
 
 
-def test_verdict_missing_completes_until_l2_lands(
-    client: TestClient, fake_comfy: FakeComfyServer
+def test_blocked_image_is_never_deliverable(
+    client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
 ) -> None:
-    """T1 不消费 nudenet_verdict（L2 属 #2）；#2 接入后这条应改成 E_REVIEW_DOWN。"""
+    """§6：命中审核的图既拿不到原图，也不留在 `var/`（#14、#15）。"""
+
+    fake_comfy.fake.reset(HIT)
+    submitted = _submit(client)
+    _wait_for_terminal(client, submitted["task_id"])
+    task_id = submitted["task_id"]
+
+    for suffix in ("", "/download"):
+        response = client.get(f"/api/tasks/{task_id}/images/0{suffix}")
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "E_BLOCKED_IMG"
+
+    # 判定命中后一步都不下载：任务目录里没有任何文件，连目录都不必存在。
+    assert _stored_files(settings, task_id) == []
+
+
+def test_partial_hit_delivers_the_clean_images_of_the_same_batch(
+    client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
+) -> None:
+    """L2 是逐张判定：同批次里没命中的图照常交付，命中的那张才换成占位图。"""
+
+    fake_comfy.fake.reset(HIT_PARTIAL)
+    submitted = _submit(client, count=2)
+    task = _wait_for_terminal(client, submitted["task_id"])
+
+    assert task["status"] == "blocked"
+    clean, hit = task["images"]
+    assert (clean["blocked"], hit["blocked"]) == (False, True)
+    assert clean["url"] == f"/api/tasks/{submitted['task_id']}/images/0"
+    assert clean["download_url"] == f"/api/tasks/{submitted['task_id']}/images/0/download"
+    assert hit["url"] == "/censored.jpg"
+    assert hit["download_url"] is None
+
+    assert client.get(clean["url"]).status_code == 200
+    assert client.get(clean["download_url"]).status_code == 200
+    assert [path.name for path in _stored_files(settings, submitted["task_id"])] == ["00.png"]
+
+
+def test_missing_verdict_fails_the_task_with_review_down(
+    client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
+) -> None:
+    """拿不到 verdict 就 fail-closed：不放行、不落盘（ADR-0002 决定 6）。"""
 
     fake_comfy.fake.reset(VERDICT_MISSING)
     submitted = _submit(client)
     task = _wait_for_terminal(client, submitted["task_id"])
-    assert task["status"] == "completed"
-    assert task["error"] is None
+
+    assert task["status"] == "failed"
+    assert task["error"]["code"] == "E_REVIEW_DOWN"
+    assert task["images"] == []
+    assert _stored_files(settings, submitted["task_id"]) == []
+
+
+def test_unreachable_comfy_fails_the_task_with_comfy_down(
+    settings: Settings, unused_port: int
+) -> None:
+    """ComfyUI 不可达是稳定错误码，不是 500。"""
+
+    unreachable = replace(
+        settings,
+        comfy_base_url=f"http://127.0.0.1:{unused_port}",
+        comfy_request_timeout_s=2.0,
+    )
+    with TestClient(create_app(unreachable)) as client:
+        submitted = _submit(client, prompt="a quiet lake at dawn")
+        task = _wait_for_terminal(client, submitted["task_id"])
+
+    assert task["status"] == "failed"
+    assert task["error"]["code"] == "E_COMFY_DOWN"
+    assert task["images"] == []
 
 
 def test_health_uses_the_same_fake_service(client: TestClient) -> None:
     health = client.get("/api/health").json()
     assert health["comfy"]["reachable"] is True
+
+
+def test_landing_page_renders_the_urls_the_api_returns(client: TestClient) -> None:
+    """#2 / #14：页面直接渲染 `images[].url`（命中时它就是占位图），不自己拼取图地址。"""
+
+    page = client.get("/")
+    assert page.status_code == 200
+    assert 'id="prompt"' in page.text
+    assert 'id="results"' in page.text
+    assert "fetch('/api/generate'" in page.text
+    assert "fetch('/api/tasks/'" in page.text
+    assert "img.src = image.url;" in page.text
+    assert "/images/" not in page.text  # 自己拼 /images/N 就会在命中时 422 破图
+    assert "CENSORED" in page.text

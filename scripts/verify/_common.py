@@ -24,7 +24,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_VENDOR_DIR = REPO_ROOT / "vendor" / "ComfyUI-Nudenet"
-DEFAULT_CENSORED_IMAGE = REPO_ROOT / "assets" / "input" / "censored.jpg"
+DEFAULT_CENSORED_IMAGE = REPO_ROOT / "static" / "censored.jpg"
 
 
 def _shared_dir() -> Path:

@@ -104,4 +104,4 @@ dsh：deepseek harness
 ## 附录
 - 有关模型信息见：`docs/model.yaml`
 - 有关API信息见：`docs/API.yaml`
-- 文档资产（工作流、CENSORED 占位图）见：`assets/`
+- 工作流模板见：`assets/`；CENSORED 占位图见：`static/censored.jpg`

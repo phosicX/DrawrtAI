@@ -5,7 +5,7 @@ Run with ComfyUI's own python (it has torch / cv2 / onnxruntime / PIL):
     & "<ComfyUI>\.venv\Scripts\python.exe" scripts\verify\nudenet_verdict_test.py
 
 Sample image: the newest ComfyUI output when `--base-url` (or COMFY_BASE_URL) is set,
-otherwise pass `--sample-image <path>`. CENSORED card comes from the repo `assets/input/`.
+otherwise pass `--sample-image <path>`. CENSORED card comes from the repo `static/`.
 
 What it proves:
   1. nudenet_execute() returns (image, verdicts) with per-image hits.

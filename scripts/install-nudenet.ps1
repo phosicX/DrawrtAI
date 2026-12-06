@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $src = Join-Path $repoRoot 'vendor\ComfyUI-Nudenet'
 $dst = Join-Path $ComfyRoot 'custom_nodes\ComfyUI-Nudenet'
-$card = Join-Path $repoRoot 'assets\input\censored.jpg'
+$card = Join-Path $repoRoot 'static\censored.jpg'
 $comfyInput = 'E:\Comfy-Desktop\ComfyUI-Shared\input'
 
 if (-not (Test-Path $src)) { throw "找不到部署源：$src" }

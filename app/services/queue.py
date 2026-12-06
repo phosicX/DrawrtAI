@@ -21,6 +21,7 @@ from app.core.errors import ApiError, ErrorCode
 from app.core.logging import prompt_fingerprint
 from app.models.api import GenerateRequest, TaskStatus
 from app.services.comfy import ComfyClient, ComfyFailure
+from app.services.review import ReviewUnavailable, parse_verdicts
 from app.services.workflow import (
     MERGE_TEMPLATE_NAME,
     WorkflowTemplateError,
@@ -33,10 +34,10 @@ logger = logging.getLogger("drawrtai")
 
 @dataclass(slots=True)
 class ImageRecord:
-    """一张已落盘的图（T2 起会带 blocked）。"""
+    """一张图。命中审核的图**从不落盘**（`path=None`），只保留占位图与拦截标记。"""
 
     index: int
-    path: Path
+    path: Path | None
     blocked: bool = False
 
 
@@ -125,13 +126,17 @@ class TaskService:
         return self._count(TaskStatus.GENERATING)
 
     def find_image(self, task_id: str, index: int) -> ImageRecord | None:
-        """按任务号与序号取一张**已落盘**的图；不存在返回 None。"""
+        """按任务号与序号取一张图；被拦截的记录也返回，好让取图端点报 `E_BLOCKED_IMG`。"""
 
         task = self.get(task_id)
         if task is None:
             return None
         record = next((image for image in task.images if image.index == index), None)
-        if record is None or not record.path.is_file():
+        if record is None:
+            return None
+        if record.blocked:
+            return record
+        if record.path is None or not record.path.is_file():
             return None
         return record
 
@@ -174,21 +179,25 @@ class TaskService:
             )
             prompt_id = self._comfy.submit(workflow, client_id=task.id)
             entry = self._wait_for_history(prompt_id)
-            records = self._download_images(task, workflow, entry)
-            if not records:
-                raise ComfyFailure("bad_response", "/history 里没有可用的图片输出")
+            records = self._collect_images(task, workflow, entry)
+            blocked_count = sum(1 for record in records if record.blocked)
             with self._lock:
                 task.images = records
-                task.status = TaskStatus.COMPLETED
+                task.status = TaskStatus.BLOCKED if blocked_count else TaskStatus.COMPLETED
                 task.finished_at = datetime.now(UTC)
             logger.info(
-                "task completed id=%s prompt_id=%s images=%d",
+                "task done id=%s prompt_id=%s status=%s images=%d blocked=%d",
                 task.id,
                 prompt_id,
+                task.status.value,
                 len(records),
+                blocked_count,
             )
         except (ComfyFailure, WorkflowTemplateError) as exc:
             self._fail(task, self._to_api_error(exc))
+        except ReviewUnavailable as exc:
+            # 判定拿不到就拒绝（ADR-0002 决定 6）：不下载、不放行、不猜像素。
+            self._fail(task, ApiError(ErrorCode.E_REVIEW_DOWN, detail=exc.detail))
         except OSError as exc:
             logger.exception("task disk failure id=%s", task.id)
             self._fail(task, ApiError(ErrorCode.E_COMFY_DOWN, "图片落盘失败", detail=str(exc)))
@@ -216,38 +225,38 @@ class TaskService:
             time.sleep(self._settings.poll_interval_s)
         raise ComfyFailure("timeout", "等待 ComfyUI 结果超时")
 
-    def _download_images(
+    def _collect_images(
         self, task: Task, workflow: dict[str, Any], entry: dict[str, Any]
     ) -> list[ImageRecord]:
-        outputs = entry.get("outputs")
-        if not isinstance(outputs, dict):
-            raise ComfyFailure("bad_response", "/history 缺少 outputs")
+        """先判读 L2 再落盘：命中的图一次都不下载，拿不到判定就一张都不落（§6、ADR-0002）。"""
 
-        save_ids = save_node_ids(workflow)
-        node_ids = [node_id for node_id in outputs if node_id in save_ids] or list(outputs)
-        node_ids.sort(key=_node_sort_key)
+        image_specs = _output_images(workflow, entry)
+        if not image_specs:
+            raise ComfyFailure("bad_response", "/history 里没有可用的图片输出")
+        verdicts = parse_verdicts(workflow, entry, expected_count=len(image_specs))
 
         directory = self._settings.data_dir / "images" / task.id
-        directory.mkdir(parents=True, exist_ok=True)
-
         records: list[ImageRecord] = []
-        for node_id in node_ids:
-            node_output = outputs.get(node_id)
-            if not isinstance(node_output, dict):
+        for spec, verdict in zip(image_specs, verdicts, strict=True):
+            if verdict.blocked:
+                # 只记结论与检出标签（verdict.hits 的 label），不记提示词、不记图片；
+                # 命中图从未取回，所以也没有 sha256 可记。
+                logger.warning(
+                    "l2 blocked task=%s index=%d max_score=%.3f hits=%s",
+                    task.id,
+                    verdict.index,
+                    verdict.max_score,
+                    ",".join(verdict.labels) or "-",
+                )
+                records.append(ImageRecord(index=verdict.index, path=None, blocked=True))
                 continue
-            images = node_output.get("images")
-            if not isinstance(images, list):
-                continue
-            for image in images:
-                if not isinstance(image, dict):
-                    continue
-                data = self._comfy.fetch_image(image)
-                index = len(records)
-                path = directory / f"{index:02d}.png"
-                partial = path.with_suffix(".png.part")
-                partial.write_bytes(data)
-                partial.replace(path)
-                records.append(ImageRecord(index=index, path=path))
+            data = self._comfy.fetch_image(spec)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{verdict.index:02d}.png"
+            partial = path.with_suffix(".png.part")
+            partial.write_bytes(data)
+            partial.replace(path)
+            records.append(ImageRecord(index=verdict.index, path=path))
         return records
 
     def _set_status(self, task: Task, status: TaskStatus) -> None:
@@ -279,6 +288,32 @@ class TaskService:
             "bad_response": "图像生成服务返回了无法解析的结果",
         }
         return ApiError(ErrorCode.E_COMFY_DOWN, messages.get(exc.kind), detail=exc.detail)
+
+
+def _output_images(workflow: dict[str, Any], entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """按保存节点的固定顺序摊平 `/history` 里的图片描述。
+
+    v0.1 一个任务就是一个批次：摊平后的第 i 张，正好是 verdict 里的 `index = i`。
+    """
+
+    outputs = entry.get("outputs")
+    if not isinstance(outputs, dict):
+        raise ComfyFailure("bad_response", "/history 缺少 outputs")
+
+    save_ids = save_node_ids(workflow)
+    node_ids = [node_id for node_id in outputs if node_id in save_ids] or list(outputs)
+    node_ids.sort(key=_node_sort_key)
+
+    images: list[dict[str, Any]] = []
+    for node_id in node_ids:
+        node_output = outputs.get(node_id)
+        if not isinstance(node_output, dict):
+            continue
+        node_images = node_output.get("images")
+        if not isinstance(node_images, list):
+            continue
+        images.extend(image for image in node_images if isinstance(image, dict))
+    return images
 
 
 def _node_sort_key(node_id: str) -> tuple[int, str]:

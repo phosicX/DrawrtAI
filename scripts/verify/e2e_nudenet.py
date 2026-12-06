@@ -96,12 +96,14 @@ def run(
         return False
 
     ok = True
+    saw_verdict = False
     for node_id, output in entry.get("outputs", {}).items():
         keys = sorted(output.keys())
         verdicts = output.get("nudenet_verdict")
         files = [image.get("filename") for image in output.get("images", [])]
         print(f"  node {node_id}: keys={keys} files={files}")
         if verdicts:
+            saw_verdict = True
             verdict = json.loads(verdicts[0])
             images = [
                 {
@@ -115,9 +117,11 @@ def run(
                 f"    verdict.blocked={verdict['blocked']} min_score={verdict['min_score']} "
                 f"images={images}"
             )
-        elif files:
-            ok = False
-            print("    !! 有图但没有 nudenet_verdict（后端会按 E_REVIEW_DOWN fail-closed）")
+    if not saw_verdict:
+        # verdict 与图片通常在两个不同节点上（Nudenet 节点 / SaveImage 节点），
+        # 所以按"整次执行有没有 verdict"判断，而不是按单个节点。
+        print("    !! 整个执行结果里没有 nudenet_verdict（后端会按 E_REVIEW_DOWN fail-closed）")
+        ok = False
     return ok
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.models.api import ErrorInfo, ImageInfo, TaskResponse
-from app.services.tasks import Task
+from app.services.queue import Task
 
 
 def image_info(task_id: str, index: int, *, blocked: bool = False) -> ImageInfo:

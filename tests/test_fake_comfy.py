@@ -107,6 +107,19 @@ def test_verdict_missing_scenario_omits_the_verdict(fake_comfy: FakeComfyServer)
     assert all("nudenet_verdict" not in node for node in outputs.values())
 
 
+def test_history_without_id_lists_completed_prompts(fake_comfy: FakeComfyServer) -> None:
+    fake_comfy.fake.reset(HIT, TIMEOUT)
+    first = _submit(fake_comfy)
+    second = _submit(fake_comfy)
+
+    response = httpx.get(f"{fake_comfy.base_url}/history", timeout=5)
+    assert response.status_code == 200
+    history = response.json()
+    assert list(history) == [first]
+    assert history[first]["outputs"]["11"]["images"]
+    assert second not in history
+
+
 def test_scenarios_are_consumed_in_order(fake_comfy: FakeComfyServer) -> None:
     fake_comfy.fake.reset(HIT, SUCCESS)
     first = _submit(fake_comfy)

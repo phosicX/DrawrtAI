@@ -9,7 +9,7 @@ from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.models.api import QueueResponse
 from app.services.comfy import ComfyClient
-from app.services.tasks import TaskService
+from app.services.queue import TaskService
 
 
 class Runtime:

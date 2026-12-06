@@ -60,6 +60,12 @@ Copy-Item .env.example .env
 端到端闭环（提交 → 轮询 → 取图）由 `tests/test_e2e_fake.py` 覆盖，全程只走假服务。
 真机冒烟测试打 `@pytest.mark.gpu`（#10），`COMFY_BASE_URL` 不可达时 skip。
 
+假服务也可以单独起，用来把 `scripts/verify` 的 `--base-url` 指过去：
+
+```powershell
+.\.venv\Scripts\python.exe tests\fake_comfy.py --port 8188 --scenario success
+```
+
 ## 目录结构
 
 ```
@@ -68,7 +74,7 @@ app/
   api/               thin 路由：health / errors / generate / tasks / images / queue
   core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
   models/            pydantic 请求/响应模型
-  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、tasks（串行 worker）、runtime
+  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、queue（任务与串行 worker）、runtime
   static/            无构建链的骨架页（正式 UI 从 #2 开始）
 tests/
   fake_comfy.py      假 ComfyUI 服务（五种剧本）

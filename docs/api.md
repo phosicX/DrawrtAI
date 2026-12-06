@@ -20,12 +20,14 @@
   "error": {
     "code": "E_BAD_REQUEST",
     "message": "请求参数不合法",
-    "detail": {"loc": "body.prompt", "msg": "String should have at least 1 character"}
+    "detail": [
+      {"loc": "body.prompt", "msg": "String should have at least 1 character", "type": "string_too_short"}
+    ]
   }
 }
 ```
 
-`detail` 可选，只用于排查，前端不应依赖它的结构。
+`detail` 可选，只用于排查，前端不应依赖它的结构：单值错误时可能是对象，多个校验错误时是数组。
 
 ### 错误码表
 
@@ -35,7 +37,7 @@
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，根本不出图（#6） |
 | `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的下载/访问（#2；命中任务本身仍返回 200 + blocked） |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
-| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 生成结果落盘失败 |
+| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict，按 fail-closed 拒绝（#2） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写或云端复核超时（#7） |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
@@ -90,11 +92,16 @@ queued ──→ generating ──→ completed
 | `count` | int(1–4) | 否 | 默认 1；一次 batch 出完，不循环提交（#9） |
 | `seed` | int≥0? | 否 | 空则用模板里的种子（#5 接管为随机） |
 
+`model` 字段由 #3 接入模型清单时加入；本票的请求体还没有它，所以现在是"模板默认模型"。
+
 响应 `202 Accepted`：
 
 ```json
 {"task_id": "5f0c...", "status": "queued", "queue_position": 0}
 ```
+
+`status` 是**提交时刻的实时状态**：worker 可能已经取走任务，此时会直接是 `generating`；
+客户端只需拿 `task_id` 去轮询，不要假定一定是 `queued`。
 
 ### 3.4 `GET /api/tasks/{task_id}` — 轮询状态
 

@@ -41,4 +41,12 @@
 | `--censored-image` | `assets/input/censored.jpg` | CENSORED 占位图 |
 
 三个离线脚本**不通过** `--base-url` 做推理（推理在本机 ONNX 上完成），它只负责取样本；
-因此指向假服务时它们会拿不到有效样本，这是预期行为。
+指向 `tests/fake_comfy.py` 也能跑通 HTTP 路径，但拿到的是 1×1 假图，分数没有意义。
+`e2e_nudenet.py` 则可以在假服务上完整跑通（假服务同样返回 `nudenet_verdict`）：
+
+```powershell
+# 终端 A
+.\.venv\Scripts\python.exe tests\fake_comfy.py --port 8188
+# 终端 B
+.\.venv\Scripts\python.exe scripts\verify\e2e_nudenet.py --base-url http://127.0.0.1:8188
+```

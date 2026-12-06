@@ -92,6 +92,32 @@ class FakeComfy:
         with self._lock:
             return self._files.get(filename)
 
+    def _prompt_ids(self) -> list[str]:
+        with self._lock:
+            return list(self._prompts)
+
+    def _entry(self, prompt_id: str) -> dict[str, Any] | None:
+        """构造一次执行的 `/history` 条目；未完成（timeout）返回 None。"""
+
+        record = self._prompt(prompt_id)
+        if record is None or record["scenario"] == TIMEOUT:
+            return None
+        scenario = record["scenario"]
+        workflow = record["workflow"]
+        count = _batch_size(workflow)
+        images = []
+        for index in range(count):
+            flavour = "censored" if scenario == HIT else "clean"
+            filename = f"drawrtai_{prompt_id[:8]}_{index:02d}_{flavour}.png"
+            color = _CENSORED_COLOR if scenario == HIT else _CLEAN_COLOR
+            self._store_file(filename, _png_bytes(color))
+            images.append({"filename": filename, "subfolder": "", "type": "output"})
+
+        outputs: dict[str, Any] = {"11": {"images": images}}
+        if scenario != VERDICT_MISSING:
+            outputs["9"] = {"nudenet_verdict": [json.dumps(_verdict(scenario, count))]}
+        return {"status": {"status_str": "success", "completed": True}, "outputs": outputs}
+
     def build_app(self) -> FastAPI:
         app = FastAPI(title="FakeComfyUI")
         fake = self
@@ -114,28 +140,15 @@ class FakeComfy:
 
         @app.get("/history/{prompt_id}")
         async def get_history(prompt_id: str) -> dict[str, Any]:
-            record = fake._prompt(prompt_id)
-            if record is None or record["scenario"] == TIMEOUT:
-                return {}
-            scenario = record["scenario"]
-            workflow = record["workflow"]
-            count = _batch_size(workflow)
-            images = []
-            for index in range(count):
-                flavour = "censored" if scenario == HIT else "clean"
-                filename = f"drawrtai_{prompt_id[:8]}_{index:02d}_{flavour}.png"
-                color = _CENSORED_COLOR if scenario == HIT else _CLEAN_COLOR
-                fake._store_file(filename, _png_bytes(color))
-                images.append({"filename": filename, "subfolder": "", "type": "output"})
+            entry = fake._entry(prompt_id)
+            return {} if entry is None else {prompt_id: entry}
 
-            outputs: dict[str, Any] = {"11": {"images": images}}
-            if scenario != VERDICT_MISSING:
-                outputs["9"] = {"nudenet_verdict": [json.dumps(_verdict(scenario, count))]}
+        @app.get("/history")
+        async def list_history() -> dict[str, Any]:
             return {
-                prompt_id: {
-                    "status": {"status_str": "success", "completed": True},
-                    "outputs": outputs,
-                }
+                prompt_id: entry
+                for prompt_id in fake._prompt_ids()
+                if (entry := fake._entry(prompt_id)) is not None
             }
 
         @app.get("/view")
@@ -260,3 +273,35 @@ def _png_bytes(rgb: tuple[int, int, int]) -> bytes:
         + chunk(b"IDAT", zlib.compress(raw_scanline))
         + chunk(b"IEND", b"")
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """独立启动假 ComfyUI：`python tests/fake_comfy.py --port 8188`。
+
+    这样 `scripts/verify/*.py --base-url http://127.0.0.1:8188` 就有东西可指，
+    不需要真机也能把四个脚本的 HTTP 路径跑一遍。
+    """
+
+    import argparse
+
+    parser = argparse.ArgumentParser(description="启动可编排的假 ComfyUI 服务")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8188)
+    parser.add_argument("--scenario", choices=SCENARIOS, default=SUCCESS)
+    args = parser.parse_args(argv)
+
+    fake = FakeComfy()
+    fake.default_scenario = args.scenario
+    print(f"Fake ComfyUI: http://{args.host}:{args.port} scenario={args.scenario}")
+    uvicorn.run(
+        fake.build_app(),
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+        access_log=False,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

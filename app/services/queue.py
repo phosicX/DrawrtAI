@@ -119,12 +119,25 @@ class TaskService:
             )
 
     def waiting_count(self) -> int:
-        with self._lock:
-            return sum(1 for task in self._tasks.values() if task.status is TaskStatus.QUEUED)
+        return self._count(TaskStatus.QUEUED)
 
     def running_count(self) -> int:
+        return self._count(TaskStatus.GENERATING)
+
+    def find_image(self, task_id: str, index: int) -> ImageRecord | None:
+        """按任务号与序号取一张**已落盘**的图；不存在返回 None。"""
+
+        task = self.get(task_id)
+        if task is None:
+            return None
+        record = next((image for image in task.images if image.index == index), None)
+        if record is None or not record.path.is_file():
+            return None
+        return record
+
+    def _count(self, status: TaskStatus) -> int:
         with self._lock:
-            return sum(1 for task in self._tasks.values() if task.status is TaskStatus.GENERATING)
+            return sum(1 for task in self._tasks.values() if task.status is status)
 
     # ---- worker -----------------------------------------------------------
     def _worker_loop(self) -> None:
@@ -255,7 +268,13 @@ class TaskService:
     def _to_api_error(exc: ComfyFailure | WorkflowTemplateError) -> ApiError:
         if isinstance(exc, WorkflowTemplateError):
             return ApiError(ErrorCode.E_COMFY_DOWN, "工作流模板不可用", detail=str(exc))
-        return ApiError(ErrorCode.E_COMFY_DOWN, detail=exc.detail)
+        messages = {
+            "timeout": "生成超时，请稍后再试",
+            "unreachable": "连不上图像生成服务",
+            "http": "图像生成服务返回错误",
+            "bad_response": "图像生成服务返回了无法解析的结果",
+        }
+        return ApiError(ErrorCode.E_COMFY_DOWN, messages.get(exc.kind), detail=exc.detail)
 
 
 def _node_sort_key(node_id: str) -> tuple[int, str]:

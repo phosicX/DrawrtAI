@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -74,7 +75,7 @@ class ComfyClient:
             json={"prompt": workflow, "client_id": client_id},
         )
         if response.status_code == 400:
-            raise ComfyFailure("bad_response", f"ComfyUI 拒绝工作流：{self._snippet(response)}")
+            raise ComfyFailure("bad_response", _rejection_summary(response))
         if response.status_code != 200:
             raise ComfyFailure("http", f"ComfyUI /prompt 返回 HTTP {response.status_code}")
         prompt_id = self._json(response).get("prompt_id")
@@ -142,6 +143,17 @@ class ComfyClient:
             raise ComfyFailure("bad_response", "ComfyUI 返回的 JSON 不是对象")
         return data
 
-    @staticmethod
-    def _snippet(response: httpx.Response) -> str:
-        return response.text.replace("\n", " ")[:300]
+
+def _rejection_summary(response: httpx.Response) -> str:
+    """400 正文会回显工作流（含提示词），所以只保留结构与哈希，绝不落原文。"""
+
+    body = response.content
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    top_level = sorted(data) if isinstance(data, dict) else []
+    return (
+        f"ComfyUI 拒绝工作流（HTTP 400，{len(body)} 字节，"
+        f"body_sha256={hashlib.sha256(body).hexdigest()[:12]}，顶层字段={top_level}）"
+    )

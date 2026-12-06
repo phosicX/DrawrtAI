@@ -134,6 +134,33 @@ git push -u origin "ticket/$N-<slug>"
 - PR 挂出后 **4 小时内必须有人认领**（`gh pr edit --add-reviewer <账号>` 或票里回一句），否则关键路径会卡死
 - 私有仓库免费版没有分支保护，「必须他人 approve」只能靠约定；每天看一眼 `git log --graph` 兜底
 
+### 4.3.1 轻验（fast-check）：只做三件事
+
+**适用**：补漏票 / 改动 ≤150 行 / 只碰一个领域 / 不改对外契约 / 不碰审核·队列·模板的核心逻辑。
+
+**不做**：`/code-review`、通读 diff、改代码、解冲突。
+
+只做三件事，10 分钟内完成：
+
+```powershell
+$gh = 'C:\Program Files\GitHub CLI\gh.exe'
+
+& $gh pr diff <PR> --stat                 # ① 范围：是不是只碰了票里说的文件
+& $gh pr checkout <PR>
+.\.venv\Scripts\python.exe -m pytest      # ② 换机器能跑（自查替代不了的部分）
+& $gh pr diff <PR> | Select-String -Pattern 'DRAWRTAI_.*KEY|sk-|password'   # ③ 红线扫描
+```
+
+③ 的三条红线，肉眼过一遍即可：
+
+- `.env` / `.venv/` / `var/` 有没有混进 diff
+- 日志里有没有完整提示词或图片内容
+- blocked 图是否仍然不可下载、不落盘
+
+**结论写法**：`✅ 轻验通过` 或 `🔁 需改（≤3 条）`，附一行“我实际跑了什么 + pytest 结果”，然后由你 merge。
+
+**升级条件**：超过 150 行、改了对外契约、或扫到红线相关改动 → 立即升级为完整两轴，不要硬套轻验。
+
 ### 4.4 冲突规矩
 
 并行期三个必冲突的热点，开票时就按域拆开，别堆在一个文件里：

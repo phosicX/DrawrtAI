@@ -1,0 +1,110 @@
+"""API 层 pydantic 模型（对外契约的唯一代码表达）。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.core.errors import ErrorCode
+
+
+class GenerateMode(StrEnum):
+    """普通模式由云端 LLM 改写提示词；高级模式原样使用用户提示词。"""
+
+    NORMAL = "normal"
+    ADVANCED = "advanced"
+
+
+class TaskStatus(StrEnum):
+    """任务状态机：queued → generating → completed / failed / blocked。"""
+
+    QUEUED = "queued"
+    GENERATING = "generating"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+
+
+class GenerateRequest(BaseModel):
+    """一次生成请求。任务与批次 1:1：`count` 张图由一次 ComfyUI 调用出完。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: GenerateMode = Field(default=GenerateMode.NORMAL, description="普通 / 高级模式")
+    prompt: str = Field(min_length=1, max_length=2000, description="正向提示词或自然语言描述")
+    negative_prompt: str | None = Field(
+        default=None, max_length=2000, description="用户负向提示词；强制负向词由服务端追加"
+    )
+    width: int | None = Field(default=None, ge=64, le=1536, description="自定义宽（8 的倍数）")
+    height: int | None = Field(default=None, ge=64, le=1536, description="自定义高（8 的倍数）")
+    count: int = Field(default=1, ge=1, le=4, description="图数 N（1–4），一次 batch 出完")
+    seed: int | None = Field(default=None, ge=0, description="种子；为空则随机")
+
+
+class ImageInfo(BaseModel):
+    """一张可展示的图。命中审核时 `blocked=true` 且不给下载（v0.1 L2 后再启用）。"""
+
+    index: int = Field(description="批次内序号，从 0 开始")
+    url: str = Field(description="展示图 URL（相对路径）")
+    download_url: str = Field(description="下载图 URL（相对路径，PNG 原件）")
+    blocked: bool = Field(default=False, description="是否被审核拦截")
+
+
+class ErrorInfo(BaseModel):
+    """任务级失败原因，错误码与 HTTP 错误体同源。"""
+
+    code: ErrorCode = Field(description="八个稳定错误码之一")
+    message: str = Field(description="可直接展示给用户的中文文案")
+
+
+class GenerateResponse(BaseModel):
+    """提交成功：任务号 + 初始排队位置。"""
+
+    task_id: str
+    status: TaskStatus
+    queue_position: int = Field(description="前方还有多少个排队中的任务")
+
+
+class TaskResponse(BaseModel):
+    """轮询结果：状态、排队位置、已完成时的图片、失败时的错误。"""
+
+    task_id: str
+    status: TaskStatus
+    queue_position: int
+    created_at: datetime
+    degraded: bool = Field(default=False, description="外部依赖不可用时的降级标记（L1 用）")
+    images: list[ImageInfo] = Field(default_factory=list)
+    error: ErrorInfo | None = None
+
+
+class QueueResponse(BaseModel):
+    """队列概览（v0.1 先给数量与运行态，等待秒数见 #8）。"""
+
+    waiting: int = Field(description="排队中的任务数")
+    running: bool = Field(description="当前是否有任务在生成")
+
+
+class ComfyHealth(BaseModel):
+    """ComfyUI 可达性。地址未配置或不可达时 `status` 仍然是 200。"""
+
+    configured: bool
+    reachable: bool
+    detail: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    version: str
+    comfy: ComfyHealth
+
+
+class ErrorCatalogueItem(BaseModel):
+    code: ErrorCode
+    http_status: int
+    message: str
+
+
+class ErrorCatalogueResponse(BaseModel):
+    errors: list[ErrorCatalogueItem]

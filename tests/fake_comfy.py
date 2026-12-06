@@ -1,0 +1,262 @@
+"""可编排的 ComfyUI 假服务（真实 HTTP，落在 AGENTS.md 约定的 `tests/fake_comfy.py`）。
+
+它不用 mock 库，而是起一个真的 uvicorn 线程，实现后端实际会调的三条路径：
+
+- `POST /prompt`   提交工作流，返回 `prompt_id`
+- `GET  /history/{prompt_id}` 返回 `outputs`（含 `nudenet_verdict`）或空对象（未完成）
+- `GET  /view`     按 filename 返回 PNG 字节
+- `GET  /system_stats` 让健康检查看到"可达"
+
+五种剧本（`success` / `hit` / `timeout` / `http_500` / `verdict_missing`）通过
+`server.fake.reset("hit", "success")` 编排；按提交顺序逐次消费，用完后重复 `default_scenario`。
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import struct
+import threading
+import time
+import uuid
+import zlib
+from collections import deque
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import Response
+
+SUCCESS = "success"
+HIT = "hit"
+TIMEOUT = "timeout"
+HTTP_500 = "http_500"
+VERDICT_MISSING = "verdict_missing"
+SCENARIOS = (SUCCESS, HIT, TIMEOUT, HTTP_500, VERDICT_MISSING)
+
+_CLEAN_COLOR = (30, 160, 90)
+_CENSORED_COLOR = (220, 40, 40)
+
+
+class FakeComfy:
+    """假 ComfyUI 的状态与剧本；真正的 HTTP 路由在 `build_app()` 里。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._scenarios: deque[str] = deque()
+        self.default_scenario = SUCCESS
+        self._prompts: dict[str, dict[str, Any]] = {}
+        self._files: dict[str, bytes] = {}
+        self._requests: list[dict[str, Any]] = []
+
+    # ---- 测试侧控制 -------------------------------------------------------
+    def reset(self, *scenarios: str) -> None:
+        """清空状态并按顺序排队剧本；不传则按 `default_scenario` 走。"""
+
+        for scenario in scenarios:
+            if scenario not in SCENARIOS:
+                raise ValueError(f"未知剧本 {scenario!r}，可选：{', '.join(SCENARIOS)}")
+        with self._lock:
+            self._scenarios = deque(scenarios)
+            self._prompts.clear()
+            self._files.clear()
+            self._requests.clear()
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._requests)
+
+    # ---- 服务侧内部 -------------------------------------------------------
+    def _next_scenario(self) -> str:
+        with self._lock:
+            return self._scenarios.popleft() if self._scenarios else self.default_scenario
+
+    def _record_request(self, body: dict[str, Any]) -> None:
+        with self._lock:
+            self._requests.append(body)
+
+    def _register_prompt(self, prompt_id: str, scenario: str, workflow: dict[str, Any]) -> None:
+        with self._lock:
+            self._prompts[prompt_id] = {"scenario": scenario, "workflow": workflow}
+
+    def _prompt(self, prompt_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._prompts.get(prompt_id)
+
+    def _store_file(self, filename: str, data: bytes) -> None:
+        with self._lock:
+            self._files[filename] = data
+
+    def _file(self, filename: str) -> bytes | None:
+        with self._lock:
+            return self._files.get(filename)
+
+    def build_app(self) -> FastAPI:
+        app = FastAPI(title="FakeComfyUI")
+        fake = self
+
+        @app.post("/prompt")
+        async def submit_prompt(request: Request) -> dict[str, Any]:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise HTTPException(status_code=400, detail="body must be a JSON object")
+            scenario = fake._next_scenario()
+            fake._record_request(body)
+            if scenario == HTTP_500:
+                raise HTTPException(status_code=500, detail="fake comfy failure")
+            workflow = body.get("prompt")
+            if not isinstance(workflow, dict) or not workflow:
+                raise HTTPException(status_code=400, detail="missing prompt")
+            prompt_id = uuid.uuid4().hex
+            fake._register_prompt(prompt_id, scenario, workflow)
+            return {"prompt_id": prompt_id, "number": len(fake._prompts), "node_errors": {}}
+
+        @app.get("/history/{prompt_id}")
+        async def get_history(prompt_id: str) -> dict[str, Any]:
+            record = fake._prompt(prompt_id)
+            if record is None or record["scenario"] == TIMEOUT:
+                return {}
+            scenario = record["scenario"]
+            workflow = record["workflow"]
+            count = _batch_size(workflow)
+            images = []
+            for index in range(count):
+                flavour = "censored" if scenario == HIT else "clean"
+                filename = f"drawrtai_{prompt_id[:8]}_{index:02d}_{flavour}.png"
+                color = _CENSORED_COLOR if scenario == HIT else _CLEAN_COLOR
+                fake._store_file(filename, _png_bytes(color))
+                images.append({"filename": filename, "subfolder": "", "type": "output"})
+
+            outputs: dict[str, Any] = {"11": {"images": images}}
+            if scenario != VERDICT_MISSING:
+                outputs["9"] = {"nudenet_verdict": [json.dumps(_verdict(scenario, count))]}
+            return {
+                prompt_id: {
+                    "status": {"status_str": "success", "completed": True},
+                    "outputs": outputs,
+                }
+            }
+
+        @app.get("/view")
+        async def view(
+            filename: str = Query(...),
+            subfolder: str = "",
+            folder_type: str = Query("output", alias="type"),
+        ) -> Response:
+            del subfolder, folder_type
+            data = fake._file(filename)
+            if data is None:
+                raise HTTPException(status_code=404, detail="unknown filename")
+            return Response(content=data, media_type="image/png")
+
+        @app.get("/system_stats")
+        async def system_stats() -> dict[str, Any]:
+            return {"system": {"os": "nt", "comfyui_version": "0.45.6"}}
+
+        return app
+
+
+class FakeComfyServer:
+    """在后台线程里跑 uvicorn；`with FakeComfyServer() as server:` 即可用。"""
+
+    def __init__(self) -> None:
+        self.fake = FakeComfy()
+        self._app = self.fake.build_app()
+        self._server: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+        self._port: int | None = None
+
+    @property
+    def base_url(self) -> str:
+        if self._port is None:
+            raise RuntimeError("FakeComfyServer 还没启动")
+        return f"http://127.0.0.1:{self._port}"
+
+    def __enter__(self) -> FakeComfyServer:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        self._port = int(sock.getsockname()[1])
+
+        config = uvicorn.Config(self._app, log_level="error", access_log=False, lifespan="off")
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+
+        deadline = time.monotonic() + 10
+        while not server.started:
+            if time.monotonic() > deadline:
+                raise RuntimeError("假 ComfyUI 没能在 10s 内启动")
+            if not thread.is_alive():
+                raise RuntimeError("假 ComfyUI 线程已退出，端口可能被占用")
+            time.sleep(0.01)
+
+        self._server = server
+        self._thread = thread
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(timeout=10)
+        self._server = None
+        self._thread = None
+
+
+def _batch_size(workflow: dict[str, Any]) -> int:
+    for node in workflow.values():
+        if isinstance(node, dict) and node.get("class_type") == "EmptyLatentImage":
+            inputs = node.get("inputs")
+            if isinstance(inputs, dict):
+                value = inputs.get("batch_size")
+                if isinstance(value, int) and 1 <= value <= 4:
+                    return value
+    return 1
+
+
+def _verdict(scenario: str, count: int) -> dict[str, Any]:
+    blocked = scenario == HIT
+    return {
+        "schema": "drawrtai.nudenet.verdict/1",
+        "blocked": blocked,
+        "image_count": count,
+        "min_score": 0.3,
+        "censor_method": "image",
+        "ignored_class_ids": [],
+        "images": [
+            {
+                "index": index,
+                "blocked": blocked,
+                "max_score": 0.91 if blocked else 0.02,
+                "hits": (
+                    [{"label": "FEMALE_BREAST_EXPOSED", "score": 0.91, "box": [0, 0, 64, 64]}]
+                    if blocked
+                    else []
+                ),
+            }
+            for index in range(count)
+        ],
+    }
+
+
+def _png_bytes(rgb: tuple[int, int, int]) -> bytes:
+    """最小合法 PNG（1×1 真彩色），不依赖 Pillow。"""
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    raw_scanline = b"\x00" + bytes(rgb)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(raw_scanline))
+        + chunk(b"IEND", b"")
+    )

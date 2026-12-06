@@ -1,0 +1,64 @@
+"""运行期配置。
+
+唯一允许出现 ComfyUI 地址的地方是环境变量 `COMFY_BASE_URL`（来自 `.env`）。
+本模块**不写死任何主机地址**；没配置时服务仍能启动，健康检查如实报告 `configured=false`。
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
+    raw = (source.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"环境变量 {name} 必须是整数，实际是 {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"环境变量 {name} 必须是正整数，实际是 {value}")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """一份不可变的运行期配置；测试直接构造它来指向假服务。"""
+
+    comfy_base_url: str | None = None
+    queue_max: int = 10
+    img_ttl_min: int = 60
+    data_dir: Path = REPO_ROOT / "var"
+    workflow_dir: Path = REPO_ROOT / "assets" / "workflow"
+    comfy_request_timeout_s: float = 60.0
+    comfy_poll_timeout_s: float = 300.0
+    comfy_probe_timeout_s: float = 5.0
+    poll_interval_s: float = 0.25
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
+        """从 `.env`（若存在）与环境变量构造配置；显式传入 env 时不读 `.env`。"""
+
+        if env is None:
+            load_dotenv(REPO_ROOT / ".env")
+            source: Mapping[str, str] = os.environ
+        else:
+            source = env
+
+        base_url = (source.get("COMFY_BASE_URL") or "").strip().rstrip("/") or None
+        data_dir = (source.get("DRAWRTAI_DATA_DIR") or "").strip()
+        return cls(
+            comfy_base_url=base_url,
+            queue_max=_env_int(source, "QUEUE_MAX", 10),
+            img_ttl_min=_env_int(source, "IMG_TTL_MIN", 60),
+            data_dir=Path(data_dir) if data_dir else REPO_ROOT / "var",
+            workflow_dir=REPO_ROOT / "assets" / "workflow",
+        )

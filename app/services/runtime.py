@@ -9,7 +9,11 @@ from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.services.comfy import ComfyClient
 from app.services.queue import TaskService
-from app.services.workflow import MERGE_TEMPLATE_NAME, WorkflowTemplateError, load_template
+from app.services.workflow import (
+    MERGE_TEMPLATE_NAME,
+    WorkflowTemplateError,
+    validate_template,
+)
 
 
 class Runtime:
@@ -31,9 +35,12 @@ class Runtime:
         self.tasks.stop()
 
     def _validate_workflow_templates(self) -> None:
-        """模板缺失/损坏是部署配置错误，启动时拒绝，而不是等第一次生成才报。"""
+        """模板缺失/损坏/结构不符都是部署配置错误：启动时拒绝，而不是等第一次生成才报。
+
+        v0.1 只消费 Merge 模板；#3 接入 UNet 模板时，在这里一并校验。
+        """
 
         try:
-            load_template(self.settings.workflow_dir / MERGE_TEMPLATE_NAME)
+            validate_template(self.settings.workflow_dir / MERGE_TEMPLATE_NAME)
         except WorkflowTemplateError as exc:
             raise RuntimeError(f"工作流模板不可用，服务拒绝启动：{exc}") from exc

@@ -14,6 +14,9 @@ MERGE_TEMPLATE_NAME = "[API] Txt2Img (Merge).json"
 
 _SAVE_CLASS_PREFIXES = ("SaveImage",)
 _TEXT_CLASS_PREFIX = "CLIPTextEncode"
+# 启动自检用的占位值：只校验模板结构，不会被提交给 ComfyUI。
+_VALIDATION_TEXT = "drawrtai startup self-check"
+_VALIDATION_PREFIX = "drawrtai_selfcheck"
 
 
 class WorkflowTemplateError(Exception):
@@ -27,6 +30,10 @@ def load_template(template_path: Path) -> dict[str, Any]:
         data = json.loads(template_path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise WorkflowTemplateError(f"读不到工作流模板 {template_path.name}：{exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise WorkflowTemplateError(
+            f"工作流模板 {template_path.name} 不是 UTF-8 编码（请另存为 UTF-8）：{exc}"
+        ) from exc
     except json.JSONDecodeError as exc:
         raise WorkflowTemplateError(
             f"工作流模板 {template_path.name} 不是合法 JSON：{exc}"
@@ -34,6 +41,21 @@ def load_template(template_path: Path) -> dict[str, Any]:
     if not isinstance(data, dict) or not data:
         raise WorkflowTemplateError(f"工作流模板 {template_path.name} 为空或不是对象")
     return data
+
+
+def validate_template(template_path: Path) -> None:
+    """启动自检：用占位参数 dry-run 一次构建，与真实请求走同一套结构检查。
+
+    模板结构错误属于部署配置错误，应当在这里暴露（拒绝启动），而不是等第一次生成
+    才由 `build_workflow()` 抛错、再被队列映射成 `E_COMFY_DOWN`。
+    """
+
+    build_workflow(
+        template_path,
+        positive=_VALIDATION_TEXT,
+        negative=_VALIDATION_TEXT,
+        filename_prefix=_VALIDATION_PREFIX,
+    )
 
 
 def save_node_ids(workflow: dict[str, Any]) -> list[str]:

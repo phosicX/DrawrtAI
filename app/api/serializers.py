@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 from app.models.api import ErrorInfo, ImageInfo, TaskResponse
-from app.services.queue import Task
+from app.services.queue import ImageRecord, Task
+
+# 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。
+CENSORED_IMAGE_URL = "/censored.jpg"
 
 
-def image_info(task_id: str, index: int, *, blocked: bool = False) -> ImageInfo:
-    base = f"/api/tasks/{task_id}/images/{index}"
+def image_info(task_id: str, image: ImageRecord) -> ImageInfo:
+    if image.blocked:
+        return ImageInfo(
+            index=image.index,
+            url=CENSORED_IMAGE_URL,
+            download_url=None,
+            blocked=True,
+        )
+    base = f"/api/tasks/{task_id}/images/{image.index}"
     return ImageInfo(
-        index=index,
+        index=image.index,
         url=base,
-        # §6 红线：命中审核的图不返回任何下载地址（展示由 #2 换成 CENSORED 占位图）。
-        download_url=None if blocked else f"{base}/download",
-        blocked=blocked,
+        download_url=f"{base}/download",
     )
 
 
@@ -24,9 +32,7 @@ def task_response(task: Task, queue_position: int) -> TaskResponse:
         queue_position=queue_position,
         created_at=task.created_at,
         degraded=task.degraded,
-        images=[
-            image_info(task.id, image.index, blocked=image.blocked) for image in task.images
-        ],
+        images=[image_info(task.id, image) for image in task.images],
         error=None
         if task.error is None
         else ErrorInfo(code=task.error.code, message=task.error.message),

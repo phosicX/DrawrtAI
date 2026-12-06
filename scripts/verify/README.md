@@ -38,7 +38,7 @@
 | `--vendor-dir` | `vendor/ComfyUI-Nudenet` | 补丁源码 |
 | `--model` / `NUDENET_MODEL` | `<ComfyUI-Shared>\models\Nudenet\nudenet.onnx` | ONNX 权重 |
 | `COMFY_SHARED_DIR` | `<ComfyUI-Shared>` | 共享目录根 |
-| `--censored-image` | `assets/input/censored.jpg` | CENSORED 占位图 |
+| `--censored-image` | `static/censored.jpg` | CENSORED 占位图（同时是 Web 端命中时展示的静态图） |
 
 三个离线脚本**不通过** `--base-url` 做推理（推理在本机 ONNX 上完成），它只负责取样本；
 指向 `tests/fake_comfy.py` 也能跑通 HTTP 路径，但拿到的是 1×1 假图，分数没有意义。

@@ -7,7 +7,7 @@
 - `GET  /view`     按 filename 返回 PNG 字节
 - `GET  /system_stats` 让健康检查看到"可达"
 
-五种剧本（`success` / `hit` / `timeout` / `http_500` / `verdict_missing`）通过
+六种剧本（`success` / `hit` / `hit_partial` / `timeout` / `http_500` / `verdict_missing`）通过
 `server.fake.reset("hit", "success")` 编排；按提交顺序逐次消费，用完后重复 `default_scenario`。
 
 只绑定回环地址 `127.0.0.1`（ADR-0003 的进程内替身），不是任何主机地址。
@@ -31,10 +31,11 @@ from fastapi.responses import Response
 
 SUCCESS = "success"
 HIT = "hit"
+HIT_PARTIAL = "hit_partial"
 TIMEOUT = "timeout"
 HTTP_500 = "http_500"
 VERDICT_MISSING = "verdict_missing"
-SCENARIOS = (SUCCESS, HIT, TIMEOUT, HTTP_500, VERDICT_MISSING)
+SCENARIOS = (SUCCESS, HIT, HIT_PARTIAL, TIMEOUT, HTTP_500, VERDICT_MISSING)
 
 _CLEAN_COLOR = (30, 160, 90)
 _CENSORED_COLOR = (220, 40, 40)
@@ -50,6 +51,7 @@ class FakeComfy:
         self._prompts: dict[str, dict[str, Any]] = {}
         self._files: dict[str, bytes] = {}
         self._requests: list[dict[str, Any]] = []
+        self._views: list[str] = []
 
     # ---- 测试侧控制 -------------------------------------------------------
     def reset(self, *scenarios: str) -> None:
@@ -63,11 +65,19 @@ class FakeComfy:
             self._prompts.clear()
             self._files.clear()
             self._requests.clear()
+            self._views.clear()
 
     @property
     def requests(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._requests)
+
+    @property
+    def views(self) -> list[str]:
+        """被 `/view` 取过的文件名——后端若"先下载再判断"，这里就会非空。"""
+
+        with self._lock:
+            return list(self._views)
 
     # ---- 服务侧内部 -------------------------------------------------------
     def _next_scenario(self) -> str:
@@ -90,6 +100,10 @@ class FakeComfy:
         with self._lock:
             self._files[filename] = data
 
+    def _record_view(self, filename: str) -> None:
+        with self._lock:
+            self._views.append(filename)
+
     def _file(self, filename: str) -> bytes | None:
         with self._lock:
             return self._files.get(filename)
@@ -107,17 +121,21 @@ class FakeComfy:
         scenario = record["scenario"]
         workflow = record["workflow"]
         count = _batch_size(workflow)
+        blocked_indexes = _blocked_indexes(scenario, count)
         images = []
         for index in range(count):
-            flavour = "censored" if scenario == HIT else "clean"
+            blocked = index in blocked_indexes
+            flavour = "censored" if blocked else "clean"
             filename = f"drawrtai_{prompt_id[:8]}_{index:02d}_{flavour}.png"
-            color = _CENSORED_COLOR if scenario == HIT else _CLEAN_COLOR
+            color = _CENSORED_COLOR if blocked else _CLEAN_COLOR
             self._store_file(filename, _png_bytes(color))
             images.append({"filename": filename, "subfolder": "", "type": "output"})
 
-        outputs: dict[str, Any] = {"11": {"images": images}}
+        outputs: dict[str, Any] = {_save_node_id(workflow): {"images": images}}
         if scenario != VERDICT_MISSING:
-            outputs["9"] = {"nudenet_verdict": [json.dumps(_verdict(scenario, count))]}
+            outputs[_review_node_id(workflow)] = {
+                "nudenet_verdict": [json.dumps(_verdict(scenario, count))]
+            }
         return {"status": {"status_str": "success", "completed": True}, "outputs": outputs}
 
     def build_app(self) -> FastAPI:
@@ -160,6 +178,7 @@ class FakeComfy:
             folder_type: str = Query("output", alias="type"),
         ) -> Response:
             del subfolder, folder_type
+            fake._record_view(filename)
             data = fake._file(filename)
             if data is None:
                 raise HTTPException(status_code=404, detail="unknown filename")
@@ -231,11 +250,21 @@ def _batch_size(workflow: dict[str, Any]) -> int:
     return 1
 
 
+def _blocked_indexes(scenario: str, count: int) -> set[int]:
+    """命中剧本：`hit` 整批命中，`hit_partial` 只命中第二张（批次只有一张时退化为第一张）。"""
+
+    if scenario == HIT:
+        return set(range(count))
+    if scenario == HIT_PARTIAL:
+        return {1} if count > 1 else {0}
+    return set()
+
+
 def _verdict(scenario: str, count: int) -> dict[str, Any]:
-    blocked = scenario == HIT
+    blocked_indexes = _blocked_indexes(scenario, count)
     return {
         "schema": "drawrtai.nudenet.verdict/1",
-        "blocked": blocked,
+        "blocked": bool(blocked_indexes),
         "image_count": count,
         "min_score": 0.3,
         "censor_method": "image",
@@ -243,17 +272,41 @@ def _verdict(scenario: str, count: int) -> dict[str, Any]:
         "images": [
             {
                 "index": index,
-                "blocked": blocked,
-                "max_score": 0.91 if blocked else 0.02,
-                "hits": (
-                    [{"label": "FEMALE_BREAST_EXPOSED", "score": 0.91, "box": [0, 0, 64, 64]}]
-                    if blocked
-                    else []
-                ),
+                "blocked": index in blocked_indexes,
+                "max_score": 0.91 if index in blocked_indexes else 0.11,
+                # 真实节点把**所有**检出都写进 hits（含没到阈值的低分标签），
+                # 所以"没命中"不等于"hits 为空"（见 vendor/ComfyUI-Nudenet/PATCH.md）。
+                "hits": [
+                    {
+                        "label": (
+                            "FEMALE_BREAST_EXPOSED"
+                            if index in blocked_indexes
+                            else "FACE_FEMALE"
+                        ),
+                        "score": 0.91 if index in blocked_indexes else 0.11,
+                        "box": [0, 0, 64, 64],
+                    }
+                ],
             }
             for index in range(count)
         ],
     }
+
+
+def _save_node_id(workflow: dict[str, Any]) -> str:
+    """按保存节点取 outputs 的键：真机模板的节点 id 由角色定位，不写死。"""
+
+    for node_id, node in workflow.items():
+        if isinstance(node, dict) and str(node.get("class_type", "")).startswith("SaveImage"):
+            return node_id
+    return "11"
+
+
+def _review_node_id(workflow: dict[str, Any]) -> str:
+    for node_id, node in workflow.items():
+        if isinstance(node, dict) and node.get("class_type") == "ApplyNudenet":
+            return node_id
+    return "9"
 
 
 def _png_bytes(rgb: tuple[int, int, int]) -> bytes:

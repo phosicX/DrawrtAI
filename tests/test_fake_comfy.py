@@ -1,4 +1,4 @@
-"""假服务自身的五种剧本必须真的按剧本走（T2 起会拿它断言审核分支）。"""
+"""假服务自身的六种剧本必须真的按剧本走（T2 起会拿它断言审核分支）。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import httpx
 
 from tests.fake_comfy import (
     HIT,
+    HIT_PARTIAL,
     HTTP_500,
     SUCCESS,
     TIMEOUT,
@@ -47,7 +48,8 @@ def test_success_scenario_returns_clean_images(fake_comfy: FakeComfyServer) -> N
     verdict = json.loads(entry["outputs"]["9"]["nudenet_verdict"][0])
     assert verdict["blocked"] is False
     assert verdict["image_count"] == 1
-    assert verdict["images"][0]["hits"] == []
+    # 真实节点会把没到阈值的低分检出也写进 hits：没命中 ≠ hits 为空。
+    assert verdict["images"][0]["hits"][0]["label"] == "FACE_FEMALE"
 
     image = httpx.get(
         f"{fake_comfy.base_url}/view", params={"filename": images[0]["filename"]}, timeout=5
@@ -83,6 +85,18 @@ def test_batch_sizes_follow_the_submitted_workflow(fake_comfy: FakeComfyServer) 
     assert len(entry["outputs"]["11"]["images"]) == 3
     verdict = json.loads(entry["outputs"]["9"]["nudenet_verdict"][0])
     assert verdict["image_count"] == 3
+
+
+def test_hit_partial_scenario_blocks_only_the_second_image(
+    fake_comfy: FakeComfyServer,
+) -> None:
+    fake_comfy.fake.reset(HIT_PARTIAL)
+    prompt_id = _submit(fake_comfy, _workflow(batch_size=2))
+    entry = _history(fake_comfy, prompt_id)[prompt_id]
+
+    verdict = json.loads(entry["outputs"]["9"]["nudenet_verdict"][0])
+    assert verdict["blocked"] is True
+    assert [image["blocked"] for image in verdict["images"]] == [False, True]
 
 
 def test_timeout_scenario_never_completes(fake_comfy: FakeComfyServer) -> None:

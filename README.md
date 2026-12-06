@@ -54,8 +54,8 @@ Copy-Item .env.example .env
 ```
 
 `pytest` **不依赖真机**：`tests/fake_comfy.py` 会在后台线程里起一个真的 HTTP 假服务
-（uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats`，并支持五种剧本：
-`success` / `hit` / `timeout` / `http_500` / `verdict_missing`。
+（uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats`，并支持六种剧本：
+`success` / `hit` / `hit_partial` / `timeout` / `http_500` / `verdict_missing`。
 
 端到端闭环（提交 → 轮询 → 取图）由 `tests/test_e2e_fake.py` 覆盖，全程只走假服务。
 真机冒烟测试打 `@pytest.mark.gpu`（#10），`COMFY_BASE_URL` 不可达时 skip。
@@ -74,16 +74,16 @@ app/
   api/               thin 路由：health / errors / generate / tasks / images / queue
   core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
   models/            pydantic 请求/响应模型
-  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、queue（任务与串行 worker）、runtime
-static/              无构建链的骨架页（正式 UI 从 #2 开始；FastAPI 挂载在 /）
+  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、review（L2 判定）、queue（任务与串行 worker）、runtime
+static/              无构建链单页（提交 → 轮询 → 看图）+ CENSORED 占位图（FastAPI 挂载在 /）
 tests/
-  fake_comfy.py      假 ComfyUI 服务（五种剧本）
+  fake_comfy.py      假 ComfyUI 服务（六种剧本）
   test_*.py          契约 / 健康 / 假服务 / 工作流 / 端到端
 scripts/
   bootstrap.ps1      一条命令装依赖
   whoami.ps1         打印本机身份与 ComfyUI 可达性
   verify/            四个 ComfyUI-Nudenet 验证脚本
-assets/              工作流模板与 CENSORED 占位图
+assets/              工作流模板
 docs/                api.md / adr/ / agents/ / model.yaml / PRD
 ```
 
@@ -92,9 +92,10 @@ docs/                api.md / adr/ / agents/ / model.yaml / PRD
 ## 已知限制（v0.1 骨架阶段）
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），TTL 清理在 #4。
-- 排队上限、等待秒数、审核闸门、提示词改写、WEBP/下载细节分别由 #8 / #2 / #6 / #7 / #4 接上。
+- 排队上限、等待秒数、L1 文本闸、提示词改写、WEBP/下载细节分别由 #8 / #6 / #7 / #4 接上。
+- L2 图像闸（#2）已接入：任务完成后读 `/history` 里的 `nudenet_verdict` 判定，命中的图
+  **不下载、不落盘**，展示位换成 `/censored.jpg`（任务状态 `blocked`，下载地址为 `null`）；
+  拿不到 verdict 则任务失败并返回 `E_REVIEW_DOWN`（fail-closed，ADR-0002）。
 - 八个错误码里没有"内部错误"：worker 的意外异常与路由的未捕获异常都记日志并按
   `E_COMFY_DOWN`（生成服务不可用）返回稳定 JSON，不裸抛 500 给前端。取舍与可观测性补偿见
   [`docs/adr/0004-internal-errors-use-comfy-down.md`](docs/adr/0004-internal-errors-use-comfy-down.md)。
-- 本票不消费 `nudenet_verdict`：`verdict_missing` 目前不会让任务失败，#2 接入 L2 后
-  会改成 fail-closed（`E_REVIEW_DOWN`），`tests/test_e2e_fake.py` 里的用例届时反转。

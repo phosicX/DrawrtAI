@@ -5,17 +5,35 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DrawrtAI v0.1</title>
   <style>
-    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 46rem; line-height: 1.6; }
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 60rem; line-height: 1.6; }
     code, pre { background: #f4f4f4; padding: .1rem .3rem; border-radius: .2rem; }
     .ok { color: #157347; }
     .bad { color: #b02a37; }
+    .muted { color: #666; }
+    form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    input[type="text"] { flex: 1 1 20rem; padding: .35rem .5rem; }
+    #results { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 1rem; }
+    figure { margin: 0; }
+    figure img { max-width: 220px; height: auto; border-radius: .3rem; background: #f4f4f4; }
+    figcaption { font-size: .85rem; color: #444; }
     table { border-collapse: collapse; width: 100%; }
     td, th { border-bottom: 1px solid #ddd; padding: .25rem .5rem; text-align: left; }
   </style>
 </head>
 <body>
   <h1>DrawrtAI v0.1</h1>
-  <p>骨架页：前端界面在 #2 之后逐步补齐。本页只演示契约端点，方便并行开发时自检。</p>
+  <p>单页自检：提交一次生成 → 轮询任务 → 看图。参数面板与多图由 #3 / #5 / #9 接。</p>
+
+  <h2>生成 <code>POST /api/generate</code></h2>
+  <form id="generate-form">
+    <label for="prompt">提示词</label>
+    <input id="prompt" name="prompt" type="text" required maxlength="2000"
+           placeholder="a cat reading a book in a library">
+    <button id="submit" type="submit">生成</button>
+  </form>
+  <p id="task-status" class="muted" role="status"></p>
+  <p id="task-error" class="bad" role="alert"></p>
+  <div id="results"></div>
 
   <h2>健康检查 <code>/api/health</code></h2>
   <p id="health">加载中…</p>
@@ -33,8 +51,118 @@
   <script>
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
+    const formEl = document.getElementById('generate-form');
+    const promptEl = document.getElementById('prompt');
+    const submitEl = document.getElementById('submit');
+    const statusEl = document.getElementById('task-status');
+    const errorEl = document.getElementById('task-error');
+    const resultsEl = document.getElementById('results');
 
-    // 全部用 textContent 构造，绝不把服务端文本塞进 innerHTML（detail 可能来自外部异常）。
+    const TERMINAL = new Set(['completed', 'failed', 'blocked']);
+    const BLOCKED_NOTE = '该图未通过图像审核，已替换为 CENSORED 占位图，且不提供下载。';
+    const POLL_MS = 500;
+
+    // 全部用 textContent / setAttribute 构造，绝不把服务端文本塞进 innerHTML（detail 可能来自外部异常）。
+
+    function showError(text) {
+      errorEl.textContent = text;
+    }
+
+    function renderStatus(task) {
+      let line = '任务 ' + task.task_id + '：' + task.status;
+      if (task.status === 'queued') {
+        line += '（前方 ' + task.queue_position + ' 个任务）';
+      }
+      statusEl.textContent = line;
+    }
+
+    function renderImages(task) {
+      resultsEl.replaceChildren();
+      task.images.forEach(function (image) {
+        const figure = document.createElement('figure');
+        const img = document.createElement('img');
+        // 直接用 API 给的 url：命中时它就是 /censored.jpg，页面绝不自己拼取图地址。
+        img.src = image.url;
+        img.alt = image.blocked ? 'CENSORED 占位图' : '生成结果 ' + (image.index + 1);
+        const caption = document.createElement('figcaption');
+        caption.textContent = image.blocked ? '已拦截' : '第 ' + (image.index + 1) + ' 张';
+        if (image.download_url) {
+          const link = document.createElement('a');
+          link.href = image.download_url;
+          link.textContent = '下载 PNG';
+          caption.appendChild(document.createTextNode(' · '));
+          caption.appendChild(link);
+        }
+        figure.appendChild(img);
+        figure.appendChild(caption);
+        resultsEl.appendChild(figure);
+      });
+    }
+
+    async function readJson(response) {
+      try {
+        return await response.json();
+      } catch (err) {
+        return null;
+      }
+    }
+
+    async function pollTask(taskId) {
+      while (true) {
+        const response = await fetch('/api/tasks/' + encodeURIComponent(taskId));
+        const task = await readJson(response);
+        if (!response.ok || !task) {
+          showError('查询任务失败（HTTP ' + response.status + '）');
+          return;
+        }
+        renderStatus(task);
+        if (TERMINAL.has(task.status)) {
+          if (task.status === 'blocked') {
+            showError(BLOCKED_NOTE);
+          }
+          if (task.error) {
+            showError('生成失败：' + task.error.code + ' — ' + task.error.message);
+          }
+          renderImages(task);
+          return;
+        }
+        await new Promise(function (resolve) { setTimeout(resolve, POLL_MS); });
+      }
+    }
+
+    formEl.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const prompt = promptEl.value.trim();
+      if (!prompt) {
+        return;
+      }
+      resultsEl.replaceChildren();
+      showError('');
+      statusEl.textContent = '提交中…';
+      submitEl.disabled = true;
+      try {
+        const response = await fetch('/api/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: prompt })
+        });
+        const submitted = await readJson(response);
+        if (!response.ok || !submitted) {
+          const code = submitted && submitted.error ? submitted.error.code : 'HTTP ' + response.status;
+          showError('提交失败：' + code);
+          statusEl.textContent = '';
+          return;
+        }
+        renderStatus(submitted);
+        await pollTask(submitted.task_id);
+      } catch (err) {
+        showError('请求失败：' + err);
+        statusEl.textContent = '';
+      } finally {
+        submitEl.disabled = false;
+      }
+    });
+
     async function loadHealth() {
       try {
         const res = await fetch('/api/health');

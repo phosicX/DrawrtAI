@@ -73,27 +73,84 @@ COMFY_BASE_URL=http://172.16.191.27:8188    # 在其它机器上
 
 ## 4. Git / PR 流程
 
-- `main` 永远可运行；一张 ticket 一条短分支：`ticket/NN-slug`（NN 是 issue 编号）
-- 开工前：`git pull --ff-only`
-- commit 用 Conventional Commits：`feat(scope):`、`fix(scope):`、`test(scope):`、`docs:`、`chore:`
-- 合并用 `--no-ff`；**禁止 squash，禁止 amend 已有提交**
-- **合并必须由另一个人做**（可以是另一台机器上的 agent，由该成员的人工指令驱动）
-- 不提交 `.env`、`.venv/`、`.idea/`、`tmp/`、生成图片
-- `gh` 示例（全路径）：
+`main` 永远可运行。任何改动都走「票 → 分支 → PR → 他人合并」，**包括只有一个人做的前置票**。
+
+### 4.1 分支规范
+
+- 一张票一条短分支，命名 **`ticket/<issue号>-<短名>`**；分支生命周期 = 这张票的生命周期，合并后删除
+- **ID 用 issue 号，不要用 T 号**：T1 = `#11`、T2 = `#2`……照 T 号切会切到错误的票上
+- **分支由实现者自己切**，不要别人代切（分支 + `git config user.name` 共同构成归属证据）
+- 切之前必须 `git pull --ff-only`：`main` 一直在动，切在旧基线上必冲突
+- 禁止直接往 `main` 提交；`main` 只接受 `gh pr merge --merge` 的合并提交
+- 票没做完就要换人：分支必须 `push`（否则对方什么都看不到），并把现状写进票的评论
+- 异常：临时验证可以开 `spike/<slug>`，**永不合并**，结论写进票里
+
+### 4.2 开工七步（每个实现会话照抄）
 
 ```powershell
 $gh = 'C:\Program Files\GitHub CLI\gh.exe'
-& $gh issue list --label ready-for-agent
-& $gh issue edit 12 --add-assignee @me
-& $gh pr create --fill
-& $gh pr merge 12 --merge --delete-branch
+$N  = 11                                   # ← 本次的 issue 号
+
+git pull --ff-only
+& $gh issue view $N                        # 读票，确认 blocked-by 已全部关闭
+git switch -c "ticket/$N-<slug>" main
+# /implement $N                           # 内部会跑 tdd 与一次自审 code-review，然后提交
+git push -u origin "ticket/$N-<slug>"
+& $gh pr create --fill                     # 正文里写 Closes #$N
 ```
+
+然后把 PR 链接贴回票里并找一个人认领。**不要自己合并。**
+
+### 4.3 Review 与合并
+
+存在两层 review，别搞混：
+
+| 层 | 谁做 | 何时 | 范围 |
+|---|---|---|---|
+| 自审 | `/implement` 内部自动跑一次 `/code-review` | 每次 implement 结束、commit 前 | 工作区未提交改动 |
+| 交叉审 | **另一个人**（另一台机器） | 分支 push、PR 开出来后、合并前 | `main...HEAD` |
+
+- 交叉审**每张票一次**，与 implement 跑了几次无关；改完只审增量：`git diff <上次审的 sha>..HEAD`
+- 结论只允许三种：`✅ Approve` / `🔁 Request changes`（列 1–3 条 blocker，每条写「一句话 + 怎么验」）/ `📝 Approve with follow-ups`（问题另开 issue）
+- `🔁` 时作者在**同一分支追加 commit**（禁止 amend 已推送的历史），push 后 PR 自动更新
+- **同一 PR 最多两轮**；第三轮还不过说明票切大了，降级为「reviewer 写死必须修的 3 条 → 作者改完直接合」
+- **reviewer 绝不 push 到作者的分支**，哪怕只改错字；不代改代码
+- 不许为了让 PR 过而放宽测试；要改测试先说明理由
+- **合并由 review 的人执行**，且必须用他自己的 `gh` 登录（merge commit 的作者就是合并者）：
+
+```powershell
+& $gh pr merge <PR号> --merge --delete-branch
+```
+
+- PR 挂出后 **4 小时内必须有人认领**（`gh pr edit --add-reviewer <账号>` 或票里回一句），否则关键路径会卡死
+- 私有仓库免费版没有分支保护，「必须他人 approve」只能靠约定；每天看一眼 `git log --graph` 兜底
+
+### 4.4 冲突规矩
+
+并行期三个必冲突的热点，开票时就按域拆开，别堆在一个文件里：
+
+| 热点 | 谁改 |
+|---|---|
+| `app/models/*.py` | 选择器、高级参数、多图——每人一个文件 |
+| `static/js/*.js` | 表单 / 结果 / 队列——每人一个模块 |
+| 路由注册 | 每人加一行，自动合并 |
+
+- **谁后合并谁解冲突**：`git fetch origin main && git rebase origin/main`，解完**重跑 `pytest`**，在 PR 里注明解了哪些文件
+- rebase 只在两个时点做：开 PR 前、`main` 前进导致冲突时；review 期间不要 rebase，否则 reviewer 的增量 diff 会全乱
+- reviewer 不代解冲突；解冲突的人必须重跑测试并把结果贴进 PR
+
+### 4.5 commit 与提交纪律
+
+- Conventional Commits：`feat(scope):`、`fix(scope):`、`test(scope):`、`docs:`、`chore:`
+- **禁止 squash**（会毁掉细粒度记录），**禁止 amend 已推送的提交**
+- 不提交 `.env`、`.venv/`、`.idea/`、`tmp/`、生成图片
+- 每人 `gh auth status` 必须是自己的账号——否则所有 merge commit 都会记到同一个人头上
 
 ---
 
 ## 5. 代码规范
 
-v0.1 目标结构（由 T01 建立，之后所有 ticket 遵守）：
+v0.1 目标结构（由 T1 / #11 建立，之后所有 ticket 遵守）：
 
 ```
 app/

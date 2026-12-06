@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.config import Settings
+from app.core.config import DEFAULT_WORKFLOW_DIR, Settings
 from app.main import create_app
+from app.services.workflow import MERGE_TEMPLATE_NAME
 
 
 def test_health_reports_reachable_fake_comfy(client) -> None:
@@ -53,13 +55,42 @@ def test_static_skeleton_page_is_served(client) -> None:
     assert "DrawrtAI" in response.text
 
 
-def test_missing_workflow_template_refuses_to_start(tmp_path: Path) -> None:
-    """模板缺失是部署配置错误：启动时拒绝（可读原因），而不是等第一次生成才报。"""
+def _startup_refusal(tmp_path: Path, workflow_dir: Path) -> str:
+    """以给定模板目录启动应用，返回"拒绝启动"的完整原因（启动必须抛错）。"""
 
     settings = Settings(
         comfy_base_url=None,
         data_dir=tmp_path / "var",
-        workflow_dir=tmp_path / "no-such-dir",
+        workflow_dir=workflow_dir,
     )
-    with pytest.raises(RuntimeError, match="工作流模板不可用"), TestClient(create_app(settings)):
+    with pytest.raises(RuntimeError, match="工作流模板不可用") as exc_info, TestClient(
+        create_app(settings)
+    ):
         pass
+    return str(exc_info.value)
+
+
+def test_missing_workflow_template_refuses_to_start(tmp_path: Path) -> None:
+    """模板缺失是部署配置错误：启动时拒绝（可读原因），而不是等第一次生成才报。"""
+
+    message = _startup_refusal(tmp_path, tmp_path / "no-such-dir")
+
+    assert "找不到工作流模板" in message
+
+
+def test_structurally_broken_workflow_template_refuses_to_start(tmp_path: Path) -> None:
+    """合法 JSON 但结构不对（缺 KSampler）同样是部署配置错误：启动即失败，不留到第一次生成。"""
+
+    workflow = json.loads((DEFAULT_WORKFLOW_DIR / MERGE_TEMPLATE_NAME).read_text(encoding="utf-8"))
+    broken = {
+        node_id: node
+        for node_id, node in workflow.items()
+        if node.get("class_type") != "KSampler"
+    }
+    template_dir = tmp_path / "workflow"
+    template_dir.mkdir()
+    (template_dir / MERGE_TEMPLATE_NAME).write_text(json.dumps(broken), encoding="utf-8")
+
+    message = _startup_refusal(tmp_path, template_dir)
+
+    assert "KSampler" in message

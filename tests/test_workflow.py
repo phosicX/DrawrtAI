@@ -86,6 +86,15 @@ def test_broken_json_is_a_readable_error(tmp_path: Path) -> None:
         build_workflow(broken, positive="x", negative="y", filename_prefix="p")
 
 
+def test_non_utf8_template_is_a_readable_error(tmp_path: Path) -> None:
+    """中文 Windows 下模板可能被存成 GBK：要报"编码不对"，而不是裸抛 UnicodeDecodeError。"""
+
+    gbk = tmp_path / "gbk.json"
+    gbk.write_bytes(json.dumps({"说明": "中文模板"}, ensure_ascii=False).encode("gbk"))
+    with pytest.raises(WorkflowTemplateError, match="UTF-8"):
+        build_workflow(gbk, positive="x", negative="y", filename_prefix="p")
+
+
 def test_missing_sampler_is_a_readable_error(tmp_path: Path) -> None:
     workflow = json.loads(TEMPLATE.read_text(encoding="utf-8"))
     workflow = {

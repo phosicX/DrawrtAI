@@ -266,6 +266,8 @@ class TaskService:
 
     @staticmethod
     def _to_api_error(exc: ComfyFailure | WorkflowTemplateError) -> ApiError:
+        # 启动自检（app/services/runtime.py）已经挡住模板结构错误；这里只兜底
+        # "运行期模板被替换"这种边缘情况——八码里没有部署配置错误码，绝不裸抛 500。
         if isinstance(exc, WorkflowTemplateError):
             return ApiError(ErrorCode.E_COMFY_DOWN, "工作流模板不可用", detail=str(exc))
         messages = {

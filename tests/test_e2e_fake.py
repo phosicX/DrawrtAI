@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
@@ -11,20 +10,7 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings
 from app.main import create_app
 from tests.fake_comfy import HTTP_500, SUCCESS, TIMEOUT, VERDICT_MISSING, FakeComfyServer
-
-TERMINAL = {"completed", "failed", "blocked"}
-
-
-def _wait_for_terminal(client: TestClient, task_id: str, timeout: float = 15.0) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        response = client.get(f"/api/tasks/{task_id}")
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        if payload["status"] in TERMINAL:
-            return payload
-        time.sleep(0.02)
-    raise AssertionError(f"任务 {task_id} 在 {timeout}s 内没有结束")
+from tests.helpers import wait_for_terminal as _wait_for_terminal
 
 
 def _submit(client: TestClient, **payload: Any) -> dict[str, Any]:

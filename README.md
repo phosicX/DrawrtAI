@@ -94,6 +94,7 @@ docs/                api.md / adr/ / agents/ / model.yaml / PRD
 - 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），TTL 清理在 #4。
 - 排队上限、等待秒数、审核闸门、提示词改写、WEBP/下载细节分别由 #8 / #2 / #6 / #7 / #4 接上。
 - 八个错误码里没有"内部错误"：worker 的意外异常与路由的未捕获异常都记日志并按
-  `E_COMFY_DOWN`（生成服务不可用）返回稳定 JSON，不裸抛 500 给前端。
+  `E_COMFY_DOWN`（生成服务不可用）返回稳定 JSON，不裸抛 500 给前端。取舍与可观测性补偿见
+  [`docs/adr/0004-internal-errors-use-comfy-down.md`](docs/adr/0004-internal-errors-use-comfy-down.md)。
 - 本票不消费 `nudenet_verdict`：`verdict_missing` 目前不会让任务失败，#2 接入 L2 后
   会改成 fail-closed（`E_REVIEW_DOWN`），`tests/test_e2e_fake.py` 里的用例届时反转。

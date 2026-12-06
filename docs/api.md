@@ -37,10 +37,15 @@
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，根本不出图（#6） |
 | `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的下载/访问（#2；命中任务本身仍返回 200 + blocked） |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
-| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 生成侧配置或内部错误 |
+| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 生成侧配置或内部错误（ADR-0004） |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict，按 fail-closed 拒绝（#2；本票尚未消费 verdict） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写或云端复核超时（#7） |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
+
+> 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
+> `E_COMFY_DOWN` 503：客户端只看 message 并按 503 重试，服务端靠日志区分——路由异常记
+> 方法+路径与完整堆栈，worker 异常另带 `task_id`——从而分辨"ComfyUI 故障"与"代码 bug"。
+> 为什么 v0.1 不新增 `E_INTERNAL`，见 ADR-0004。
 
 ## 2. 任务状态机
 

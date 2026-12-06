@@ -37,18 +37,25 @@ class GenerateRequest(BaseModel):
     negative_prompt: str | None = Field(
         default=None, max_length=2000, description="用户负向提示词；强制负向词由服务端追加"
     )
-    width: int | None = Field(default=None, ge=64, le=1536, description="自定义宽（8 的倍数）")
-    height: int | None = Field(default=None, ge=64, le=1536, description="自定义高（8 的倍数）")
+    width: int | None = Field(
+        default=None, ge=64, le=1536, description="自定义宽（64–1536；8 的倍数由 #5 校验）"
+    )
+    height: int | None = Field(
+        default=None, ge=64, le=1536, description="自定义高（64–1536；8 的倍数由 #5 校验）"
+    )
     count: int = Field(default=1, ge=1, le=4, description="图数 N（1–4），一次 batch 出完")
     seed: int | None = Field(default=None, ge=0, description="种子；为空则随机")
 
 
 class ImageInfo(BaseModel):
-    """一张可展示的图。命中审核时 `blocked=true` 且不给下载（v0.1 L2 后再启用）。"""
+    """一张可展示的图。命中审核时 `blocked=true`，此时**不提供下载**。"""
 
     index: int = Field(description="批次内序号，从 0 开始")
     url: str = Field(description="展示图 URL（相对路径）")
-    download_url: str = Field(description="下载图 URL（相对路径，PNG 原件）")
+    download_url: str | None = Field(
+        default=None,
+        description="下载图 URL（相对路径，PNG 原件）；`blocked=true` 时为 null",
+    )
     blocked: bool = Field(default=False, description="是否被审核拦截")
 
 

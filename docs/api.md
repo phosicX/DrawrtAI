@@ -37,8 +37,8 @@
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，根本不出图（#6） |
 | `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的下载/访问（#2；命中任务本身仍返回 200 + blocked） |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
-| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 |
-| `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict，按 fail-closed 拒绝（#2） |
+| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 生成侧配置或内部错误 |
+| `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict，按 fail-closed 拒绝（#2；本票尚未消费 verdict） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写或云端复核超时（#7） |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
 
@@ -127,17 +127,18 @@ queued ──→ generating ──→ completed
 - `queue_position`：前方还有几个**仍在排队**的任务（正在生成的不算）。
 - 失败时 `error = {"code": "...", "message": "..."}`，任务不会 500。
 - 未知任务号 → `400 E_BAD_REQUEST`。
-- `degraded` 与 `images[].blocked` 已进契约，分别由 #6 / #2 填值。
+- `degraded` 由 #6 填值；`images[].blocked` 由 #2 填值，**`blocked=true` 时 `download_url` 为 `null`**。
+  当前 L2 尚未接入，`blocked` 恒为 `false`。
 
 ### 3.5 `GET /api/tasks/{task_id}/images/{index}` — 展示图
 
 `200`，`image/png`（#4 改成 WEBP 并加懒转码缓存）。图不存在或未生成 → `400 E_BAD_REQUEST`，
-TTL 到期后由 #4 改为 `410 E_IMAGE_GONE`。
+`blocked=true` → `422 E_BLOCKED_IMG`，TTL 到期后由 #4 改为 `410 E_IMAGE_GONE`。
 
 ### 3.6 `GET /api/tasks/{task_id}/images/{index}/download` — 下载 PNG 原件
 
 `200`，`image/png` + `Content-Disposition: attachment; filename="drawrtai-<task>-<index>.png"`。
-TTL 语义同 3.5。
+`blocked=true` 时同 3.5 返回 `422 E_BLOCKED_IMG`（§6：违规图不给下载）；TTL 语义同 3.5。
 
 ### 3.7 `GET /api/queue` — 队列概览
 
@@ -163,4 +164,7 @@ TTL 语义同 3.5。
 - `GET /view?filename=&subfolder=&type=`：图片字节
 - `GET /system_stats`：健康检查探测
 
-判定字段形状见 issue #1；拿不到 verdict 时后端按 `E_REVIEW_DOWN` fail-closed（ADR-0002）。
+判定字段形状见 issue #1。**本票不消费 `nudenet_verdict`**：L2 在 #2 落地，
+届时"拿不到 verdict → `E_REVIEW_DOWN` fail-closed（ADR-0002）"才会生效；在此之前
+`verdict_missing` 剧本的任务会正常完成，这是已知的中间态（`tests/test_e2e_fake.py` 有对应用例，
+#2 接入时应把它改成断言失败）。

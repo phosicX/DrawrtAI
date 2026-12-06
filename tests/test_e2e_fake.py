@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
-from tests.fake_comfy import HTTP_500, SUCCESS, TIMEOUT, FakeComfyServer
+from tests.fake_comfy import HTTP_500, SUCCESS, TIMEOUT, VERDICT_MISSING, FakeComfyServer
 
 TERMINAL = {"completed", "failed", "blocked"}
 
@@ -141,6 +141,49 @@ def test_queue_overview_returns_to_idle(client: TestClient, fake_comfy: FakeComf
     queue = client.get("/api/queue")
     assert queue.status_code == 200
     assert queue.json() == {"waiting": 0, "running": False}
+
+
+def test_blocked_image_is_never_deliverable(
+    client: TestClient, fake_comfy: FakeComfyServer
+) -> None:
+    """§6：命中审核的图不给下载地址，展示与下载两个入口都拒绝。
+
+    T1 的 L2 还没接（blocked 恒 False），所以这里直接把已完成任务的图标记为 blocked，
+    先把这个安全契约钉死；#2 接上判定后应改成通过假服务的 hit 剧本来构造。
+    """
+
+    fake_comfy.fake.reset(SUCCESS)
+    submitted = _submit(client)
+    task = _wait_for_terminal(client, submitted["task_id"])
+    image = task["images"][0]
+
+    stored = client.app.state.runtime.tasks.get(submitted["task_id"])
+    assert stored is not None and stored.images
+    stored.images[0].blocked = True
+
+    listed = client.get(f"/api/tasks/{submitted['task_id']}").json()
+    assert listed["images"][0]["blocked"] is True
+    assert listed["images"][0]["download_url"] is None
+
+    display = client.get(image["url"])
+    assert display.status_code == 422
+    assert display.json()["error"]["code"] == "E_BLOCKED_IMG"
+
+    download = client.get(image["download_url"])
+    assert download.status_code == 422
+    assert download.json()["error"]["code"] == "E_BLOCKED_IMG"
+
+
+def test_verdict_missing_completes_until_l2_lands(
+    client: TestClient, fake_comfy: FakeComfyServer
+) -> None:
+    """T1 不消费 nudenet_verdict（L2 属 #2）；#2 接入后这条应改成 E_REVIEW_DOWN。"""
+
+    fake_comfy.fake.reset(VERDICT_MISSING)
+    submitted = _submit(client)
+    task = _wait_for_terminal(client, submitted["task_id"])
+    assert task["status"] == "completed"
+    assert task["error"] is None
 
 
 def test_health_uses_the_same_fake_service(client: TestClient) -> None:

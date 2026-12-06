@@ -9,6 +9,8 @@
 
 五种剧本（`success` / `hit` / `timeout` / `http_500` / `verdict_missing`）通过
 `server.fake.reset("hit", "success")` 编排；按提交顺序逐次消费，用完后重复 `default_scenario`。
+
+只绑定回环地址 `127.0.0.1`（ADR-0003 的进程内替身），不是任何主机地址。
 """
 
 from __future__ import annotations

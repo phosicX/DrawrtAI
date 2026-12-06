@@ -75,7 +75,7 @@ app/
   core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
   models/            pydantic 请求/响应模型
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、queue（任务与串行 worker）、runtime
-  static/            无构建链的骨架页（正式 UI 从 #2 开始）
+static/              无构建链的骨架页（正式 UI 从 #2 开始；FastAPI 挂载在 /）
 tests/
   fake_comfy.py      假 ComfyUI 服务（五种剧本）
   test_*.py          契约 / 健康 / 假服务 / 工作流 / 端到端
@@ -93,5 +93,7 @@ docs/                api.md / adr/ / agents/ / model.yaml / PRD
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），TTL 清理在 #4。
 - 排队上限、等待秒数、审核闸门、提示词改写、WEBP/下载细节分别由 #8 / #2 / #6 / #7 / #4 接上。
-- 八个错误码里没有"内部错误"：意外异常在 worker 里被记日志并按 `E_COMFY_DOWN`
-  （生成服务不可用）结清任务，不裸抛 500 给前端。
+- 八个错误码里没有"内部错误"：worker 的意外异常与路由的未捕获异常都记日志并按
+  `E_COMFY_DOWN`（生成服务不可用）返回稳定 JSON，不裸抛 500 给前端。
+- 本票不消费 `nudenet_verdict`：`verdict_missing` 目前不会让任务失败，#2 接入 L2 后
+  会改成 fail-closed（`E_REVIEW_DOWN`），`tests/test_e2e_fake.py` 里的用例届时反转。

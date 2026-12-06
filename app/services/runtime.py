@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from app.core.config import Settings
 from app.core.logging import setup_logging
-from app.models.api import QueueResponse
 from app.services.comfy import ComfyClient
 from app.services.queue import TaskService
+from app.services.workflow import MERGE_TEMPLATE_NAME, WorkflowTemplateError, load_template
 
 
 class Runtime:
@@ -24,13 +24,16 @@ class Runtime:
 
     def start(self) -> None:
         setup_logging()
+        self._validate_workflow_templates()
         self.tasks.start()
 
     def stop(self) -> None:
         self.tasks.stop()
 
-    def queue_overview(self) -> QueueResponse:
-        return QueueResponse(
-            waiting=self.tasks.waiting_count(),
-            running=self.tasks.running_count() > 0,
-        )
+    def _validate_workflow_templates(self) -> None:
+        """模板缺失/损坏是部署配置错误，启动时拒绝，而不是等第一次生成才报。"""
+
+        try:
+            load_template(self.settings.workflow_dir / MERGE_TEMPLATE_NAME)
+        except WorkflowTemplateError as exc:
+            raise RuntimeError(f"工作流模板不可用，服务拒绝启动：{exc}") from exc

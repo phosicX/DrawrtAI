@@ -8,7 +8,13 @@ from app.services.queue import Task
 
 def image_info(task_id: str, index: int, *, blocked: bool = False) -> ImageInfo:
     base = f"/api/tasks/{task_id}/images/{index}"
-    return ImageInfo(index=index, url=base, download_url=f"{base}/download", blocked=blocked)
+    return ImageInfo(
+        index=index,
+        url=base,
+        # §6 红线：命中审核的图不返回任何下载地址（展示由 #2 换成 CENSORED 占位图）。
+        download_url=None if blocked else f"{base}/download",
+        blocked=blocked,
+    )
 
 
 def task_response(task: Task, queue_position: int) -> TaskResponse:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -14,11 +14,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.api import router as api_router
-from app.core.config import Settings
+from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ApiError, ErrorCode
 from app.services.runtime import Runtime
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = REPO_ROOT / "static"
+logger = logging.getLogger("drawrtai")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -63,6 +64,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=400,
             content=ApiError(ErrorCode.E_BAD_REQUEST, detail=detail).to_payload(),
         )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
+        # 八码里没有"内部错误"：生成侧不可用统一按 E_COMFY_DOWN 上报，绝不裸抛 500。
+        logger.exception("unhandled error: %s", type(exc).__name__)
+        error = ApiError(ErrorCode.E_COMFY_DOWN, "服务内部错误，请稍后重试")
+        return JSONResponse(status_code=error.http_status, content=error.to_payload())
 
     app.include_router(api_router)
     if STATIC_DIR.is_dir():

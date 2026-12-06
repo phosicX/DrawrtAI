@@ -1,10 +1,13 @@
-r"""End-to-end check of the DrawrtAI Nudenet patch through a real ComfyUI.
+r"""End-to-end check of the DrawrtAI Nudenet patch through a ComfyUI.
 
-Runs the two repo workflows against the ComfyUI at `--base-url` and pulls
-`nudenet_verdict` out of /history, i.e. exactly what the backend will consume.
+Runs three cases across the two repo workflows against the ComfyUI at `--base-url`
+and pulls `nudenet_verdict` out of /history, i.e. exactly what the backend will consume.
 
 Case 2 forces a hit by censoring FACE_FEMALE at min_score=0.05 so we can prove
 the CENSORED card + blocked=True path end to end. Benign prompts only.
+Case 2 only proves a real hit on a **real** ComfyUI; when `--base-url` points at
+`tests/fake_comfy.py` it merely exercises the same HTTP path (the fake ignores
+node-level edits and returns its configured scenario).
 
     python scripts\verify\e2e_nudenet.py --base-url http://<host>:8188
     # 或者让 COMFY_BASE_URL 提供地址

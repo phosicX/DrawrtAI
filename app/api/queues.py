@@ -12,4 +12,5 @@ router = APIRouter()
 
 @router.get("/queue", response_model=QueueResponse, summary="队列概览")
 def get_queue(request: Request) -> QueueResponse:
-    return get_runtime(request).queue_overview()
+    tasks = get_runtime(request).tasks
+    return QueueResponse(waiting=tasks.waiting_count(), running=tasks.running_count() > 0)

@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 
 import pytest
+from fastapi.testclient import TestClient
 
-from app.core.config import REPO_ROOT
+from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ERROR_SPECS, ApiError, ErrorCode, catalogue
+from app.main import create_app
+from app.models.api import GenerateRequest
 
 # 期望值来自 issue #1 的 Implementation Decisions，不来自实现本身。
 EXPECTED_HTTP_STATUS: dict[str, int] = {
@@ -68,3 +71,21 @@ def test_contract_document_lists_the_same_codes() -> None:
     doc = (REPO_ROOT / "docs" / "api.md").read_text(encoding="utf-8")
     rows = re.findall(r"^\| `(E_[A-Z_]+)` \| (\d{3}) \|", doc, flags=re.MULTILINE)
     assert dict(rows) == {code: str(status) for code, status in EXPECTED_HTTP_STATUS.items()}
+
+
+def test_unexpected_service_error_returns_stable_json(settings: Settings, monkeypatch) -> None:
+    """§5：不许裸抛 500；未预期异常也要落成八码之一（八码里没有内部错误，用 E_COMFY_DOWN）。"""
+
+    app = create_app(settings)
+
+    def boom(_request: GenerateRequest) -> None:
+        raise RuntimeError("boom")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        monkeypatch.setattr(client.app.state.runtime.tasks, "submit", boom)
+        response = client.post("/api/generate", json={"prompt": "x"})
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {"code": "E_COMFY_DOWN", "message": "服务内部错误，请稍后重试"}
+    }

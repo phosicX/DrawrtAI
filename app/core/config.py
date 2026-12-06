@@ -14,6 +14,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_DATA_DIR = REPO_ROOT / "var"
+DEFAULT_WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 
 
 def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -34,10 +36,10 @@ class Settings:
     """一份不可变的运行期配置；测试直接构造它来指向假服务。"""
 
     comfy_base_url: str | None = None
-    queue_max: int = 10
-    img_ttl_min: int = 60
-    data_dir: Path = REPO_ROOT / "var"
-    workflow_dir: Path = REPO_ROOT / "assets" / "workflow"
+    queue_max: int = 10  # #8 消费
+    img_ttl_min: int = 60  # #4 消费
+    data_dir: Path = DEFAULT_DATA_DIR
+    workflow_dir: Path = DEFAULT_WORKFLOW_DIR
     comfy_request_timeout_s: float = 60.0
     comfy_poll_timeout_s: float = 300.0
     comfy_probe_timeout_s: float = 5.0
@@ -59,6 +61,6 @@ class Settings:
             comfy_base_url=base_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             img_ttl_min=_env_int(source, "IMG_TTL_MIN", 60),
-            data_dir=Path(data_dir) if data_dir else REPO_ROOT / "var",
-            workflow_dir=REPO_ROOT / "assets" / "workflow",
+            data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
+            workflow_dir=DEFAULT_WORKFLOW_DIR,
         )

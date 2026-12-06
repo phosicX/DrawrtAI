@@ -34,29 +34,53 @@
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
 
+    // 全部用 textContent 构造，绝不把服务端文本塞进 innerHTML（detail 可能来自外部异常）。
     async function loadHealth() {
       try {
         const res = await fetch('/api/health');
         const data = await res.json();
         const reachable = data.comfy.reachable
-          ? '<span class="ok">可达</span>'
-          : '<span class="bad">不可达</span>（' + (data.comfy.detail || '未知原因') + '）';
-        healthEl.innerHTML = '服务 ' + data.status + '，版本 ' + data.version + '；ComfyUI ' + reachable;
+          ? '可达'
+          : '不可达（' + (data.comfy.detail || '未知原因') + '）';
+        healthEl.textContent = '服务 ' + data.status + '，版本 ' + data.version +
+          '；ComfyUI ' + reachable;
       } catch (err) {
         healthEl.textContent = '健康检查失败：' + err;
       }
+    }
+
+    function appendCell(row, text, useCode) {
+      const cell = document.createElement('td');
+      if (useCode) {
+        const code = document.createElement('code');
+        code.textContent = text;
+        cell.appendChild(code);
+      } else {
+        cell.textContent = text;
+      }
+      row.appendChild(cell);
     }
 
     async function loadErrors() {
       try {
         const res = await fetch('/api/errors');
         const data = await res.json();
-        errorsEl.innerHTML = data.errors.map(function (item) {
-          return '<tr><td><code>' + item.code + '</code></td><td>' + item.http_status +
-            '</td><td>' + item.message + '</td></tr>';
-        }).join('');
+        errorsEl.replaceChildren();
+        data.errors.forEach(function (item) {
+          const row = document.createElement('tr');
+          appendCell(row, item.code, true);
+          appendCell(row, String(item.http_status), false);
+          appendCell(row, item.message, false);
+          errorsEl.appendChild(row);
+        });
       } catch (err) {
-        errorsEl.innerHTML = '<tr><td colspan="3">错误码表加载失败：' + err + '</td></tr>';
+        errorsEl.replaceChildren();
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 3;
+        cell.textContent = '错误码表加载失败：' + err;
+        row.appendChild(cell);
+        errorsEl.appendChild(row);
       }
     }
 

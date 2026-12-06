@@ -61,3 +61,24 @@ $localComfy = Test-Path -LiteralPath 'E:\Comfy-Desktop\ComfyUI-Installs\Stable D
 "comfy base url  : $comfy"
 "comfy reachable : $reachable$(if ($version) { " (v$version)" })"
 "comfy installed : $localComfy"
+
+# If this machine is the ComfyUI host, print LAN base URLs so they can be copied
+# into the other machines' .env. The script never writes config by itself.
+if ($localComfy) {
+    $port = '8188'
+    if ($comfy -match ':(\d+)/?$') { $port = $matches[1] }
+    $ips = @()
+    try {
+        $ips = Get-NetIPConfiguration -ErrorAction Stop |
+            Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'VMware|VirtualBox|Hyper-V|Loopback|vEthernet' } |
+            ForEach-Object { $_.IPv4Address.IPAddress } |
+            Where-Object { $_ -notlike '127.*' -and $_ -notlike '169.254.*' } |
+            Select-Object -Unique
+    }
+    catch {
+        $ips = @()
+    }
+    foreach ($ip in $ips) {
+        Write-Output ('suggested for others: http://{0}:{1}' -f $ip, $port)
+    }
+}

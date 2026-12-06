@@ -12,7 +12,7 @@
 
 | 项 | 值 |
 |---|---|
-| 唯一有 ComfyUI + 模型的机器 | `phosicX`（宿主 `172.16.191.27`） |
+| 唯一有 ComfyUI + 模型的机器 | `phosicX`（地址不写死，一律读 `.env` 的 `COMFY_BASE_URL`） |
 | ComfyUI | `0.45.6`，装在 `E:\Comfy-Desktop\ComfyUI-Installs\Stable Diffusion\ComfyUI` |
 | ComfyUI 的 Python | `…\ComfyUI\.venv\Scripts\python.exe`（3.13.12 / torch 2.12.1+cu130） |
 | 本项目 Python | 仓库根 `.venv`（3.13）—— **不要用 ComfyUI 的 python 跑后端** |
@@ -57,9 +57,18 @@ $wd = 'E:\Comfy-Desktop\ComfyUI-Installs\Stable Diffusion\ComfyUI'
 
 ```
 MEMBER=<你的 git user.name>
-COMFY_BASE_URL=http://127.0.0.1:8188        # 在 phosicX 上
-COMFY_BASE_URL=http://172.16.191.27:8188    # 在其它机器上
+COMFY_BASE_URL=http://127.0.0.1:8188        # 宿主机自己
+COMFY_BASE_URL=http://phosicX:8188          # 其它机器：优先写主机名
 ```
+
+**地址只认 `.env` 里的 `COMFY_BASE_URL`。** 宿主机 IP 会随 Wi-Fi / DHCP 变化，所以：
+
+- 任何代码、文档、工作流、脚本里**都不许写死 IP**；`docs/API.yaml` 用的是 `${COMFY_BASE_URL}` 占位
+- 优先用主机名（`http://phosicX:8188`），换网络不用改；但主机名会同时解析出一堆 IPv6 链路本地地址，
+  若 `whoami.ps1` 显示 `reachable: no`、而宿主机明明开着 ComfyUI，就换成宿主机当前 IP 再试一次
+- 主机名/IP 都从宿主机上跑 `.\scripts\whoami.ps1` 得到：它会打印
+  `suggested for others: http://<ip>:8188`，把这一行发给另外三个人更新各自的 `.env`
+- IP 变了只改 `.env`，不改代码、不用重开 PR
 
 自检（会探测 ComfyUI 是否真的可达）：
 

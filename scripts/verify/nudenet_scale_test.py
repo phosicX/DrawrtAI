@@ -5,77 +5,81 @@ dead code, so the tensor keeps whatever range the caller supplied). Upstream
 notAI-tech/NudeNet feeds cv2 uint8 -> float32 0..255. If the model is blind at
 0..1, that alone explains "zero detections on every image".
 
-Only benign, self-generated images are used.
+Samples come from `--sample-image` (repeatable) or the newest ComfyUI output when
+`--base-url` / COMFY_BASE_URL is set. Only benign images should be used.
+Run with ComfyUI's python (numpy / PIL / onnxruntime).
 """
 
-import glob
-import importlib.util
-import os
+from __future__ import annotations
+
+import argparse
 import sys
-import types
+from pathlib import Path
+from typing import Any
 
-import numpy as np
-import torch
-from PIL import Image
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-VENDOR = r"E:\DeepSeek Harness\DrawrtAI\vendor\ComfyUI-Nudenet"
-ONNX_MODEL = r"E:\Comfy-Desktop\ComfyUI-Shared\models\Nudenet\nudenet.onnx"
-INPUT_DIR = r"E:\Comfy-Desktop\ComfyUI-Shared\input"
-OUTPUT_DIR = r"E:\Comfy-Desktop\ComfyUI-Shared\output"
-TEMP_DIR = r"E:\Comfy-Desktop\ComfyUI-Installs\Stable Diffusion\ComfyUI\temp"
-WALL = r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg"
-
-fp = types.ModuleType("folder_paths")
-fp.folder_names_and_paths = {}
-fp.models_dir = r"E:\Comfy-Desktop\ComfyUI-Shared\models"
-fp.supported_pt_extensions = {".pth", ".safetensors"}
-fp.get_filename_list = lambda folder: []
-sys.modules["folder_paths"] = fp
-
-spec = importlib.util.spec_from_file_location(
-    "nudenetpkg", VENDOR + r"\__init__.py", submodule_search_locations=[VENDOR]
+from _common import (  # noqa: E402
+    DEFAULT_VENDOR_DIR,
+    add_base_url,
+    add_sample_images,
+    default_model_path,
+    load_vendor,
+    resolve_sample_images,
 )
-pkg = importlib.util.module_from_spec(spec)
-sys.modules["nudenetpkg"] = pkg
-spec.loader.exec_module(pkg)
-N = sys.modules["nudenetpkg.Nudenet"]
-
-import onnxruntime  # noqa: E402
-
-sess = onnxruntime.InferenceSession(ONNX_MODEL, providers=["CPUExecutionProvider"])
-inp = sess.get_inputs()[0]
-SIZE = int(inp.shape[2])
 
 
-def scores_for(path, scale):
-    img = Image.open(path).convert("RGB")
-    arr = np.asarray(img, dtype=np.float32) / 255.0
-    pre, _rf, _pl, _pt = N.read_image(arr, SIZE)  # returns 0..1 float32
-    data = (pre if scale == 1.0 else pre * scale).astype(np.float32)
-    out = sess.run(None, {inp.name: data})[0]
-    mat = np.transpose(np.squeeze(out))
-    classes = mat[:, 4:]
-    per_class = classes.max(axis=0)
-    top = sorted(
-        (
-            (N.CLASSIDS_LABELS_MAPPING.get(int(i), f"class{i}"), round(float(v), 3))
-            for i, v in enumerate(per_class)
-        ),
-        key=lambda t: -t[1],
-    )[:5]
-    boxes = int((classes.max(axis=1) >= 0.25).sum())
-    return round(float(per_class.max()), 3), top, boxes
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="比较 0..1 与 0..255 两种输入的检测分数")
+    add_base_url(parser)
+    add_sample_images(parser)
+    parser.add_argument("--vendor-dir", type=Path, default=DEFAULT_VENDOR_DIR)
+    parser.add_argument("--model", type=Path, default=default_model_path())
+    args = parser.parse_args(argv)
+
+    if not args.model.is_file():
+        parser.error(f"找不到 ONNX 模型：{args.model}（用 --model 指定）")
+    samples = resolve_sample_images(parser, args)
+
+    import numpy as np
+    import onnxruntime
+    from PIL import Image
+
+    Nudenet: Any = load_vendor(args.vendor_dir)
+
+    session = onnxruntime.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
+    input_meta = session.get_inputs()[0]
+    size = int(input_meta.shape[2])
+
+    def scores_for(path: Path, scale: float) -> tuple[float, list[tuple[str, float]], int]:
+        image = Image.open(path).convert("RGB")
+        array = np.asarray(image, dtype=np.float32) / 255.0
+        preprocessed, _resized, _pad_left, _pad_top = Nudenet.read_image(array, size)
+        data = (preprocessed if scale == 1.0 else preprocessed * scale).astype(np.float32)
+        output = session.run(None, {input_meta.name: data})[0]
+        matrix = np.transpose(np.squeeze(output))
+        classes = matrix[:, 4:]
+        per_class = classes.max(axis=0)
+        top = sorted(
+            (
+                (
+                    Nudenet.CLASSIDS_LABELS_MAPPING.get(int(index), f"class{index}"),
+                    round(float(value), 3),
+                )
+                for index, value in enumerate(per_class)
+            ),
+            key=lambda item: -item[1],
+        )[:5]
+        boxes = int((classes.max(axis=1) >= 0.25).sum())
+        return round(float(per_class.max()), 3), top, boxes
+
+    for sample in samples:
+        print(f"\n{sample.name}")
+        for scale, tag in ((1.0, "0..1  "), (255.0, "0..255")):
+            maximum, top, boxes = scores_for(sample, scale)
+            print(f"  [{tag}] max={maximum:<6} boxes>=.25={boxes:<4} top={top}")
+    return 0
 
 
-files = []
-for d in (TEMP_DIR, OUTPUT_DIR, INPUT_DIR):
-    for pat in ("*.png", "*.jpg"):
-        files += glob.glob(os.path.join(d, pat))
-files = sorted(set(files), key=lambda p: -os.path.getmtime(p))[:5]
-files.append(WALL)
-
-for f in files:
-    print(f"\n{os.path.basename(f)}")
-    for scale, tag in ((1.0, "0..1  "), (255.0, "0..255")):
-        mx, top, boxes = scores_for(f, scale)
-        print(f"  [{tag}] max={mx:<6} boxes>=.25={boxes:<4} top={top}")
+if __name__ == "__main__":
+    raise SystemExit(main())

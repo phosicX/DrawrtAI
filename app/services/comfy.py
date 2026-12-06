@@ -1,0 +1,159 @@
+"""ComfyUI HTTP 客户端：只与一个实例对话，地址由配置注入（ADR-0001）。
+
+这一层只做协议翻译：把 httpx 的异常收敛成 `ComfyFailure`，让上层能给出稳定的错误码。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+from urllib.parse import quote
+
+import httpx
+
+ComfyFailureKind = Literal["unreachable", "timeout", "http", "bad_response"]
+
+
+class ComfyFailure(Exception):
+    """ComfyUI 不可用 / 超时 / 返回不可解析时的统一异常。"""
+
+    def __init__(self, kind: ComfyFailureKind, detail: str) -> None:
+        self.kind = kind
+        self.detail = detail
+        super().__init__(detail)
+
+
+@dataclass(frozen=True, slots=True)
+class ComfyProbe:
+    """健康检查用的探测结果。"""
+
+    configured: bool
+    reachable: bool
+    detail: str | None = None
+
+
+class ComfyClient:
+    def __init__(
+        self,
+        base_url: str | None,
+        *,
+        request_timeout_s: float = 60.0,
+        probe_timeout_s: float = 5.0,
+    ) -> None:
+        self._base_url = (base_url or "").rstrip("/") or None
+        self._request_timeout_s = request_timeout_s
+        self._probe_timeout_s = probe_timeout_s
+
+    @property
+    def configured(self) -> bool:
+        return self._base_url is not None
+
+    def probe(self) -> ComfyProbe:
+        """探测 `/system_stats`。任何失败都只返回 `reachable=False`，不抛异常。"""
+
+        if self._base_url is None:
+            return ComfyProbe(configured=False, reachable=False, detail="COMFY_BASE_URL 未配置")
+        try:
+            response = self._request("GET", "/system_stats", timeout=self._probe_timeout_s)
+        except ComfyFailure as exc:
+            return ComfyProbe(configured=True, reachable=False, detail=exc.detail)
+        if response.status_code == 200:
+            return ComfyProbe(configured=True, reachable=True)
+        return ComfyProbe(
+            configured=True, reachable=False, detail=f"HTTP {response.status_code}"
+        )
+
+    def submit(self, workflow: Mapping[str, Any], *, client_id: str) -> str:
+        """提交一个工作流，返回 ComfyUI 的 `prompt_id`。"""
+
+        response = self._request(
+            "POST",
+            "/prompt",
+            timeout=self._request_timeout_s,
+            json={"prompt": workflow, "client_id": client_id},
+        )
+        if response.status_code == 400:
+            raise ComfyFailure("bad_response", _rejection_summary(response))
+        if response.status_code != 200:
+            raise ComfyFailure("http", f"ComfyUI /prompt 返回 HTTP {response.status_code}")
+        prompt_id = self._json(response).get("prompt_id")
+        if not isinstance(prompt_id, str) or not prompt_id:
+            raise ComfyFailure("bad_response", "ComfyUI /prompt 响应缺少 prompt_id")
+        return prompt_id
+
+    def history(self, prompt_id: str) -> dict[str, Any] | None:
+        """取 `prompt_id` 的执行结果；尚未完成时返回 None（ComfyUI 回空对象）。"""
+
+        response = self._request(
+            "GET",
+            f"/history/{quote(prompt_id, safe='')}",
+            timeout=self._request_timeout_s,
+        )
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise ComfyFailure("http", f"ComfyUI /history 返回 HTTP {response.status_code}")
+        entry = self._json(response).get(prompt_id)
+        if isinstance(entry, dict) and entry:
+            return entry
+        return None
+
+    def fetch_image(self, image: Mapping[str, Any]) -> bytes:
+        """按 `/history` 里的一条图片描述取回字节。"""
+
+        filename = image.get("filename")
+        if not isinstance(filename, str) or not filename:
+            raise ComfyFailure("bad_response", "/history 里的图片缺少 filename")
+        params = {
+            "filename": filename,
+            "subfolder": str(image.get("subfolder") or ""),
+            "type": str(image.get("type") or "output"),
+        }
+        response = self._request("GET", "/view", timeout=self._request_timeout_s, params=params)
+        if response.status_code != 200:
+            raise ComfyFailure("http", f"ComfyUI /view 返回 HTTP {response.status_code}")
+        if not response.content:
+            raise ComfyFailure("bad_response", "ComfyUI /view 返回空内容")
+        return response.content
+
+    def _request(self, method: str, path: str, *, timeout: float, **kwargs: Any) -> httpx.Response:
+        base = self._require_base()
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                return client.request(method, base + path, **kwargs)
+        except httpx.TimeoutException as exc:
+            raise ComfyFailure("timeout", f"请求 ComfyUI 超时：{path}") from exc
+        except httpx.HTTPError as exc:
+            raise ComfyFailure("unreachable", f"连不上 ComfyUI：{exc}") from exc
+
+    def _require_base(self) -> str:
+        if self._base_url is None:
+            raise ComfyFailure("unreachable", "COMFY_BASE_URL 未配置")
+        return self._base_url
+
+    @staticmethod
+    def _json(response: httpx.Response) -> dict[str, Any]:
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ComfyFailure("bad_response", "ComfyUI 返回的不是 JSON") from exc
+        if not isinstance(data, dict):
+            raise ComfyFailure("bad_response", "ComfyUI 返回的 JSON 不是对象")
+        return data
+
+
+def _rejection_summary(response: httpx.Response) -> str:
+    """400 正文会回显工作流（含提示词），所以只保留结构与哈希，绝不落原文。"""
+
+    body = response.content
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    top_level = sorted(data) if isinstance(data, dict) else []
+    return (
+        f"ComfyUI 拒绝工作流（HTTP 400，{len(body)} 字节，"
+        f"body_sha256={hashlib.sha256(body).hexdigest()[:12]}，顶层字段={top_level}）"
+    )

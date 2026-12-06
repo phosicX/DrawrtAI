@@ -1,0 +1,99 @@
+# DrawrtAI v0.1
+
+本机 ComfyUI 出图 + 云端 LLM 改写/审核 + 一个带队列的 Web 前端。课程期末作业，
+四人四 agent 轮班开发；开发约定见 [`AGENTS.md`](AGENTS.md)，术语见 [`GLOSSARY.md`](GLOSSARY.md)。
+
+## 环境要求
+
+- Windows + PowerShell（开发与演示都在 Windows 上；WSL 未验证）
+- Python **3.11+**
+- ComfyUI 只在宿主机 `phosicX` 上；其它机器**不需要**装 ComfyUI 也能开发与跑测试
+- 云端 LLM 的 key（普通模式改写在 #7 才用得上，骨架阶段可以不填）
+
+## 一条命令装依赖
+
+```powershell
+git clone <repo>
+cd DrawrtAI
+.\scripts\bootstrap.ps1
+```
+
+脚本做三件事：必要时创建 `.venv`、`pip install -e ".[dev]"`、打印自检结果。
+依赖清单在 [`pyproject.toml`](pyproject.toml)（运行依赖 + `dev` extra）。
+如果 PowerShell 因为执行策略拒绝运行脚本（提示"未数字签名"），用：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
+```
+
+首次使用复制环境模板：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+`.env` 是本机配置，**永不提交**。ComfyUI 地址只来自 `COMFY_BASE_URL`（宿主机写回环，
+其它机器写宿主机地址；IP 会变，所以不写进任何代码或文档）。
+
+## 起服务
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+```
+
+- 页面：<http://127.0.0.1:8000/>
+- 健康检查：`GET /api/health`（ComfyUI 不可达时**仍然 200**，只在 `comfy.reachable` 里如实报告）
+- 交互式契约：<http://127.0.0.1:8000/docs>，仓库内的可读版本是 [`docs/api.md`](docs/api.md)
+
+## 检查与测试
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m mypy app
+.\.venv\Scripts\python.exe -m pytest
+```
+
+`pytest` **不依赖真机**：`tests/fake_comfy.py` 会在后台线程里起一个真的 HTTP 假服务
+（uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats`，并支持五种剧本：
+`success` / `hit` / `timeout` / `http_500` / `verdict_missing`。
+
+端到端闭环（提交 → 轮询 → 取图）由 `tests/test_e2e_fake.py` 覆盖，全程只走假服务。
+真机冒烟测试打 `@pytest.mark.gpu`（#10），`COMFY_BASE_URL` 不可达时 skip。
+
+假服务也可以单独起，用来把 `scripts/verify` 的 `--base-url` 指过去：
+
+```powershell
+.\.venv\Scripts\python.exe tests\fake_comfy.py --port 8188 --scenario success
+```
+
+## 目录结构
+
+```
+app/
+  main.py            FastAPI 入口（应用工厂 create_app）
+  api/               thin 路由：health / errors / generate / tasks / images / queue
+  core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
+  models/            pydantic 请求/响应模型
+  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、queue（任务与串行 worker）、runtime
+static/              无构建链的骨架页（正式 UI 从 #2 开始；FastAPI 挂载在 /）
+tests/
+  fake_comfy.py      假 ComfyUI 服务（五种剧本）
+  test_*.py          契约 / 健康 / 假服务 / 工作流 / 端到端
+scripts/
+  bootstrap.ps1      一条命令装依赖
+  whoami.ps1         打印本机身份与 ComfyUI 可达性
+  verify/            四个 ComfyUI-Nudenet 验证脚本
+assets/              工作流模板与 CENSORED 占位图
+docs/                api.md / adr/ / agents/ / model.yaml / PRD
+```
+
+校验脚本的参数化说明见 [`scripts/verify/README.md`](scripts/verify/README.md)。
+
+## 已知限制（v0.1 骨架阶段）
+
+- 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），TTL 清理在 #4。
+- 排队上限、等待秒数、审核闸门、提示词改写、WEBP/下载细节分别由 #8 / #2 / #6 / #7 / #4 接上。
+- 八个错误码里没有"内部错误"：worker 的意外异常与路由的未捕获异常都记日志并按
+  `E_COMFY_DOWN`（生成服务不可用）返回稳定 JSON，不裸抛 500 给前端。
+- 本票不消费 `nudenet_verdict`：`verdict_missing` 目前不会让任务失败，#2 接入 L2 后
+  会改成 fail-closed（`E_REVIEW_DOWN`），`tests/test_e2e_fake.py` 里的用例届时反转。

@@ -4,3 +4,17 @@
 tmp/
 *.log
 .env
+
+# 运行时产物（图片、任务目录）与工具缓存
+var/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# pip / pytest 在受限环境下可能落在仓库根目录的临时目录
+pytest-of-*/
+pytest-cache-files-*/
+pip-build-env-*/
+pip-ephem-wheel-cache-*/

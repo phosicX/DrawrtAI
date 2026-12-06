@@ -1,0 +1,81 @@
+"""FastAPI 入口：一个进程同时提供 API 与静态前端（ADR-0001）。"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__
+from app.api import router as api_router
+from app.core.config import REPO_ROOT, Settings
+from app.core.errors import ApiError, ErrorCode
+from app.services.runtime import Runtime
+
+STATIC_DIR = REPO_ROOT / "static"
+logger = logging.getLogger("drawrtai")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """应用工厂：测试传入指向假服务的 Settings，生产走 `.env`。"""
+
+    resolved = settings if settings is not None else Settings.from_env()
+    runtime = Runtime(resolved)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        runtime.start()
+        try:
+            yield
+        finally:
+            runtime.stop()
+
+    app = FastAPI(
+        title="DrawrtAI",
+        version=__version__,
+        summary="本机 ComfyUI 出图 + 云端 LLM 改写审核 + 串行任务队列",
+        lifespan=lifespan,
+    )
+    app.state.runtime = runtime
+
+    @app.exception_handler(ApiError)
+    async def handle_api_error(_: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(status_code=exc.http_status, content=exc.to_payload())
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # 入参校验也走稳定错误体，不让 FastAPI 默认的 422 形状漏给前端。
+        raw_errors: list[Any] = list(exc.errors())
+        detail = [
+            {
+                "loc": ".".join(str(part) for part in error.get("loc", ())),
+                "msg": str(error.get("msg", "")),
+                "type": str(error.get("type", "")),
+            }
+            for error in raw_errors
+        ]
+        return JSONResponse(
+            status_code=400,
+            content=ApiError(ErrorCode.E_BAD_REQUEST, detail=detail).to_payload(),
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
+        # 八码里没有"内部错误"：生成侧不可用统一按 E_COMFY_DOWN 上报，绝不裸抛 500。
+        logger.exception("unhandled error: %s", type(exc).__name__)
+        error = ApiError(ErrorCode.E_COMFY_DOWN, "服务内部错误，请稍后重试")
+        return JSONResponse(status_code=error.http_status, content=error.to_payload())
+
+    app.include_router(api_router)
+    if STATIC_DIR.is_dir():
+        app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+    return app
+
+
+app = create_app()

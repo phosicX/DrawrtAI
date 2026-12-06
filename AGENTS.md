@@ -168,6 +168,7 @@ app/
   core/            config, errors, logging
   services/        comfy.py / prompt.py / review.py / queue.py
   models/          pydantic schema
+static/            无构建链前端：index.html + js/*.js（由 FastAPI 挂载在 /）
 tests/
 scripts/           whoami.ps1 / start-comfy.ps1
 docs/              agents/, adr/, api.md

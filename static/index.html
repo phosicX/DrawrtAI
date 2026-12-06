@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrawrtAI v0.1</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 46rem; line-height: 1.6; }
+    code, pre { background: #f4f4f4; padding: .1rem .3rem; border-radius: .2rem; }
+    .ok { color: #157347; }
+    .bad { color: #b02a37; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { border-bottom: 1px solid #ddd; padding: .25rem .5rem; text-align: left; }
+  </style>
+</head>
+<body>
+  <h1>DrawrtAI v0.1</h1>
+  <p>骨架页：前端界面在 #2 之后逐步补齐。本页只演示契约端点，方便并行开发时自检。</p>
+
+  <h2>健康检查 <code>/api/health</code></h2>
+  <p id="health">加载中…</p>
+
+  <h2>错误码 <code>/api/errors</code></h2>
+  <p>这张表由后端提供，前端不复制枚举。</p>
+  <table>
+    <thead><tr><th>code</th><th>HTTP</th><th>文案</th></tr></thead>
+    <tbody id="errors"></tbody>
+  </table>
+
+  <h2>接口文档</h2>
+  <p><a href="/docs">/docs</a> · <a href="/openapi.json">/openapi.json</a> · 契约说明见 <code>docs/api.md</code></p>
+
+  <script>
+    const healthEl = document.getElementById('health');
+    const errorsEl = document.getElementById('errors');
+
+    // 全部用 textContent 构造，绝不把服务端文本塞进 innerHTML（detail 可能来自外部异常）。
+    async function loadHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        const reachable = data.comfy.reachable
+          ? '可达'
+          : '不可达（' + (data.comfy.detail || '未知原因') + '）';
+        healthEl.textContent = '服务 ' + data.status + '，版本 ' + data.version +
+          '；ComfyUI ' + reachable;
+      } catch (err) {
+        healthEl.textContent = '健康检查失败：' + err;
+      }
+    }
+
+    function appendCell(row, text, useCode) {
+      const cell = document.createElement('td');
+      if (useCode) {
+        const code = document.createElement('code');
+        code.textContent = text;
+        cell.appendChild(code);
+      } else {
+        cell.textContent = text;
+      }
+      row.appendChild(cell);
+    }
+
+    async function loadErrors() {
+      try {
+        const res = await fetch('/api/errors');
+        const data = await res.json();
+        errorsEl.replaceChildren();
+        data.errors.forEach(function (item) {
+          const row = document.createElement('tr');
+          appendCell(row, item.code, true);
+          appendCell(row, String(item.http_status), false);
+          appendCell(row, item.message, false);
+          errorsEl.appendChild(row);
+        });
+      } catch (err) {
+        errorsEl.replaceChildren();
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 3;
+        cell.textContent = '错误码表加载失败：' + err;
+        row.appendChild(cell);
+        errorsEl.appendChild(row);
+      }
+    }
+
+    loadHealth();
+    loadErrors();
+  </script>
+</body>
+</html>

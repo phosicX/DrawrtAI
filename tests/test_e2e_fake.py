@@ -230,6 +230,10 @@ def test_partial_hit_delivers_the_clean_images_of_the_same_batch(
     assert client.get(clean["download_url"]).status_code == 200
     assert [path.name for path in _stored_files(settings, submitted["task_id"])] == ["00.png"]
 
+    # 命中那张一次都不许取回：本批次只应有一次 /view，且落在序号 0 的干净图上（#20）。
+    assert len(fake_comfy.fake.views) == 1, fake_comfy.fake.views
+    assert fake_comfy.fake.views[0].endswith("_00_clean.png")
+
 
 def test_missing_verdict_fails_the_task_with_review_down(
     client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
@@ -270,8 +274,12 @@ def test_health_uses_the_same_fake_service(client: TestClient) -> None:
     assert health["comfy"]["reachable"] is True
 
 
-def test_landing_page_renders_the_urls_the_api_returns(client: TestClient) -> None:
-    """#2 / #14：页面直接渲染 `images[].url`（命中时它就是占位图），不自己拼取图地址。"""
+def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
+    """#2 / #14：页面把渲染交给 `/js/results.js`，自己绝不拼取图地址。
+
+    真正「渲染出来的 src 对不对」由 `tests/test_static_js.py` 用 node 执行那个模块来断言
+    （#20：只 grep 源码的用例改坏了也不会红）。
+    """
 
     page = client.get("/")
     assert page.status_code == 200
@@ -279,6 +287,23 @@ def test_landing_page_renders_the_urls_the_api_returns(client: TestClient) -> No
     assert 'id="results"' in page.text
     assert "fetch('/api/generate'" in page.text
     assert "fetch('/api/tasks/'" in page.text
-    assert "img.src = image.url;" in page.text
+    assert "/js/results.js" in page.text  # 渲染逻辑在可测模块里
+    assert 'type="module"' in page.text  # 少了它 import 就是 SyntaxError，整页 JS 全死
+    # 调用必须真的在跑：`// renderImages(task, resultsEl);` 这种注释掉的行里同样含这串字符，
+    # 所以只在"行首"匹配，排除被注释/被绕开的版本。
+    calls = [
+        line.strip()
+        for line in page.text.splitlines()
+        if line.strip().startswith("renderImages(")
+    ]
+    assert calls == ["renderImages(task, resultsEl);"], calls
+    assert "img.src" not in page.text  # 不许把渲染再内联回页面
     assert "/images/" not in page.text  # 自己拼 /images/N 就会在命中时 422 破图
     assert "CENSORED" in page.text
+
+    # 模块必须真的取得到、且带可执行的 JS MIME：404 或 text/plain 都等于页面静默报废，
+    # 而页面测试仍会绿。
+    script = client.get("/js/results.js")
+    assert script.status_code == 200
+    assert script.headers["content-type"].startswith("text/javascript"), script.headers
+    assert "renderImages" in script.text

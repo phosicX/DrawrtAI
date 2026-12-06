@@ -48,7 +48,9 @@
   <h2>接口文档</h2>
   <p><a href="/docs">/docs</a> · <a href="/openapi.json">/openapi.json</a> · 契约说明见 <code>docs/api.md</code></p>
 
-  <script>
+  <script type="module">
+    import { renderImages } from '/js/results.js';
+
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
     const formEl = document.getElementById('generate-form');
@@ -76,29 +78,6 @@
       statusEl.textContent = line;
     }
 
-    function renderImages(task) {
-      resultsEl.replaceChildren();
-      task.images.forEach(function (image) {
-        const figure = document.createElement('figure');
-        const img = document.createElement('img');
-        // 直接用 API 给的 url：命中时它就是 /censored.jpg，页面绝不自己拼取图地址。
-        img.src = image.url;
-        img.alt = image.blocked ? 'CENSORED 占位图' : '生成结果 ' + (image.index + 1);
-        const caption = document.createElement('figcaption');
-        caption.textContent = image.blocked ? '已拦截' : '第 ' + (image.index + 1) + ' 张';
-        if (image.download_url) {
-          const link = document.createElement('a');
-          link.href = image.download_url;
-          link.textContent = '下载 PNG';
-          caption.appendChild(document.createTextNode(' · '));
-          caption.appendChild(link);
-        }
-        figure.appendChild(img);
-        figure.appendChild(caption);
-        resultsEl.appendChild(figure);
-      });
-    }
-
     async function readJson(response) {
       try {
         return await response.json();
@@ -123,7 +102,7 @@
           if (task.error) {
             showError('生成失败：' + task.error.code + ' — ' + task.error.message);
           }
-          renderImages(task);
+          renderImages(task, resultsEl);
           return;
         }
         await new Promise(function (resolve) { setTimeout(resolve, POLL_MS); });

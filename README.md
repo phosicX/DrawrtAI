@@ -60,6 +60,11 @@ Copy-Item .env.example .env
 端到端闭环（提交 → 轮询 → 取图）由 `tests/test_e2e_fake.py` 覆盖，全程只走假服务。
 真机冒烟测试打 `@pytest.mark.gpu`（#10），`COMFY_BASE_URL` 不可达时 skip。
 
+页面的渲染逻辑在 `static/js/results.js`（`index.html` 只 import 它）。`tests/test_static_js.py`
+会用**本机的 `node`** 配一个假 document 真跑这个模块，断言产出的 `<img src>`——只 grep 源码的用例
+抓不到「所有图都被覆盖成占位图」这种回归（#20）。**没装 node 时这 3 条用例会 skip**（pytest 输出里
+能看到 `3 skipped`），此时页面渲染是没有证据保护的；页面接线本身仍由纯 Python 用例覆盖。
+
 假服务也可以单独起，用来把 `scripts/verify` 的 `--base-url` 指过去：
 
 ```powershell

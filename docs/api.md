@@ -52,7 +52,7 @@
 ```
 queued ──→ generating ──→ completed
                      ├──→ failed     （带 error 码）
-                     └──→ blocked    （命中审核，图被占位图替换；#2）
+                     └──→ blocked    （命中审核，展示位换成占位图、原图不下载；#2）
 ```
 
 同一批次逐张判定：只要有一张命中，任务就是 `blocked`，未命中的图仍照常交付。

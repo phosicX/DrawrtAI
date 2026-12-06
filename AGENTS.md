@@ -220,7 +220,8 @@ docs/              agents/, adr/, api.md
 - 检查：`.\.venv\Scripts\python.exe -m ruff check .` 与 `-m mypy app`
 - 测试：`.\.venv\Scripts\python.exe -m pytest`；真机测试打 `@pytest.mark.gpu`
 - 错误必须映射成稳定错误码（`E_BLOCKED_TEXT` / `E_COMFY_DOWN` / `E_LLM_TIMEOUT` / `E_QUEUE_FULL`），不要裸抛 500
-- 日志：不记完整提示词、不记图片；只记 `sha256 + 分数 + 命中规则`
+- 日志：不记完整提示词、不记图片；只记 `sha256 + 分数 + 命中规则`。
+  例外（ADR-0002）：L2 命中的图**从未被取回**，没有 sha256 可记，只记 `task_id + 序号 + max_score + 检出标签`
 
 ---
 
@@ -235,7 +236,8 @@ PRD v1.0 写的是"传 LLM 检验图片是否不合规"，但事实是：**平�
 
 配套：
 
-- 判定违规的图**不落盘、不返回任何 URL**
+- 判定违规的图**不落盘、不返回原图 URL**；展示位只能指向 `static/censored.jpg` 这一张静态占位图
+  （对外 URL 是 `/censored.jpg`），两个取图入口对它仍返回 `E_BLOCKED_IMG`（ADR-0002）
 - 违规图绝不进日志、绝不贴进 issue / PR
 - 生成侧强制 negative（`nsfw, nude, gore, …`）+ 拦截真人姓名类提示词
 

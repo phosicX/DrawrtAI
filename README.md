@@ -98,8 +98,9 @@ docs/                api.md / adr/ / agents/ / model.yaml / PRD
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），
   TTL（`IMG_TTL_MIN`，默认 60 分钟）到期后由后台线程按文件时间戳清理（#4）。
-- 排队上限、等待秒数、L1 文本闸、提示词改写分别由 #8 / #6 / #7 接上；展示图（WEBP）与
-  下载图（PNG 原件）已由 #4 落地。
+- 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
+  / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。L1 文本闸与提示词改写分别由 #6 / #7 接上；
+  展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。
 - L2 图像闸（#2）已接入：任务完成后读 `/history` 里的 `nudenet_verdict` 判定，命中的图
   **不下载、不落盘**，展示位换成 `/censored.jpg`（任务状态 `blocked`，下载地址为 `null`）；
   拿不到 verdict 则任务失败并返回 `E_REVIEW_DOWN`（fail-closed，ADR-0002）。

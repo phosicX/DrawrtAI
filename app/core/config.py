@@ -38,6 +38,7 @@ class Settings:
     comfy_base_url: str | None = None
     queue_max: int = 10  # #8 消费
     img_ttl_min: int = 60  # #4 消费
+    image_cleanup_interval_s: float = 60.0  # #4 后台清理的扫描间隔；测试调小它，不进 .env
     data_dir: Path = DEFAULT_DATA_DIR
     workflow_dir: Path = DEFAULT_WORKFLOW_DIR
     comfy_request_timeout_s: float = 60.0

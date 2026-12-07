@@ -52,12 +52,20 @@ def test_submit_poll_and_fetch_image(
 
     image = client.get(task["images"][0]["url"])
     assert image.status_code == 200
-    assert image.headers["content-type"] == "image/png"
-    assert image.content.startswith(b"\x89PNG")
+    # #4：网格里显示的是转码后的 WEBP，原件 PNG 只走下载口。
+    assert image.headers["content-type"] == "image/webp"
+    assert image.content[:4] == b"RIFF"
+    assert image.content[8:12] == b"WEBP"
 
     download = client.get(task["images"][0]["download_url"])
     assert download.status_code == 200
+    assert download.headers["content-type"] == "image/png"
+    assert download.content.startswith(b"\x89PNG")  # 下载的是 ComfyUI 给的 PNG 原件
+    assert download.content == (
+        settings.data_dir / "images" / submitted["task_id"] / "00.png"
+    ).read_bytes()
     assert "attachment" in download.headers["content-disposition"]
+    assert f'drawrtai-{submitted["task_id"]}-00.png' in download.headers["content-disposition"]
 
     # 假服务收到的正是这次请求：提示词进到了模板，filename_prefix 带任务号。
     sent = fake_comfy.fake.requests
@@ -207,6 +215,8 @@ def test_blocked_image_is_never_deliverable(
 
     # 判定命中后一步都不下载：任务目录里没有任何文件，连目录都不必存在。
     assert _stored_files(settings, task_id) == []
+    # 展示图缓存同样不许出现（§6 的红线要盯住两个目录，不只是 var/images）。
+    assert not (settings.data_dir / "cache" / task_id).exists()
 
 
 def test_partial_hit_delivers_the_clean_images_of_the_same_batch(

@@ -1,7 +1,8 @@
 """#8 队列语义：串行执行、排队位置、上限拒绝、预计等待。
 
 这些用例共用 `fake.hold()`：按住假服务的 `/history`，就能精确造出「一个在跑、若干个在等」，
-不必靠 sleep 碰运气；`release()` 之后任务按 FIFO 依次完成。
+不必靠 sleep 碰运气；`release()` 之后任务按 FIFO 依次完成。唯一的例外是"估算跑穿"那两条，
+它们必须真的让时间走过去（`time.sleep`），见各自的 docstring。
 """
 
 from __future__ import annotations
@@ -20,7 +21,9 @@ from tests.fake_comfy import FakeComfyServer
 from tests.helpers import wait_for_terminal, wait_until
 
 
-def _submit(client: TestClient, **payload: Any) -> str:
+def _submit_id(client: TestClient, **payload: Any) -> str:
+    """提交并返回任务号（与 test_e2e_fake 的 `_submit` 不同，那个返回整个响应体）。"""
+
     body: dict[str, Any] = {"prompt": "a cat reading a book in a library"}
     body.update(payload)
     response = client.post("/api/generate", json=body)
@@ -43,9 +46,9 @@ def test_queue_full_is_rejected_with_e_queue_full(
     fake_comfy.fake.hold()
     with TestClient(create_app(small)) as client:
         try:
-            running = _submit(client)
+            running = _submit_id(client)
             wait_until(lambda: _task(client, running)["status"] == "generating")
-            waiting = [_submit(client), _submit(client)]  # 排队 2 个 == QUEUE_MAX
+            waiting = [_submit_id(client), _submit_id(client)]  # 排队 2 个 == QUEUE_MAX
             rejected = client.post("/api/generate", json={"prompt": "one more cat"})
         finally:
             fake_comfy.fake.release()
@@ -67,9 +70,9 @@ def test_queue_position_moves_up_when_the_task_ahead_finishes(
 
     fake_comfy.fake.hold()
     try:
-        first = _submit(client)
-        second = _submit(client)
-        third = _submit(client)
+        first = _submit_id(client)
+        second = _submit_id(client)
+        third = _submit_id(client)
         wait_until(lambda: _task(client, first)["status"] == "generating")
 
         # 正在生成的那张不算"前方"：第二张就是队首，第三张前面只有第二张。
@@ -106,7 +109,7 @@ def test_concurrent_submissions_never_run_two_tasks_at_once(
 
     def submit_at_once(_: int) -> str:
         barrier.wait(timeout=10)  # 三个 POST 同一瞬间发出，才叫"并发提交"
-        return _submit(client)
+        return _submit_id(client)
 
     try:
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -157,10 +160,10 @@ def test_estimated_wait_covers_the_running_task_and_the_queue(
     fake_comfy.fake.hold()
     with TestClient(create_app(fast)) as client:
         try:
-            first = _submit(client, count=1)
+            first = _submit_id(client, count=1)
             wait_until(lambda: _task(client, first)["status"] == "generating")
-            second = _submit(client, count=1)
-            third = _submit(client, count=3)
+            second = _submit_id(client, count=1)
+            third = _submit_id(client, count=3)
 
             first_task = _task(client, first)
             second_task = _task(client, second)
@@ -193,7 +196,7 @@ def test_overrunning_generation_reports_zero_and_never_negative(
     fake_comfy.fake.hold()
     with TestClient(create_app(fast)) as client:
         try:
-            task_id = _submit(client, count=1)
+            task_id = _submit_id(client, count=1)
             wait_until(lambda: _task(client, task_id)["status"] == "generating")
             time.sleep(1.1)  # 1 张 ≈ 1s，已经跑穿
             payload = _task(client, task_id)
@@ -201,4 +204,30 @@ def test_overrunning_generation_reports_zero_and_never_negative(
             fake_comfy.fake.release()
 
         assert payload["status"] == "generating"
+        assert payload["estimated_wait_s"] == 0
+
+
+def test_queued_task_behind_an_overrun_gets_zero_and_no_fake_seconds(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """交叉审 blocker 1：前一张跑穿时，排队任务也拿到 0。
+
+    那时"还要等多久"确实不知道（估算已经用尽），编一个 0 秒会让页面说"马上轮到"。
+    服务端如实给 0，页面把 0 的秒数整个收起来（见 static/js/queue.js 与它的 node 用例）。
+    """
+
+    fast = replace(settings, wait_per_image_s=1)
+    fake_comfy.fake.hold()
+    with TestClient(create_app(fast)) as client:
+        try:
+            running = _submit_id(client, count=1)
+            wait_until(lambda: _task(client, running)["status"] == "generating")
+            time.sleep(1.1)  # 让它跑穿
+            queued = _submit_id(client, count=1)
+            payload = _task(client, queued)
+        finally:
+            fake_comfy.fake.release()
+
+        assert payload["status"] == "queued"
+        assert payload["queue_position"] == 0
         assert payload["estimated_wait_s"] == 0

@@ -82,6 +82,23 @@ class Task:
     error: ApiError | None = None
     degraded: bool = False
 
+    def estimated_seconds(self, per_image_s: int) -> int:
+        """粗估这个任务要跑多久：图数 × 每张耗时（#8 的报价口径）。"""
+
+        return max(1, int(round(self.request.count * per_image_s)))
+
+    def remaining_seconds(self, now: datetime, per_image_s: int) -> int:
+        """还要多久：已经开始跑的按已用时扣减，还没开始的整份估算。
+
+        估算被跑穿（冷启动、更重的参数）时返回 0——意思是"按估算早该好了"，不是"立刻完成"；
+        页面不会把这个 0 当成"约 0 秒"报出去（见 `static/js/queue.js`）。
+        """
+
+        estimate = self.estimated_seconds(per_image_s)
+        if self.started_at is None:
+            return estimate
+        return int(max(0.0, estimate - (now - self.started_at).total_seconds()))
+
 
 class TaskService:
     def __init__(
@@ -196,8 +213,10 @@ class TaskService:
         """
 
         with self._lock:
+            now = datetime.now(UTC)
+            per_image_s = self._settings.wait_per_image_s
             if task.status is TaskStatus.GENERATING:
-                return QueuePosition(0, self._remaining_seconds(task))
+                return QueuePosition(0, task.remaining_seconds(now, per_image_s))
             if task.status not in _ONGOING:
                 return QueuePosition(0, 0)
             ahead = [
@@ -206,35 +225,17 @@ class TaskService:
                 if other.sequence < task.sequence and other.status in _ONGOING
             ]
             position = sum(1 for other in ahead if other.status is TaskStatus.QUEUED)
-            wait = sum(self._remaining_seconds(other) for other in ahead)
+            wait = sum(other.remaining_seconds(now, per_image_s) for other in ahead)
             return QueuePosition(position, wait)
-
-    def _estimate_seconds(self, task: Task) -> int:
-        """粗估一个任务要跑多久：图数 × `WAIT_PER_IMAGE_S`。
-
-        v0.1 只有 SDXL 1024 / 25 步的实测值（15s/张），其它模型与分辨率先共用这个粗值。
-        等 #5 接上采样参数后，再按模型与分辨率区分——现在按模型报价只会是更精致的谎言。
-        """
-
-        return max(1, int(round(task.request.count * self._settings.wait_per_image_s)))
-
-    def _remaining_seconds(self, task: Task) -> int:
-        """还要多久：已经开始跑的按已用时扣减，还没开始的整份估算。
-
-        估算被跑穿（冷启动、更重的参数）时返回 0——意思是"按估算早该好了"，不是"立刻完成"；
-        页面不会把这个 0 当成"约 0 秒"报出去（见 `static/js/queue.js`）。
-        """
-
-        estimate = self._estimate_seconds(task)
-        if task.started_at is None:
-            return estimate
-        elapsed = (datetime.now(UTC) - task.started_at).total_seconds()
-        return int(max(0.0, estimate - elapsed))
 
     def _count_unlocked(self, status: TaskStatus) -> int:
         """调用方已经持有 `self._lock` 时用；`_count()` 只是它的加锁外壳。"""
 
         return sum(1 for task in self._tasks.values() if task.status is status)
+
+    def _count(self, status: TaskStatus) -> int:
+        with self._lock:
+            return self._count_unlocked(status)
 
     def waiting_count(self) -> int:
         return self._count(TaskStatus.QUEUED)
@@ -253,10 +254,6 @@ class TaskService:
         if task is None:
             return None
         return next((image for image in task.images if image.index == index), None)
-
-    def _count(self, status: TaskStatus) -> int:
-        with self._lock:
-            return sum(1 for task in self._tasks.values() if task.status is status)
 
     # ---- worker -----------------------------------------------------------
     def _worker_loop(self) -> None:

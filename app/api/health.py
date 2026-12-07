@@ -1,12 +1,14 @@
-"""健康检查：服务活着就 200；ComfyUI 可达性只作为字段，不改变状态码。"""
+"""健康检查：服务活着就 200；ComfyUI 可达性与文本闸状态只作为字段，不改变状态码。"""
 
 from __future__ import annotations
+
+from dataclasses import asdict
 
 from fastapi import APIRouter, Request
 
 from app import __version__
 from app.api.deps import get_runtime
-from app.models.api import ComfyHealth, HealthResponse
+from app.models.api import ComfyHealth, HealthResponse, ModerationHealth
 
 router = APIRouter()
 
@@ -23,4 +25,6 @@ def health(request: Request) -> HealthResponse:
             reachable=probe.reachable,
             detail=probe.detail,
         ),
+        # 闸门状态与响应模型字段一一对应：直接摊开，免得两边各改一半时漏一个。
+        moderation=ModerationHealth(**asdict(runtime.text_gate.describe())),
     )

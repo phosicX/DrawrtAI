@@ -19,13 +19,15 @@ export function isTerminal(status) {
  */
 export function formatTaskStatus(task) {
   const line = '任务 ' + task.task_id + '：' + task.status;
+  // L1 降级（#6）：云端复核不可用时任务照常跑，得让用户知道"这次只过了本地规则"。
+  const degraded = task.degraded ? '（文本审核的云端复核不可用，本次为降级放行）' : '';
   if (isTerminal(task.status)) {
-    return line;
+    return line + degraded;
   }
   const position = task.queue_position;
   const wait = task.estimated_wait_s;
   if (typeof wait !== 'number' || wait === 0) {
-    return line + '（前方 ' + position + ' 个任务）';
+    return line + '（前方 ' + position + ' 个任务）' + degraded;
   }
-  return line + '（前方 ' + position + ' 个任务，约 ' + wait + ' 秒）';
+  return line + '（前方 ' + position + ' 个任务，约 ' + wait + ' 秒）' + degraded;
 }

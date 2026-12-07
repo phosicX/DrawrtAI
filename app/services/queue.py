@@ -31,6 +31,7 @@ from app.services.model_catalogue import (
     UnknownModelError,
 )
 from app.services.review import ReviewUnavailable, parse_verdicts
+from app.services.text_gate import GateDecision, TextGate, describe_categories
 from app.services.workflow import (
     TEMPLATE_NAMES,
     WorkflowTemplateError,
@@ -107,11 +108,13 @@ class TaskService:
         comfy: ComfyClient,
         images: ImageStore,
         catalogue: ModelCatalogue,
+        text_gate: TextGate,
     ) -> None:
         self._settings = settings
         self._comfy = comfy
         self._images = images
         self._catalogue = catalogue
+        self._text_gate = text_gate
         self._tasks: dict[str, Task] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -138,6 +141,8 @@ class TaskService:
 
     # ---- 对外查询 ---------------------------------------------------------
     def submit(self, request: GenerateRequest) -> Task:
+        # L1 先跑：提示词一旦命中，连"换个模型名/分辨率再试"这条路也不该改变结论。
+        decision = self._screen_text(request)
         choice = self._resolve_model(request.model)
         width, height = self._resolve_size(choice, request)
         with self._lock:
@@ -162,11 +167,21 @@ class TaskService:
                 model=choice,
                 width=width,
                 height=height,
+                degraded=decision.degraded,
             )
             self._tasks[task.id] = task
             # 入队与编号在同一把锁里完成：否则两个并发提交可能以相反顺序进队，
             # 按 `sequence` 算出的排队位置就会和 worker 实际取任务的顺序对不上。
             self._queue.put(task.id)
+        if decision.degraded:
+            # 任务已建，日志里能带上 task_id：降级是"这个任务"的属性，不是全局状态。
+            logger.warning(
+                "l1 degraded task=%s reason=%s prompt_fp=%s%s",
+                task.id,
+                decision.degraded_reason,
+                prompt_fingerprint(request.prompt),
+                _negative_fingerprint_suffix(request.negative_prompt or ""),
+            )
         logger.info(
             "task queued id=%s mode=%s model=%s size=%dx%d count=%d prompt_fp=%s",
             task.id,
@@ -200,6 +215,33 @@ class TaskService:
                 f"分辨率 {width}×{height} 不在模型 {choice.name} 的白名单里（可选：{options}）",
             )
         return width, height
+
+    def _screen_text(self, request: GenerateRequest) -> GateDecision:
+        """L1 文本闸：命中即拒（任务根本不建），云端复核不可用则只记录降级结论。
+
+        被拦截时抛 `ApiError`，调用方不会建任务；`degraded` 由调用方落到任务上并写日志。
+        """
+
+        decision = self._text_gate.review(request.prompt, request.negative_prompt or "")
+        if decision.blocked:
+            # 只记规则 id 与类别：命中的原文片段与词条本身永不进日志（AGENTS.md §5）。
+            # 两个提示词各记自己的指纹——负面词命中时，正面的指纹指认不了被拦的输入。
+            logger.warning(
+                "l1 blocked rules=%s categories=%s prompt_fp=%s%s",
+                ",".join(decision.rules) or "-",
+                ",".join(category.value for category in decision.categories) or "-",
+                prompt_fingerprint(request.prompt),
+                _negative_fingerprint_suffix(request.negative_prompt or ""),
+            )
+            raise ApiError(
+                ErrorCode.E_BLOCKED_TEXT,
+                f"输入内容未通过文本审核（{describe_categories(decision.categories)}）",
+                detail={
+                    "categories": [category.value for category in decision.categories],
+                    "rules": list(decision.rules),
+                },
+            )
+        return decision
 
     def get(self, task_id: str) -> Task | None:
         with self._lock:
@@ -398,6 +440,12 @@ class TaskService:
             "bad_response": "图像生成服务返回了无法解析的结果",
         }
         return ApiError(ErrorCode.E_COMFY_DOWN, messages.get(exc.kind), detail=exc.detail)
+
+
+def _negative_fingerprint_suffix(negative_prompt: str) -> str:
+    """有负面提示词时补一个自己的指纹；没有就不占日志位。"""
+
+    return f" negative_fp={prompt_fingerprint(negative_prompt)}" if negative_prompt else ""
 
 
 def _output_images(workflow: dict[str, Any], entry: dict[str, Any]) -> list[dict[str, Any]]:

@@ -211,8 +211,11 @@
         });
         const submitted = await readJson(response);
         if (!response.ok || !submitted) {
-          const code = submitted && submitted.error ? submitted.error.code : 'HTTP ' + response.status;
-          showError('提交失败：' + code);
+          // L1 命中时后端给的是可直接展示的原因（例如"输入内容未通过文本审核（色情）"）。
+          const error = submitted && submitted.error ? submitted.error : {};
+          const code = error.code || ('HTTP ' + response.status);
+          const reason = error.message ? ' — ' + error.message : '';
+          showError('提交失败：' + code + reason);
           statusEl.textContent = '';
           return;
         }

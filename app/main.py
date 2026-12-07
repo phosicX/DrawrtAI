@@ -17,16 +17,23 @@ from app.api import router as api_router
 from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ApiError, ErrorCode
 from app.services.runtime import Runtime
+from app.services.text_gate import TextReviewer
 
 STATIC_DIR = REPO_ROOT / "static"
 logger = logging.getLogger("drawrtai")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    """应用工厂：测试传入指向假服务的 Settings，生产走 `.env`。"""
+def create_app(
+    settings: Settings | None = None, *, reviewer: TextReviewer | None = None
+) -> FastAPI:
+    """应用工厂：测试传入指向假服务的 Settings，生产走 `.env`。
+
+    `reviewer` 用于在客户端处注入云端复核的替身（issue #1 的 Testing Decisions）；
+    不传就按 `.env` 里的 key 决定是否启用云端复核。
+    """
 
     resolved = settings if settings is not None else Settings.from_env()
-    runtime = Runtime(resolved)
+    runtime = Runtime(resolved, reviewer=reviewer)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

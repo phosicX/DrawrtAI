@@ -116,10 +116,26 @@ class ComfyHealth(BaseModel):
     detail: str | None = None
 
 
+class ModerationHealth(BaseModel):
+    """L1 文本闸的状态：只暴露数量与开关，永远不暴露词条本身（#6）。
+
+    `blocklist_loaded=false` 表示外部词表没填（内置最小集仍在守着）；
+    词表存在却解析不出词条时服务直接拒绝启动，所以这里不会出现"词表坏了但还在跑"。
+    """
+
+    builtin_entries: int = Field(description="随代码走的内置规则条数")
+    blocklist_entries: int = Field(description="外部词表加载到的条数")
+    blocklist_loaded: bool = Field(description="外部词表文件是否存在并成功解析")
+    cloud_review_configured: bool = Field(
+        description="云端复核是否配了 key（false = 没启用，不是降级）"
+    )
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str
     comfy: ComfyHealth
+    moderation: ModerationHealth
 
 
 class ErrorCatalogueItem(BaseModel):

@@ -1,0 +1,11 @@
+# 外部词表样例（#6）。复制成 var/moderation/blocklist.txt 再填真词。
+# 格式：类别<TAB>词条，一行一条；井号开头是注释，空行忽略；文件必须是 UTF-8。
+# 类别只能是 sexual / illegal / violence。
+#
+# 下面这条是**无害的占位词条**：照抄过去也不会误伤正常提示词，
+# 同时保证文件里至少有 1 条有效词条——否则服务会按 ADR-0002 修订的第 2 条拒绝启动。
+sexual	synthetic-placeholder-replace-me
+#
+# 换词时保留制表符，每行两列：
+# sexual<TAB>你自己的词条
+# violence<TAB>你自己的词条

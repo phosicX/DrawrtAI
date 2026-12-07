@@ -11,6 +11,7 @@ from app.services.comfy import ComfyClient
 from app.services.images import ImageStore
 from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.queue import TaskService
+from app.services.text_gate import BlocklistError, TextReviewer, build_text_gate
 from app.services.workflow import (
     TEMPLATE_NAMES,
     WorkflowTemplateError,
@@ -19,19 +20,24 @@ from app.services.workflow import (
 
 
 class Runtime:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, reviewer: TextReviewer | None = None) -> None:
         self.settings = settings
         try:
             self.models = load_catalogue(settings.model_manifest_path)
         except ManifestError as exc:
             raise RuntimeError(f"模型清单不可用，服务拒绝启动：{exc}") from exc
+        try:
+            # 词表不可用 / 规则集为空 = 部署配置错误：拒绝启动，绝不带着"什么都不判"的闸门跑。
+            self.text_gate = build_text_gate(settings, reviewer=reviewer)
+        except BlocklistError as exc:
+            raise RuntimeError(f"文本规则不可用，服务拒绝启动：{exc}") from exc
         self.comfy = ComfyClient(
             settings.comfy_base_url,
             request_timeout_s=settings.comfy_request_timeout_s,
             probe_timeout_s=settings.comfy_probe_timeout_s,
         )
         self.images = ImageStore(settings)
-        self.tasks = TaskService(settings, self.comfy, self.images, self.models)
+        self.tasks = TaskService(settings, self.comfy, self.images, self.models, self.text_gate)
 
     def start(self) -> None:
         setup_logging()

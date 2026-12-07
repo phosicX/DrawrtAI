@@ -294,6 +294,9 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     page = client.get("/")
     assert page.status_code == 200
     assert 'id="prompt"' in page.text
+    assert 'id="model"' in page.text  # #3：模型选择器由 /api/models 填充
+    assert 'id="resolution"' in page.text  # 分辨率随模型类型切换
+    assert "fetch('/api/models'" in page.text
     assert 'id="results"' in page.text
     assert "fetch('/api/generate'" in page.text
     assert "fetch('/api/tasks/'" in page.text

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -37,11 +38,17 @@ class GenerateRequest(BaseModel):
     negative_prompt: str | None = Field(
         default=None, max_length=2000, description="用户负向提示词；强制负向词由服务端追加"
     )
+    model: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        description="模型名（取自 GET /api/models）；为空则用清单里的第一个",
+    )
     width: int | None = Field(
-        default=None, ge=64, le=1536, description="自定义宽（64–1536；8 的倍数由 #5 校验）"
+        default=None, ge=64, le=1536, description="自定义宽（64–1536）；与 height 同时给或同时空"
     )
     height: int | None = Field(
-        default=None, ge=64, le=1536, description="自定义高（64–1536；8 的倍数由 #5 校验）"
+        default=None, ge=64, le=1536, description="自定义高（64–1536）；与 width 同时给或同时空"
     )
     count: int = Field(default=1, ge=1, le=4, description="图数 N（1–4），一次 batch 出完")
     seed: int | None = Field(default=None, ge=0, description="种子；为空则随机")
@@ -117,3 +124,41 @@ class ErrorCatalogueItem(BaseModel):
 
 class ErrorCatalogueResponse(BaseModel):
     errors: list[ErrorCatalogueItem]
+
+
+class ResolutionInfo(BaseModel):
+    width: int
+    height: int
+
+
+class ModelDefaultsInfo(BaseModel):
+    """提交时覆盖模板残留值的默认采样参数。"""
+
+    steps: int
+    cfg: float
+    sampler_name: str
+    scheduler: str
+    denoise: float
+
+
+class ModelInfo(BaseModel):
+    name: str
+    paint_style: Literal["anim", "realistic"] = Field(
+        description="画风标签：anim / realistic（LLM 改写用）"
+    )
+    web_url: str | None = Field(default=None, description="模型主页，仅供展示")
+    defaults: ModelDefaultsInfo
+
+
+class ModelTypeInfo(BaseModel):
+    """一个模型家族：共享分辨率白名单，内部若干模型。"""
+
+    type: str
+    resolutions: list[ResolutionInfo] = Field(description="该类型的分辨率白名单")
+    models: list[ModelInfo]
+
+
+class ModelsResponse(BaseModel):
+    """`GET /api/models`：前端据此渲染「类型 → 模型 → 分辨率」三级选择。"""
+
+    types: list[ModelTypeInfo]

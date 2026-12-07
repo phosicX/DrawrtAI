@@ -1,8 +1,24 @@
-model:
-  - model_directory: E:\AI-Generation\stable-diffusion-webui-1.10.1\models
-  - notes: Anima_base-v1.0模型生图需使用(Unet)工作流, 配专属clip和vae。其余模型使用(Merge)工作流
+# DrawrtAI 模型清单（#3）：新增/调整模型只改这个文件，不改路由代码。
+#
+# 约定：
+# - `types[].workflow` 决定用哪套模板：`merge` = 单一 checkpoint（含自带 CLIP/VAE），
+#   `unet` = checkpoint + 清单里专属的 `clip` / `vae`。
+# - `resolutions` 是该类型的**唯一**分辨率白名单；前端只展示这些组合，
+#   `POST /api/generate` 也按它校验（空则默认用列表第一项）。
+# - `defaults` 在每次提交时覆盖工作流模板里的残留值。
+# - 模型名 / clip / vae 都是 ComfyUI 里的文件名**去掉 `.safetensors`**；代码统一补后缀。
+schema: drawrtai.models/1
 
+# 不传 `model` 时用哪个模型；缺省则取清单第一项。显式声明，避免增删顺序改变默认值。
+default_model: Anima_base-v1.0
+
+model_directory: E:\AI-Generation\stable-diffusion-webui-1.10.1\models
+
+notes: Anima 的模型走 UNet 工作流（专属 CLIP 与 VAE）；其余类型走 Merge 工作流。
+
+types:
   - type: Anima
+    workflow: unet
     resolutions:            # 白名单；Anima 仅实测过 1024×1024，其它待测
       - { width: 1024, height: 1024 }
     models:
@@ -10,16 +26,16 @@ model:
         clip: anima_baseV10_txt
         vae: qwenImage_qwenImageVAE
         web_url: https://civitai.red/models/2458426/anima
-        def_para:
+        defaults:
           steps: 25
           cfg: 6
           sampler_name: euler_ancestral
           scheduler: normal
           denoise: 1
         paint_style: anim
-        
 
   - type: Illustrious (IL)
+    workflow: merge
     resolutions:
       - { width: 1024, height: 1024 }
       - { width: 832, height: 1216 }
@@ -27,7 +43,7 @@ model:
     models:
       - name: WAI-illustrious_v17.0
         web_url: https://civitai.red/models/827184/wai-illustrious-sdxl
-        def_para:
+        defaults:
           steps: 25
           cfg: 6
           sampler_name: euler_ancestral
@@ -36,6 +52,7 @@ model:
         paint_style: anim
 
   - type: SDXL (XL)
+    workflow: merge
     resolutions:
       - { width: 1024, height: 1024 }
       - { width: 832, height: 1216 }
@@ -43,7 +60,7 @@ model:
     models:
       - name: AnythingXL_XL
         web_url: https://civitai.red/models/9409/or-anything-xl
-        def_para:
+        defaults:
           steps: 25
           cfg: 6
           sampler_name: euler_ancestral
@@ -53,7 +70,7 @@ model:
 
       - name: JuggernautXL_Ragnarok
         web_url: https://civitai.red/models/133005/juggernaut-xl
-        def_para:
+        defaults:
           steps: 25
           cfg: 6
           sampler_name: euler_ancestral
@@ -62,6 +79,7 @@ model:
         paint_style: realistic
 
   - type: SD1.5 (SD1)
+    workflow: merge
     resolutions:            # SD1.5 原生分辨率，别拉到 1024
       - { width: 512, height: 512 }
       - { width: 512, height: 768 }
@@ -69,17 +87,17 @@ model:
     models:
       - name: Counterfeit_v3.0
         web_url: https://civitai.red/models/4468/counterfeit-v30
-        def_para:
+        defaults:
           steps: 25
           cfg: 6
           sampler_name: dpmpp_2m
           scheduler: karras
           denoise: 1
         paint_style: anim
-      
+
       - name: MajicMIX-realistic_v7
         web_url: https://civitai.red/models/43331/majicmix-realistic
-        def_para:
+        defaults:
           steps: 25
           cfg: 6
           sampler_name: dpmpp_2m

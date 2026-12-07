@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = REPO_ROOT / "var"
 DEFAULT_WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
+DEFAULT_MODEL_MANIFEST = REPO_ROOT / "docs" / "model.yaml"
 
 
 def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -41,6 +42,7 @@ class Settings:
     image_cleanup_interval_s: float = 60.0  # #4 后台清理的扫描间隔；测试调小它，不进 .env
     data_dir: Path = DEFAULT_DATA_DIR
     workflow_dir: Path = DEFAULT_WORKFLOW_DIR
+    model_manifest_path: Path = DEFAULT_MODEL_MANIFEST
     comfy_request_timeout_s: float = 60.0
     comfy_poll_timeout_s: float = 300.0
     comfy_probe_timeout_s: float = 5.0
@@ -58,10 +60,12 @@ class Settings:
 
         base_url = (source.get("COMFY_BASE_URL") or "").strip().rstrip("/") or None
         data_dir = (source.get("DRAWRTAI_DATA_DIR") or "").strip()
+        manifest = (source.get("DRAWRTAI_MODEL_MANIFEST") or "").strip()
         return cls(
             comfy_base_url=base_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             img_ttl_min=_env_int(source, "IMG_TTL_MIN", 60),
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
+            model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,
         )

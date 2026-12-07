@@ -94,12 +94,15 @@ queued ──→ generating ──→ completed
 | `mode` | `"normal"` \| `"advanced"` | 否 | 默认 `normal`；改写逻辑在 #7 |
 | `prompt` | string(1–2000) | 是 | 正向提示词 / 自然语言描述 |
 | `negative_prompt` | string? | 否 | 用户负向词；强制负向词由服务端追加（#7） |
-| `width` | int(64–1536)? | 否 | 空则用模板默认；白名单校验在 #3、#5 |
+| `model` | string(1–120)? | 否 | 模型名，取自 `GET /api/models`；空则用清单声明的 `default_model`（当前 Anima） |
+| `width` | int(64–1536)? | 否 | 与 `height` 必须同时给或同时空；空则用该模型类型分辨率白名单的第一项 |
 | `height` | int(64–1536)? | 否 | 同上 |
 | `count` | int(1–4) | 否 | 默认 1；一次 batch 出完，不循环提交（#9） |
 | `seed` | int≥0? | 否 | 空则用模板里的种子（#5 接管为随机） |
 
-`model` 字段由 #3 接入模型清单时加入；本票的请求体还没有它，所以现在是"模板默认模型"。
+`model` 必须是 `docs/model.yaml` 里的模型名，未知名 → `400 E_BAD_REQUEST`；
+`width`/`height` 必须是该模型类型 `resolutions` 白名单里的一对，否则 `400 E_BAD_REQUEST`。
+清单在启动时解析，解析失败服务拒绝启动（不进入“半可用”状态）。
 
 响应 `202 Accepted`：
 
@@ -180,11 +183,38 @@ TTL 语义同 3.5。
 
 完整语义（上限拒绝、等待秒数、位置前移）由 #8 补齐。
 
-### 3.8 规划中的端点（不实现，先占位）
+### 3.8 `GET /api/models` — 模型清单
 
-| 端点 | 归属 | 语义 |
-|---|---|---|
-| `GET /api/models` | #3 | 六模型、四类型、分辨率白名单、默认参数、`paint_style` |
+`200`，按 `docs/model.yaml` 的类型顺序返回；类型内模型顺序同清单：
+
+```json
+{
+  "types": [
+    {
+      "type": "Anima",
+      "resolutions": [{"width": 1024, "height": 1024}],
+      "models": [
+        {
+          "name": "Anima_base-v1.0",
+          "paint_style": "anim",
+          "web_url": "https://civitai.red/models/2458426/anima",
+          "defaults": {
+            "steps": 25,
+            "cfg": 6.0,
+            "sampler_name": "euler_ancestral",
+            "scheduler": "normal",
+            "denoise": 1.0
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- 当前清单是 4 个类型、6 个模型；前端据此渲染“类型 → 模型 → 分辨率”三级选择。
+- 分辨率列表就是 `POST /api/generate` 的白名单；`defaults` 在提交时覆盖模板里的残留值。
+- 清单路径可用 `DRAWRTAI_MODEL_MANIFEST` 覆盖（测试用虚构清单）；格式见 `docs/model.yaml` 顶部注释，YAML 非法即拒绝启动。
 
 ## 4. 内部契约：ComfyUI 侧
 

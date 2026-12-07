@@ -9,19 +9,29 @@ from typing import Any
 import pytest
 
 from app.core.config import REPO_ROOT
+from app.services.model_catalogue import DEFAULT_MODEL_MANIFEST, load_catalogue
 from app.services.workflow import MERGE_TEMPLATE_NAME, WorkflowTemplateError, build_workflow
 
 TEMPLATE = REPO_ROOT / "assets" / "workflow" / MERGE_TEMPLATE_NAME
+MODEL = load_catalogue(DEFAULT_MODEL_MANIFEST).resolve("JuggernautXL_Ragnarok")
 
 
-def _build(**overrides: Any) -> dict[str, Any]:
+def _params(**overrides: Any) -> dict[str, Any]:
     params: dict[str, Any] = {
         "positive": "a cat",
         "negative": "blurry",
         "filename_prefix": "drawrtai_test",
+        "model": MODEL.model,
+        "sampler": MODEL.model.defaults,
+        "width": 1024,
+        "height": 1024,
     }
     params.update(overrides)
-    return build_workflow(TEMPLATE, **params)
+    return params
+
+
+def _build(**overrides: Any) -> dict[str, Any]:
+    return build_workflow(TEMPLATE, **_params(**overrides))
 
 
 def _sampler(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -71,19 +81,14 @@ def test_template_file_is_not_mutated() -> None:
 
 def test_missing_template_is_a_readable_error(tmp_path: Path) -> None:
     with pytest.raises(WorkflowTemplateError, match="找不到工作流模板"):
-        build_workflow(
-            tmp_path / "missing.json",
-            positive="x",
-            negative="y",
-            filename_prefix="p",
-        )
+        build_workflow(tmp_path / "missing.json", **_params())
 
 
 def test_broken_json_is_a_readable_error(tmp_path: Path) -> None:
     broken = tmp_path / "broken.json"
     broken.write_text("{not json", encoding="utf-8")
     with pytest.raises(WorkflowTemplateError, match="不是合法 JSON"):
-        build_workflow(broken, positive="x", negative="y", filename_prefix="p")
+        build_workflow(broken, **_params())
 
 
 def test_non_utf8_template_is_a_readable_error(tmp_path: Path) -> None:
@@ -92,7 +97,7 @@ def test_non_utf8_template_is_a_readable_error(tmp_path: Path) -> None:
     gbk = tmp_path / "gbk.json"
     gbk.write_bytes(json.dumps({"说明": "中文模板"}, ensure_ascii=False).encode("gbk"))
     with pytest.raises(WorkflowTemplateError, match="UTF-8"):
-        build_workflow(gbk, positive="x", negative="y", filename_prefix="p")
+        build_workflow(gbk, **_params())
 
 
 def test_missing_sampler_is_a_readable_error(tmp_path: Path) -> None:
@@ -105,7 +110,7 @@ def test_missing_sampler_is_a_readable_error(tmp_path: Path) -> None:
     template = tmp_path / "no_sampler.json"
     template.write_text(json.dumps(workflow), encoding="utf-8")
     with pytest.raises(WorkflowTemplateError, match="KSampler"):
-        build_workflow(template, positive="x", negative="y", filename_prefix="p")
+        build_workflow(template, **_params())
 
 
 def test_dangling_text_link_is_a_readable_error(tmp_path: Path) -> None:
@@ -116,4 +121,4 @@ def test_dangling_text_link_is_a_readable_error(tmp_path: Path) -> None:
     template = tmp_path / "dangling.json"
     template.write_text(json.dumps(workflow), encoding="utf-8")
     with pytest.raises(WorkflowTemplateError, match="positive"):
-        build_workflow(template, positive="x", negative="y", filename_prefix="p")
+        build_workflow(template, **_params())

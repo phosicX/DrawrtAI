@@ -45,7 +45,7 @@ try {
 }
 
 Write-Host '==> self check'
-& $venvPython -c "import fastapi, httpx, pydantic, uvicorn; print('runtime deps ok')"
+& $venvPython -c "import fastapi, httpx, pydantic, uvicorn, PIL; print('runtime deps ok')"
 Assert-LastExitCode 'runtime deps self check'
 & $venvPython -c "import mypy, pytest, ruff; print('dev deps ok')"
 Assert-LastExitCode 'dev deps self check'

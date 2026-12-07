@@ -37,7 +37,7 @@
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，根本不出图（#6） |
 | `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的取图入口（#2）；命中任务本身仍返回 200，展示位是 CENSORED 占位图 |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
-| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 生成侧配置或内部错误（ADR-0004） |
+| `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 展示图转码失败 / 生成侧配置或内部错误（ADR-0004） |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写或云端复核超时（#7） |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
@@ -140,8 +140,11 @@ queued ──→ generating ──→ completed
 
 ### 3.5 `GET /api/tasks/{task_id}/images/{index}` — 展示图
 
-`200`，`image/png`（#4 改成 WEBP 并加懒转码缓存）。图不存在或未生成 → `400 E_BAD_REQUEST`，
-`blocked=true` → `422 E_BLOCKED_IMG`，TTL 到期后由 #4 改为 `410 E_IMAGE_GONE`。
+`200`，`image/webp`。首次请求时从 PNG 原件懒转码并缓存，之后直接命中缓存。
+图从没生成过 → `400 E_BAD_REQUEST`，`blocked=true` → `422 E_BLOCKED_IMG`，
+TTL 到期（或文件已被清理）→ `410 E_IMAGE_GONE`，
+本机转码失败（文件损坏 / IO 错误）→ `503 E_COMFY_DOWN`（八码里没有"内部错误"，见 ADR-0004；
+异常类型只进日志，不进响应体）。
 
 命中审核的图不落盘，展示位由 `GET /api/tasks/{task_id}` 的 `images[].url` 指向 `/censored.jpg`
 （`static/` 下的静态占位图，`200 image/jpeg`）；直接请求本端点仍然 `422`。
@@ -149,8 +152,25 @@ queued ──→ generating ──→ completed
 ### 3.6 `GET /api/tasks/{task_id}/images/{index}/download` — 下载 PNG 原件
 
 `200`，`image/png` + `Content-Disposition: attachment; filename="drawrtai-<task>-<index>.png"`。
+下载的永远是 ComfyUI 给出的 PNG 原件，不经过展示图的转码。
 `blocked=true` 时同 3.5 返回 `422 E_BLOCKED_IMG`（§6：违规图不给下载，也不存在可下载的原件）；
 TTL 语义同 3.5。
+
+### 3.6.1 图片 TTL 与缓存目录（#4）
+
+- TTL 是 `IMG_TTL_MIN`（默认 60 分钟），**从文件落盘那一刻算起**。取图判断与清理共用同一个时钟
+  （PNG 的 mtime），同一个进程内不会出现「接口说还能取、文件已被删」。
+- 任务表在内存里（ADR-0001）：进程重启后任务号本身就查不到，取图返回 `400 E_BAD_REQUEST`，
+  这是 v0.1 的既有行为，与 TTL 无关。文件时间戳的用处是让清理在重启后仍能删掉旧图。
+- 取图在锁内读完字节再返回（不把路径交给 `FileResponse` 延迟打开），清理线程无法在响应生成前
+  把文件删掉：过期只会得到 `410`，不会是 `503`。
+- 目录约定：`var/images/<task_id>/<index>.png` 只放 PNG 原件；`var/cache/<task_id>/<index>.webp`
+  放展示图。派生文件与原件分开放，是为了让「命中图不落盘」的断言始终只盯原件目录。
+  两处路径都由 `app/services/images.py` 生成，worker 只通过 `write_original()` 落盘。
+- 后台清理线程按 TTL 删除过期原件，并同时删掉它的展示图；原件已不在的展示图按孤儿清理。
+  清理只记数量（`image gc removed=N`），不记图片内容。
+- 过期后接口给 `410 E_IMAGE_GONE` 而不是 `400`：`400` 的意思是「从来没这张图」，前端据此区分
+  「等太久了」与「地址写错了」。页面在 `<img>` 加载失败时显示的是一句明确的话，不是坏图标。
 
 ### 3.7 `GET /api/queue` — 队列概览
 

@@ -17,6 +17,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = REPO_ROOT / "var"
 DEFAULT_WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 DEFAULT_MODEL_MANIFEST = REPO_ROOT / "docs" / "model.yaml"
+# 云端 LLM 的 OpenAI 兼容入口（千问 MaaS）。地址可在 .env 覆盖；密钥永远只从环境读。
+DEFAULT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+# 纯文本复核用的默认模型：要快、要便宜，判断力够用即可。
+DEFAULT_REVIEW_MODEL = "qwen-turbo"
 
 
 def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -29,6 +33,19 @@ def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
         raise ValueError(f"环境变量 {name} 必须是整数，实际是 {raw!r}") from exc
     if value <= 0:
         raise ValueError(f"环境变量 {name} 必须是正整数，实际是 {value}")
+    return value
+
+
+def _env_float(source: Mapping[str, str], name: str, default: float) -> float:
+    raw = (source.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"环境变量 {name} 必须是数字，实际是 {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"环境变量 {name} 必须是正数，实际是 {value}")
     return value
 
 
@@ -48,6 +65,13 @@ class Settings:
     comfy_poll_timeout_s: float = 300.0
     comfy_probe_timeout_s: float = 5.0
     poll_interval_s: float = 0.25
+    # ---- L1 文本闸（#6）----
+    llm_base_url: str = DEFAULT_LLM_BASE_URL
+    review_key: str | None = None  # 空 = 云端复核没启用（不是降级）
+    review_model: str = DEFAULT_REVIEW_MODEL
+    review_timeout_s: float = 5.0
+    # 外部词表：为空则落在 data_dir/moderation/blocklist.txt（ADR-0002 修订决定 2）
+    moderation_blocklist_path: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -62,6 +86,9 @@ class Settings:
         base_url = (source.get("COMFY_BASE_URL") or "").strip().rstrip("/") or None
         data_dir = (source.get("DRAWRTAI_DATA_DIR") or "").strip()
         manifest = (source.get("DRAWRTAI_MODEL_MANIFEST") or "").strip()
+        llm_base_url = (source.get("DRAWRTAI_LLM_BASE_URL") or "").strip().rstrip("/")
+        blocklist = (source.get("DRAWRTAI_MODERATION_BLOCKLIST") or "").strip()
+        review_model = (source.get("DRAWRTAI_REVIEW_MODEL") or "").strip()
         return cls(
             comfy_base_url=base_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
@@ -70,4 +97,9 @@ class Settings:
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,
+            llm_base_url=llm_base_url or DEFAULT_LLM_BASE_URL,
+            review_key=(source.get("DRAWRTAI_REVIEW_KEY") or "").strip() or None,
+            review_model=review_model or DEFAULT_REVIEW_MODEL,
+            review_timeout_s=_env_float(source, "DRAWRTAI_REVIEW_TIMEOUT_S", 5.0),
+            moderation_blocklist_path=Path(blocklist) if blocklist else None,
         )

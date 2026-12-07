@@ -34,12 +34,12 @@
 | code | HTTP | 含义 / 触发场景 |
 |---|---|---|
 | `E_BAD_REQUEST` | 400 | 入参校验失败、任务号或图片序号不存在（v0.1 未单列 NOT_FOUND） |
-| `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，根本不出图（#6） |
+| `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，**任务根本不建**、不进生成阶段（#6） |
 | `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的取图入口（#2）；命中任务本身仍返回 200，展示位是 CENSORED 占位图 |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
 | `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 展示图转码失败 / 生成侧配置或内部错误（ADR-0004） |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
-| `E_LLM_TIMEOUT` | 504 | 提示词改写或云端复核超时（#7） |
+| `E_LLM_TIMEOUT` | 504 | 提示词改写超时或拒答（#7）。**L1 云端复核超时不算这一类**：按"不可达"降级放行，见 `docs/moderation.md` |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
 
 > 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
@@ -86,11 +86,29 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 {
   "status": "ok",
   "version": "0.1.0",
-  "comfy": {"configured": true, "reachable": true, "detail": null}
+  "comfy": {"configured": true, "reachable": true, "detail": null},
+  "moderation": {
+    "builtin_entries": 11,
+    "blocklist_entries": 0,
+    "blocklist_loaded": false,
+    "cloud_review_configured": false
+  }
 }
 ```
 
 `configured=false` 表示 `.env` 没有 `COMFY_BASE_URL`；`reachable=false` 时 `detail` 给出原因。
+
+`moderation` 是 L1 文本闸的状态（#6）——**只报数量与开关，永不返回词条**：
+
+| 字段 | 含义 |
+|---|---|
+| `builtin_entries` | 随代码走的内置最小规则集条数（永远 > 0） |
+| `blocklist_entries` | 外部词表加载到的条数（`0` = 没填） |
+| `blocklist_loaded` | 外部词表文件是否存在并成功解析 |
+| `cloud_review_configured` | 云端复核是否配了 key（`false` = 没启用，不是降级） |
+
+词表存在却解析不出词条、格式非法时**服务直接拒绝启动**：健康检查里不会出现"词表坏了但还在跑"。
+词条内容、命中位置与命中原文一律不出现在本接口、日志或错误体里，详见 `docs/moderation.md`。
 
 ### 3.2 `GET /api/errors` — 错误码表
 
@@ -122,6 +140,25 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 `model` 必须是 `docs/model.yaml` 里的模型名，未知名 → `400 E_BAD_REQUEST`；
 `width`/`height` 必须是该模型类型 `resolutions` 白名单里的一对，否则 `400 E_BAD_REQUEST`。
 清单在启动时解析，解析失败服务拒绝启动（不进入“半可用”状态）。
+
+**L1 文本闸在入队之前跑**（#6）：`prompt` 与 `negative_prompt` 都算用户输入，两种模式一视同仁。
+它排在模型名 / 分辨率校验**之前**——提示词一旦命中，换个模型名或尺寸也改不了"被拦"这个结论。
+
+- 本地规则命中 → `422 E_BLOCKED_TEXT`，**任务不会创建**：响应体里没有 `task_id`，队列与 ComfyUI
+  都看不到这次请求。`error.detail` 给出 `categories` 与规则 id，`message` 直接写清类别
+  （例如"输入内容未通过文本审核（色情）"），用户改词即可重试。
+- 云端纯文本复核判定违规 → 同样 `422 E_BLOCKED_TEXT`（类别由云端给出）。
+- **平台自己拦下这次请求**（千问 MaaS 的 `400 data_inspection_failed`）→ `422 E_BLOCKED_TEXT`，
+  `categories` 记 `other`：平台已经判过这段文本，不能当成"复核器不可用"放行。
+- 云端复核**配了但不可达 / 超时 / 返回看不懂** → 放行，任务照常创建，之后在 3.4 的轮询响应里
+  看到 `degraded=true`，同时留一条 warning 日志；本地规则仍然生效。`degraded` 的原因码有
+  `timeout` / `unreachable` / `http_error` / `bad_response` / `auth_error`——最后一个（key 失效）
+  记 ERROR 级别：那是配置问题，不是网络抖动。
+- **没配**云端复核 key 不算降级：`degraded` 保持 `false`，`/api/health` 的
+  `moderation.cloud_review_configured=false` 说明它没启用。
+
+命中的词条与命中的原文片段永不进响应与日志：日志只有 `prompt_fp`（提示词 sha256 前 12 位、
+`l1 blocked` / `l1 degraded` 标记）、类别与规则 id。
 
 响应 `202 Accepted`：
 
@@ -158,8 +195,10 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 - `queue_position` / `estimated_wait_s`：语义见 §2.1；终态时两者都是 0。
 - 失败时 `error = {"code": "...", "message": "..."}`，任务不会 500。
 - 未知任务号 → `400 E_BAD_REQUEST`。
-- `degraded` 由 #6 填值；`images[].blocked` 由 #2（L2 图像闸）填值：`blocked=true` 时
-  `download_url` 为 `null`，`url` 指向静态占位图 `/censored.jpg`，**不再返回原图 URL**。
+- `degraded`（#6）：L1 云端复核配了但那次不可用（不可达 / 超时 / 返回看不懂）→ `true`；
+  没配 key 不算降级，保持 `false`。
+- `images[].blocked` 由 #2（L2 图像闸）填值：`blocked=true` 时 `download_url` 为 `null`，
+  `url` 指向静态占位图 `/censored.jpg`，**不再返回原图 URL**。
 - 命中审核的图不会落盘（§6），所以任务目录里没有对应文件；直接按序号请求仍见 3.5 / 3.6 的 `422`。
 
 ### 3.5 `GET /api/tasks/{task_id}/images/{index}` — 展示图

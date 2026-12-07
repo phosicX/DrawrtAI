@@ -80,17 +80,18 @@ app/
   api/               thin 路由：health / errors / generate / tasks / images / queue
   core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
   models/            pydantic 请求/响应模型
-  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、review（L2 判定）、queue（任务与串行 worker）、runtime
+  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、review（L2 判定）、
+                     text_gate + llm（L1 文本闸与云端传输）、queue（任务与串行 worker）、runtime
 static/              无构建链单页（提交 → 轮询 → 看图）+ CENSORED 占位图（FastAPI 挂载在 /）
 tests/
   fake_comfy.py      假 ComfyUI 服务（六种剧本）
-  test_*.py          契约 / 健康 / 假服务 / 工作流 / 端到端
+  test_*.py          契约 / 健康 / 假服务 / 工作流 / L1 文本闸 / 端到端
 scripts/
   bootstrap.ps1      一条命令装依赖
   whoami.ps1         打印本机身份与 ComfyUI 可达性
   verify/            四个 ComfyUI-Nudenet 验证脚本
-assets/              工作流模板
-docs/                api.md / adr/ / agents/ / model.yaml / PRD
+assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）
+docs/                api.md / moderation.md / adr/ / agents/ / model.yaml / PRD
 ```
 
 校验脚本的参数化说明见 [`scripts/verify/README.md`](scripts/verify/README.md)。
@@ -100,8 +101,13 @@ docs/                api.md / adr/ / agents/ / model.yaml / PRD
 - 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），
   TTL（`IMG_TTL_MIN`，默认 60 分钟）到期后由后台线程按文件时间戳清理（#4）。
 - 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
-  / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。L1 文本闸与提示词改写分别由 #6 / #7 接上；
+  / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。提示词改写由 #7 接上；
   展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。
+- L1 文本闸（#6）已接入：提交时先判本地规则（内置最小集 + `var/moderation/blocklist.txt` 外部词表），
+  命中即 `422 E_BLOCKED_TEXT`、**任务根本不建**；云端纯文本复核判定违规同样拒绝。云端复核
+  配了却不可用时放行并标 `degraded`，没配 key 不算降级。词表的格式、启动校验与红线见
+  [`docs/moderation.md`](docs/moderation.md)，取舍见
+  [`docs/adr/0002-moderation-gates.md`](docs/adr/0002-moderation-gates.md) 的 2026-12-07 修订。
 - L2 图像闸（#2）已接入：任务完成后读 `/history` 里的 `nudenet_verdict` 判定，命中的图
   **不下载、不落盘**，展示位换成 `/censored.jpg`（任务状态 `blocked`，下载地址为 `null`）；
   拿不到 verdict 则任务失败并返回 `E_REVIEW_DOWN`（fail-closed，ADR-0002）。

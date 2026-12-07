@@ -19,8 +19,10 @@ router = APIRouter()
 def submit_generation(payload: GenerateRequest, request: Request) -> GenerateResponse:
     runtime = get_runtime(request)
     task = runtime.tasks.submit(payload)
+    queue = runtime.tasks.queue_status(task)
     return GenerateResponse(
         task_id=task.id,
         status=task.status,
-        queue_position=runtime.tasks.queue_position(task),
+        queue_position=queue.position,
+        estimated_wait_s=queue.estimated_wait_s,
     )

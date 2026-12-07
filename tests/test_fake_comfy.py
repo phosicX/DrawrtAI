@@ -147,3 +147,18 @@ def test_scenarios_are_consumed_in_order(fake_comfy: FakeComfyServer) -> None:
     assert first_verdict["blocked"] is True
     assert second_verdict["blocked"] is False
     assert len(fake_comfy.fake.requests) == 2
+
+
+def test_hold_keeps_every_prompt_unfinished_until_released(
+    fake_comfy: FakeComfyServer,
+) -> None:
+    """#8 的并发用例要靠这个闸门：按住时任务停在"生成中"，队列才会堆起来。"""
+
+    fake_comfy.fake.reset(SUCCESS)
+    fake_comfy.fake.hold()
+    prompt_id = _submit(fake_comfy)
+    assert _history(fake_comfy, prompt_id) == {}
+
+    fake_comfy.fake.release()
+    entry = _history(fake_comfy, prompt_id)[prompt_id]
+    assert entry["outputs"]["11"]["images"]

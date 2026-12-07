@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.models.api import ErrorInfo, ImageInfo, TaskResponse
-from app.services.queue import ImageRecord, Task
+from app.services.queue import ImageRecord, QueuePosition, Task
 
 # 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。
 CENSORED_IMAGE_URL = "/censored.jpg"
@@ -25,11 +25,12 @@ def image_info(task_id: str, image: ImageRecord) -> ImageInfo:
     )
 
 
-def task_response(task: Task, queue_position: int) -> TaskResponse:
+def task_response(task: Task, queue: QueuePosition) -> TaskResponse:
     return TaskResponse(
         task_id=task.id,
         status=task.status,
-        queue_position=queue_position,
+        queue_position=queue.position,
+        estimated_wait_s=queue.estimated_wait_s,
         created_at=task.created_at,
         degraded=task.degraded,
         images=[image_info(task.id, image) for image in task.images],

@@ -76,19 +76,25 @@ class ErrorInfo(BaseModel):
 
 
 class GenerateResponse(BaseModel):
-    """提交成功：任务号 + 初始排队位置。"""
+    """提交成功：任务号 + 初始排队位置与预计等待。"""
 
     task_id: str
     status: TaskStatus
-    queue_position: int = Field(description="前方还有多少个排队中的任务")
+    queue_position: int = Field(description="前方还有多少个排队中的任务（正在生成的不算）")
+    estimated_wait_s: int = Field(
+        description="预计还要等多少秒（粗略）：排队 = 轮到自己，生成中 = 出图"
+    )
 
 
 class TaskResponse(BaseModel):
-    """轮询结果：状态、排队位置、已完成时的图片、失败时的错误。"""
+    """轮询结果：状态、排队位置、预计等待、已完成时的图片、失败时的错误。"""
 
     task_id: str
     status: TaskStatus
     queue_position: int
+    estimated_wait_s: int = Field(
+        default=0, description="预计还要等多少秒（粗略）；completed / failed / blocked 为 0"
+    )
     created_at: datetime
     degraded: bool = Field(default=False, description="外部依赖不可用时的降级标记（L1 用）")
     images: list[ImageInfo] = Field(default_factory=list)
@@ -96,9 +102,9 @@ class TaskResponse(BaseModel):
 
 
 class QueueResponse(BaseModel):
-    """队列概览（v0.1 先给数量与运行态，等待秒数见 #8）。"""
+    """队列概览（某个任务的排队位置与预计等待在 TaskResponse 里，见 docs/api.md §2.1）。"""
 
-    waiting: int = Field(description="排队中的任务数")
+    waiting: int = Field(description="排队中的任务数（不含正在生成的那个）")
     running: bool = Field(description="当前是否有任务在生成")
 
 

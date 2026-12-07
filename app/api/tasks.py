@@ -15,4 +15,4 @@ router = APIRouter()
 def get_task(task_id: str, request: Request) -> TaskResponse:
     runtime = get_runtime(request)
     task = require_task(runtime, task_id)
-    return task_response(task, runtime.tasks.queue_position(task))
+    return task_response(task, runtime.tasks.queue_status(task))

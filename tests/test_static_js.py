@@ -26,7 +26,7 @@ requires_node = pytest.mark.skipif(
 )
 
 HARNESS = """
-const [, , resultsUrl, taskJson] = process.argv;
+const [, , resultsUrl, taskJson, failFlag] = process.argv;
 const { renderImages } = await import(resultsUrl);
 
 function makeNode(tag) {
@@ -34,12 +34,17 @@ function makeNode(tag) {
     tag,
     children: [],
     textContent: '',
+    hidden: false,
+    listeners: {},
     appendChild(child) {
       this.children.push(child);
       return child;
     },
     replaceChildren() {
       this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
     },
   };
 }
@@ -52,31 +57,54 @@ const doc = {
 const container = makeNode('div');
 renderImages(JSON.parse(taskJson), container, doc);
 
-const cards = container.children.map((figure) => {
-  const img = figure.children[0];
-  const caption = figure.children[1];
-  const link = caption.children.find((child) => child.tag === 'a');
-  const captionText = [caption.textContent, ...caption.children.map((child) => child.text ?? '')]
-    .join('');
-  return {
-    src: img.src ?? null,
-    alt: img.alt ?? null,
-    caption: captionText,
-    href: link ? link.href ?? null : null,
-  };
-});
+function collect() {
+  return container.children.map((figure) => {
+    const img = figure.children.find((child) => child.tag === 'img');
+    const notice = figure.children.find((child) => child.tag === 'p');
+    const caption = figure.children.find((child) => child.tag === 'figcaption');
+    const link = caption.children.find((child) => child.tag === 'a');
+    const captionText = [caption.textContent, ...caption.children.map((child) => child.text ?? '')]
+      .join('');
+    return {
+      src: img.src ?? null,
+      alt: img.alt ?? null,
+      caption: captionText,
+      href: link ? link.href ?? null : null,
+      imgHidden: img.hidden === true,
+      notice: notice ? notice.textContent : null,
+      noticeHidden: notice ? notice.hidden !== false : null,
+      linkHidden: link ? link.hidden === true : null,
+    };
+  });
+}
 
-process.stdout.write(JSON.stringify(cards));
+if (failFlag === 'fail') {
+  // 浏览器加载 <img> 失败时会派发 error（410 的 JSON 也走这条路），这里手动触发。
+  container.children.forEach((figure) => {
+    const img = figure.children.find((child) => child.tag === 'img');
+    (img.listeners.error || []).forEach((fn) => fn());
+  });
+}
+
+process.stdout.write(JSON.stringify(collect()));
 """
 
 
-def _render(task: dict[str, Any], tmp_path: Path) -> list[dict[str, Any]]:
+def _render(
+    task: dict[str, Any], tmp_path: Path, *, fail: bool = False
+) -> list[dict[str, Any]]:
     if not RESULTS_JS.is_file():
         pytest.fail(f"页面渲染逻辑应当在可测模块里：缺少 {RESULTS_JS}（#20）")
     harness = tmp_path / "harness.mjs"
     harness.write_text(HARNESS, encoding="utf-8")
     completed = subprocess.run(
-        [NODE or "node", str(harness), RESULTS_JS.as_uri(), json.dumps(task)],
+        [
+            NODE or "node",
+            str(harness),
+            RESULTS_JS.as_uri(),
+            json.dumps(task),
+            "fail" if fail else "ok",
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -135,6 +163,33 @@ def test_clean_image_renders_the_url_the_api_returned(tmp_path: Path) -> None:
     assert cards[0]["href"] == "/api/tasks/abc123/images/2/download"
     assert "CENSORED" not in cards[0]["alt"]
     assert "第 3 张" in cards[0]["caption"]
+    assert cards[0]["noticeHidden"] is True  # 正常图不显示"已过期"
+    assert cards[0]["imgHidden"] is False
+
+
+@requires_node
+def test_failed_image_load_shows_a_notice_instead_of_a_broken_image(
+    tmp_path: Path,
+) -> None:
+    """#4：TTL 到期后展示图端点返回 410，<img> 只会变成一个坏图标——换成一句明确的话。"""
+
+    cards = _render(
+        _task(
+            {
+                "index": 0,
+                "url": "/api/tasks/abc123/images/0",
+                "download_url": "/api/tasks/abc123/images/0/download",
+                "blocked": False,
+            }
+        ),
+        tmp_path,
+        fail=True,
+    )
+
+    assert cards[0]["imgHidden"] is True
+    assert cards[0]["noticeHidden"] is False
+    assert "过期" in (cards[0]["notice"] or "")
+    assert cards[0]["linkHidden"] is True  # 下载链接同样取不到，别留一个会 410 的入口
 
 
 @requires_node

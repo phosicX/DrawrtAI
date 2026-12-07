@@ -8,6 +8,7 @@ from __future__ import annotations
 from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.services.comfy import ComfyClient
+from app.services.images import ImageStore
 from app.services.queue import TaskService
 from app.services.workflow import (
     MERGE_TEMPLATE_NAME,
@@ -24,14 +25,17 @@ class Runtime:
             request_timeout_s=settings.comfy_request_timeout_s,
             probe_timeout_s=settings.comfy_probe_timeout_s,
         )
-        self.tasks = TaskService(settings, self.comfy)
+        self.images = ImageStore(settings)
+        self.tasks = TaskService(settings, self.comfy, self.images)
 
     def start(self) -> None:
         setup_logging()
         self._validate_workflow_templates()
         self.tasks.start()
+        self.images.start()
 
     def stop(self) -> None:
+        self.images.stop()
         self.tasks.stop()
 
     def _validate_workflow_templates(self) -> None:

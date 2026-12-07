@@ -21,6 +21,7 @@ from app.core.errors import ApiError, ErrorCode
 from app.core.logging import prompt_fingerprint
 from app.models.api import GenerateRequest, TaskStatus
 from app.services.comfy import ComfyClient, ComfyFailure
+from app.services.images import ImageStore
 from app.services.review import ReviewUnavailable, parse_verdicts
 from app.services.workflow import (
     MERGE_TEMPLATE_NAME,
@@ -56,9 +57,10 @@ class Task:
 
 
 class TaskService:
-    def __init__(self, settings: Settings, comfy: ComfyClient) -> None:
+    def __init__(self, settings: Settings, comfy: ComfyClient, images: ImageStore) -> None:
         self._settings = settings
         self._comfy = comfy
+        self._images = images
         self._tasks: dict[str, Task] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -126,19 +128,16 @@ class TaskService:
         return self._count(TaskStatus.GENERATING)
 
     def find_image(self, task_id: str, index: int) -> ImageRecord | None:
-        """按任务号与序号取一张图；被拦截的记录也返回，好让取图端点报 `E_BLOCKED_IMG`。"""
+        """按任务号与序号取一张图；被拦截的记录也返回，好让取图端点报 `E_BLOCKED_IMG`。
+
+        文件还在不在**不在这里判断**：取图端点要区分「从来没有这张图」（400）与
+        「有过、但已过期或被清理」（410），这个判断属于取图层（`ImageStore.is_expired`）。
+        """
 
         task = self.get(task_id)
         if task is None:
             return None
-        record = next((image for image in task.images if image.index == index), None)
-        if record is None:
-            return None
-        if record.blocked:
-            return record
-        if record.path is None or not record.path.is_file():
-            return None
-        return record
+        return next((image for image in task.images if image.index == index), None)
 
     def _count(self, status: TaskStatus) -> int:
         with self._lock:
@@ -235,7 +234,6 @@ class TaskService:
             raise ComfyFailure("bad_response", "/history 里没有可用的图片输出")
         verdicts = parse_verdicts(workflow, entry, expected_count=len(image_specs))
 
-        directory = self._settings.data_dir / "images" / task.id
         records: list[ImageRecord] = []
         for spec, verdict in zip(image_specs, verdicts, strict=True):
             if verdict.blocked:
@@ -251,11 +249,7 @@ class TaskService:
                 records.append(ImageRecord(index=verdict.index, path=None, blocked=True))
                 continue
             data = self._comfy.fetch_image(spec)
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / f"{verdict.index:02d}.png"
-            partial = path.with_suffix(".png.part")
-            partial.write_bytes(data)
-            partial.replace(path)
+            path = self._images.write_original(task.id, verdict.index, data)
             records.append(ImageRecord(index=verdict.index, path=path))
         return records
 

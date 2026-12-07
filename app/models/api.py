@@ -121,7 +121,12 @@ class ModerationHealth(BaseModel):
 
     `blocklist_loaded=false` 表示外部词表没填（内置最小集仍在守着）；
     词表存在却解析不出词条时服务直接拒绝启动，所以这里不会出现"词表坏了但还在跑"。
+
+    `extra="forbid"`：路由用 `ModerationHealth(**asdict(gate.describe()))` 摊开 `GateInfo`，
+    两边字段名一旦对不上，要当场炸掉而不是被 pydantic 静默丢掉。
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     builtin_entries: int = Field(description="随代码走的内置规则条数")
     blocklist_entries: int = Field(description="外部词表加载到的条数")

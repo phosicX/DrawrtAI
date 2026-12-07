@@ -25,6 +25,7 @@ from app.core.logging import prompt_fingerprint
 from app.models.api import GenerateRequest, TaskStatus
 from app.services.comfy import ComfyClient, ComfyFailure
 from app.services.images import ImageStore
+from app.services.llm import REASON_AUTH
 from app.services.model_catalogue import (
     ModelCatalogue,
     ModelChoice,
@@ -175,7 +176,9 @@ class TaskService:
             self._queue.put(task.id)
         if decision.degraded:
             # 任务已建，日志里能带上 task_id：降级是"这个任务"的属性，不是全局状态。
-            logger.warning(
+            # key 失效（auth_error）是配置错误而不是"云端抽风" → ERROR，别淹没在 warning 里。
+            log = logger.error if decision.degraded_reason == REASON_AUTH else logger.warning
+            log(
                 "l1 degraded task=%s reason=%s prompt_fp=%s%s",
                 task.id,
                 decision.degraded_reason,

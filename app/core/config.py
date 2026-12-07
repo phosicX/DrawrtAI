@@ -19,6 +19,8 @@ DEFAULT_WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 DEFAULT_MODEL_MANIFEST = REPO_ROOT / "docs" / "model.yaml"
 # 云端 LLM 的 OpenAI 兼容入口（千问 MaaS）。地址可在 .env 覆盖；密钥永远只从环境读。
 DEFAULT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+# 纯文本复核用的默认模型：要快、要便宜，判断力够用即可。
+DEFAULT_REVIEW_MODEL = "qwen-turbo"
 
 
 def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -66,7 +68,7 @@ class Settings:
     # ---- L1 文本闸（#6）----
     llm_base_url: str = DEFAULT_LLM_BASE_URL
     review_key: str | None = None  # 空 = 云端复核没启用（不是降级）
-    review_model: str = "qwen-turbo"
+    review_model: str = DEFAULT_REVIEW_MODEL
     review_timeout_s: float = 5.0
     # 外部词表：为空则落在 data_dir/moderation/blocklist.txt（ADR-0002 修订决定 2）
     moderation_blocklist_path: Path | None = None
@@ -97,7 +99,7 @@ class Settings:
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,
             llm_base_url=llm_base_url or DEFAULT_LLM_BASE_URL,
             review_key=(source.get("DRAWRTAI_REVIEW_KEY") or "").strip() or None,
-            review_model=review_model or "qwen-turbo",
+            review_model=review_model or DEFAULT_REVIEW_MODEL,
             review_timeout_s=_env_float(source, "DRAWRTAI_REVIEW_TIMEOUT_S", 5.0),
             moderation_blocklist_path=Path(blocklist) if blocklist else None,
         )

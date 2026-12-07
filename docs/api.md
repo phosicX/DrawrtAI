@@ -148,8 +148,12 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
   都看不到这次请求。`error.detail` 给出 `categories` 与规则 id，`message` 直接写清类别
   （例如"输入内容未通过文本审核（色情）"），用户改词即可重试。
 - 云端纯文本复核判定违规 → 同样 `422 E_BLOCKED_TEXT`（类别由云端给出）。
+- **平台自己拦下这次请求**（千问 MaaS 的 `400 data_inspection_failed`）→ `422 E_BLOCKED_TEXT`，
+  `categories` 记 `other`：平台已经判过这段文本，不能当成"复核器不可用"放行。
 - 云端复核**配了但不可达 / 超时 / 返回看不懂** → 放行，任务照常创建，之后在 3.4 的轮询响应里
-  看到 `degraded=true`，同时留一条 warning 日志；本地规则仍然生效。
+  看到 `degraded=true`，同时留一条 warning 日志；本地规则仍然生效。`degraded` 的原因码有
+  `timeout` / `unreachable` / `http_error` / `bad_response` / `auth_error`——最后一个（key 失效）
+  记 ERROR 级别：那是配置问题，不是网络抖动。
 - **没配**云端复核 key 不算降级：`degraded` 保持 `false`，`/api/health` 的
   `moderation.cloud_review_configured=false` 说明它没启用。
 

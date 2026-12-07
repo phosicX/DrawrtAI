@@ -149,6 +149,22 @@ def test_cloud_block_rejects_the_task(settings: Settings, fake_comfy: FakeComfyS
     assert fake_comfy.fake.requests == []
 
 
+def test_platform_rejection_blocks_the_task(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """平台自己回 `400 data_inspection_failed`：按违规拦截，而不是当成"云端不可用"放行。"""
+
+    fake_comfy.fake.reset(SUCCESS)
+    reviewer = _StubReviewer(error="rejected")
+    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+        response = _submit(client)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "E_BLOCKED_TEXT"
+    assert response.json()["error"]["detail"]["categories"] == ["other"]
+    assert fake_comfy.fake.requests == []
+
+
 def test_cloud_unavailable_degrades_and_still_generates(
     settings: Settings, fake_comfy: FakeComfyServer, caplog: pytest.LogCaptureFixture
 ) -> None:

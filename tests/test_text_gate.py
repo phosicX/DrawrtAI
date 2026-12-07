@@ -118,6 +118,8 @@ def test_existing_but_empty_blocklist_is_refused(tmp_path: Path) -> None:
         ("unknown-category\tsyntheticword\n", "类别"),
         ("sexual\t\n", "格式"),
         ("sexual\tsyntheticword\t尾巴\n", "格式"),
+        # `other` 是判读侧的兜底分类，不是词表分类（docs/moderation.md 的类别表只列三个）。
+        ("other\tsyntheticword\n", "类别"),
     ],
 )
 def test_malformed_blocklist_lines_are_refused(tmp_path: Path, body: str, match: str) -> None:
@@ -366,7 +368,8 @@ def test_cloud_reviewer_tolerates_a_fenced_json_answer() -> None:
     ("response", "reason"),
     [
         (httpx.Response(500, text="boom"), "http_error"),
-        (httpx.Response(401, text="unauthorized"), "http_error"),
+        (httpx.Response(401, text="unauthorized"), "auth_error"),
+        (httpx.Response(403, text="forbidden"), "auth_error"),
         (httpx.Response(200, json={"choices": []}), "bad_response"),
         (httpx.Response(200, text="not json"), "bad_response"),
     ],
@@ -379,6 +382,42 @@ def test_cloud_reviewer_reports_unavailable_instead_of_guessing(
     with pytest.raises(CloudReviewerUnavailable) as exc_info:
         reviewer.review("whatever")
     assert exc_info.value.reason == reason
+
+
+def test_platform_rejection_is_not_reported_as_unavailable() -> None:
+    """平台自己回 `400 data_inspection_failed`：它不是"不可达"，必须能被上层识别成拦截。"""
+
+    refused = httpx.Response(
+        400, json={"code": "data_inspection_failed", "message": "Input data may contain ..."}
+    )
+    reviewer = CloudTextReviewer(_chat_client(lambda _request: refused))
+
+    with pytest.raises(CloudReviewerUnavailable) as exc_info:
+        reviewer.review("whatever")
+    assert exc_info.value.reason == "rejected"
+
+
+def test_platform_rejection_blocks_instead_of_degrading(tmp_path: Path) -> None:
+    """ADR-0002 修订第 6 条：平台判过的文本按违规拦截，绝不降级放行。"""
+
+    reviewer = _RecordingReviewer(error="rejected")
+    decision = _gate(tmp_path, reviewer).review("whatever the platform refused")
+
+    assert decision.blocked is True
+    assert decision.degraded is False
+    assert decision.categories == (Category.OTHER,)
+    assert decision.rules == ("cloud.rejected",)
+
+
+def test_auth_failure_degrades_with_its_own_reason(tmp_path: Path) -> None:
+    """key 失效仍是 fail-open（ADR 决定 7），但原因码要能区分出来，好让它显眼。"""
+
+    reviewer = _RecordingReviewer(error="auth_error")
+    decision = _gate(tmp_path, reviewer).review("a harmless sentence")
+
+    assert decision.blocked is False
+    assert decision.degraded is True
+    assert decision.degraded_reason == "auth_error"
 
 
 def test_cloud_reviewer_reports_timeouts() -> None:

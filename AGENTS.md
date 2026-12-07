@@ -170,6 +170,20 @@ $gh = 'C:\Program Files\GitHub CLI\gh.exe'
 
 **升级条件**：超过 150 行、改了对外契约、或扫到红线相关改动 → 立即升级为完整两轴，不要硬套轻验。
 
+### 4.3.2 review 收尾：必须三选一
+
+review（交叉审或轻验）做完，**不允许只给一段总结就结束**。固定两步：
+
+1. **先落记录到 GitHub**：`gh pr review <PR> --approve --body "..."` 或 `--request-changes`；
+   轻验也用 `gh pr review <PR> --comment --body "✅ 轻验通过 / pytest 全绿"`
+2. **再问发起人三选一，选完立刻执行**：
+   - `✅ 通过并合并` → 你自己 `gh pr merge <PR> --merge --delete-branch`
+   - `🔁 要改` → blocker 写进 PR + 票，作者追加 commit
+   - `📝 记 follow-up` → 开 1 张票（受 §4.6 预算约束），然后按前两项之一处理本 PR
+
+**为什么不能只说不做**：merge 不可逆，agent 不该默认执行；但"只给结论"会让流程原地停住。
+所以固定成「先落记录，再让人类按一个键」——人的决策权保留，流程不会卡。
+
 ### 4.4 冲突规矩
 
 并行期三个必冲突的热点，开票时就按域拆开，别堆在一个文件里：

@@ -23,16 +23,32 @@ export function renderImages(task, container, doc = globalThis.document) {
     const img = doc.createElement('img');
     img.src = view.src;
     img.alt = view.alt;
+
+    // 图片 TTL 到期后这个地址返回 410，浏览器拿到的是 JSON，<img> 只剩一个坏图标。
+    // 与其留个坏链接，不如换成一句明确的话，并把同样取不到的下载入口一起收起（#4）。
+    const notice = doc.createElement('p');
+    notice.textContent = '图片已过期或不可用，请重新生成';
+    notice.hidden = true;
+    let link = null;
+    img.addEventListener('error', function () {
+      img.hidden = true;
+      notice.hidden = false;
+      if (link) {
+        link.hidden = true;
+      }
+    });
+
     const caption = doc.createElement('figcaption');
     caption.textContent = view.caption;
     if (view.downloadHref) {
-      const link = doc.createElement('a');
+      link = doc.createElement('a');
       link.href = view.downloadHref;
       link.textContent = '下载 PNG';
       caption.appendChild(doc.createTextNode(' · '));
       caption.appendChild(link);
     }
     figure.appendChild(img);
+    figure.appendChild(notice);
     figure.appendChild(caption);
     container.appendChild(figure);
   });

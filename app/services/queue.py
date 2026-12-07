@@ -22,9 +22,14 @@ from app.core.logging import prompt_fingerprint
 from app.models.api import GenerateRequest, TaskStatus
 from app.services.comfy import ComfyClient, ComfyFailure
 from app.services.images import ImageStore
+from app.services.model_catalogue import (
+    ModelCatalogue,
+    ModelChoice,
+    UnknownModelError,
+)
 from app.services.review import ReviewUnavailable, parse_verdicts
 from app.services.workflow import (
-    MERGE_TEMPLATE_NAME,
+    TEMPLATE_NAMES,
     WorkflowTemplateError,
     build_workflow,
     save_node_ids,
@@ -49,6 +54,9 @@ class Task:
     status: TaskStatus
     created_at: datetime
     sequence: int
+    model: ModelChoice
+    width: int
+    height: int
     started_at: datetime | None = None
     finished_at: datetime | None = None
     images: list[ImageRecord] = field(default_factory=list)
@@ -57,10 +65,17 @@ class Task:
 
 
 class TaskService:
-    def __init__(self, settings: Settings, comfy: ComfyClient, images: ImageStore) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        comfy: ComfyClient,
+        images: ImageStore,
+        catalogue: ModelCatalogue,
+    ) -> None:
         self._settings = settings
         self._comfy = comfy
         self._images = images
+        self._catalogue = catalogue
         self._tasks: dict[str, Task] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -87,6 +102,8 @@ class TaskService:
 
     # ---- 对外查询 ---------------------------------------------------------
     def submit(self, request: GenerateRequest) -> Task:
+        choice = self._resolve_model(request.model)
+        width, height = self._resolve_size(choice, request)
         with self._lock:
             self._sequence += 1
             task = Task(
@@ -95,17 +112,45 @@ class TaskService:
                 status=TaskStatus.QUEUED,
                 created_at=datetime.now(UTC),
                 sequence=self._sequence,
+                model=choice,
+                width=width,
+                height=height,
             )
             self._tasks[task.id] = task
         self._queue.put(task.id)
         logger.info(
-            "task queued id=%s mode=%s count=%d prompt_fp=%s",
+            "task queued id=%s mode=%s model=%s size=%dx%d count=%d prompt_fp=%s",
             task.id,
             request.mode.value,
+            choice.name,
+            width,
+            height,
             request.count,
             prompt_fingerprint(request.prompt),
         )
         return task
+
+    def _resolve_model(self, name: str | None) -> ModelChoice:
+        try:
+            return self._catalogue.resolve(name)
+        except UnknownModelError as exc:
+            raise ApiError(ErrorCode.E_BAD_REQUEST, str(exc)) from exc
+
+    def _resolve_size(self, choice: ModelChoice, request: GenerateRequest) -> tuple[int, int]:
+        width, height = request.width, request.height
+        if width is None and height is None:
+            default = choice.default_resolution
+            return default.width, default.height
+        if width is None or height is None:
+            raise ApiError(ErrorCode.E_BAD_REQUEST, "width 与 height 必须同时提供，或同时留空")
+        allowed = choice.resolutions
+        if not any(item.width == width and item.height == height for item in allowed):
+            options = "、".join(f"{item.width}×{item.height}" for item in allowed)
+            raise ApiError(
+                ErrorCode.E_BAD_REQUEST,
+                f"分辨率 {width}×{height} 不在模型 {choice.name} 的白名单里（可选：{options}）",
+            )
+        return width, height
 
     def get(self, task_id: str) -> Task | None:
         with self._lock:
@@ -161,18 +206,22 @@ class TaskService:
     def _execute(self, task: Task) -> None:
         self._set_status(task, TaskStatus.GENERATING)
         logger.info(
-            "task started id=%s prompt_fp=%s",
+            "task started id=%s model=%s prompt_fp=%s",
             task.id,
+            task.model.name,
             prompt_fingerprint(task.request.prompt),
         )
         try:
+            choice = task.model
             workflow = build_workflow(
-                self._settings.workflow_dir / MERGE_TEMPLATE_NAME,
+                self._settings.workflow_dir / TEMPLATE_NAMES[choice.workflow],
                 positive=task.request.prompt,
                 negative=task.request.negative_prompt or "",
                 filename_prefix=f"drawrtai_{task.id}",
-                width=task.request.width,
-                height=task.request.height,
+                model=choice.model,
+                sampler=choice.model.defaults,
+                width=task.width,
+                height=task.height,
                 count=task.request.count,
                 seed=task.request.seed,
             )

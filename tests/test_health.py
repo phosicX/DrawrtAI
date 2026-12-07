@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import DEFAULT_WORKFLOW_DIR, Settings
 from app.main import create_app
-from app.services.workflow import MERGE_TEMPLATE_NAME
+from app.services.workflow import MERGE_TEMPLATE_NAME, UNET_TEMPLATE_NAME
 
 
 def test_health_reports_reachable_fake_comfy(client) -> None:
@@ -89,6 +90,9 @@ def test_structurally_broken_workflow_template_refuses_to_start(tmp_path: Path) 
     }
     template_dir = tmp_path / "workflow"
     template_dir.mkdir()
+    shutil.copy(
+        DEFAULT_WORKFLOW_DIR / UNET_TEMPLATE_NAME, template_dir / UNET_TEMPLATE_NAME
+    )
     (template_dir / MERGE_TEMPLATE_NAME).write_text(json.dumps(broken), encoding="utf-8")
 
     message = _startup_refusal(tmp_path, template_dir)

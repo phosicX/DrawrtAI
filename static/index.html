@@ -12,6 +12,7 @@
     .muted { color: #666; }
     form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
     input[type="text"] { flex: 1 1 20rem; padding: .35rem .5rem; }
+    select { padding: .3rem .4rem; }
     #results { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 1rem; }
     figure { margin: 0; }
     figure img { max-width: 220px; height: auto; border-radius: .3rem; background: #f4f4f4; }
@@ -23,15 +24,20 @@
 </head>
 <body>
   <h1>DrawrtAI v0.1</h1>
-  <p>单页自检：提交一次生成 → 轮询任务 → 看图。参数面板与多图由 #3 / #5 / #9 接。</p>
+  <p>单页自检：提交一次生成 → 轮询任务 → 看图。采样参数面板与多图由 #5 / #9 接。</p>
 
   <h2>生成 <code>POST /api/generate</code></h2>
   <form id="generate-form">
+    <label for="model">模型</label>
+    <select id="model" name="model" aria-describedby="model-defaults"></select>
+    <label for="resolution">分辨率</label>
+    <select id="resolution" name="resolution"></select>
     <label for="prompt">提示词</label>
     <input id="prompt" name="prompt" type="text" required maxlength="2000"
            placeholder="a cat reading a book in a library">
     <button id="submit" type="submit">生成</button>
   </form>
+  <p id="model-defaults" class="muted"></p>
   <p id="task-status" class="muted" role="status"></p>
   <p id="task-error" class="bad" role="alert"></p>
   <div id="results"></div>
@@ -56,6 +62,9 @@
     const errorsEl = document.getElementById('errors');
     const formEl = document.getElementById('generate-form');
     const promptEl = document.getElementById('prompt');
+    const modelEl = document.getElementById('model');
+    const resolutionEl = document.getElementById('resolution');
+    const modelDefaultsEl = document.getElementById('model-defaults');
     const submitEl = document.getElementById('submit');
     const statusEl = document.getElementById('task-status');
     const errorEl = document.getElementById('task-error');
@@ -86,6 +95,75 @@
         return null;
       }
     }
+
+    // ---- 模型清单（#3）：类型分组、分辨率白名单随模型切换 ----
+    let catalogue = [];
+
+    function findType(modelName) {
+      for (const entry of catalogue) {
+        if (entry.models.some(function (model) { return model.name === modelName; })) {
+          return entry;
+        }
+      }
+      return null;
+    }
+
+    function describeDefaults(model) {
+      const defaults = model.defaults;
+      return '默认参数：步数 ' + defaults.steps + ' · CFG ' + defaults.cfg + ' · ' +
+        defaults.sampler_name + ' / ' + defaults.scheduler + ' · 去噪 ' + defaults.denoise;
+    }
+
+    function syncSelection() {
+      const entry = findType(modelEl.value);
+      if (!entry) {
+        return;
+      }
+      resolutionEl.replaceChildren();
+      entry.resolutions.forEach(function (resolution) {
+        const option = document.createElement('option');
+        option.value = resolution.width + 'x' + resolution.height;
+        option.textContent = resolution.width + '×' + resolution.height;
+        resolutionEl.appendChild(option);
+      });
+      const model = entry.models.find(function (item) { return item.name === modelEl.value; });
+      modelDefaultsEl.textContent = model ? describeDefaults(model) : '';
+    }
+
+    async function loadModels() {
+      try {
+        const response = await fetch('/api/models');
+        const data = await response.json();
+        if (!response.ok || !data || !Array.isArray(data.types)) {
+          throw new Error('HTTP ' + response.status);
+        }
+        const previous = modelEl.value;
+        catalogue = data.types;
+        modelEl.replaceChildren();
+        data.types.forEach(function (entry) {
+          const group = document.createElement('optgroup');
+          group.label = entry.type;
+          entry.models.forEach(function (model) {
+            const option = document.createElement('option');
+            option.value = model.name;
+            option.textContent = model.name;
+            group.appendChild(option);
+          });
+          modelEl.appendChild(group);
+        });
+        const stillThere = data.types.some(function (entry) {
+          return entry.models.some(function (model) { return model.name === previous; });
+        });
+        if (stillThere) {
+          modelEl.value = previous;
+        }
+        syncSelection();
+      } catch (err) {
+        modelDefaultsEl.textContent = '模型清单加载失败：' + err + '（提交将使用服务端默认模型）';
+      }
+    }
+
+    modelEl.addEventListener('change', syncSelection);
 
     async function pollTask(taskId) {
       while (true) {
@@ -121,10 +199,19 @@
       statusEl.textContent = '提交中…';
       submitEl.disabled = true;
       try {
+        const body = { prompt: prompt };
+        if (modelEl.value) {
+          body.model = modelEl.value;
+        }
+        const resolution = resolutionEl.value ? resolutionEl.value.split('x') : [];
+        if (resolution.length === 2) {
+          body.width = Number(resolution[0]);
+          body.height = Number(resolution[1]);
+        }
         const response = await fetch('/api/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: prompt })
+          body: JSON.stringify(body)
         });
         const submitted = await readJson(response);
         if (!response.ok || !submitted) {
@@ -194,6 +281,7 @@
 
     loadHealth();
     loadErrors();
+    loadModels();
   </script>
 </body>
 </html>

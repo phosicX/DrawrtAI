@@ -1,4 +1,4 @@
-"""进程内运行时：把配置、ComfyUI 客户端与任务服务装在一起。
+"""进程内运行时：把配置、模型清单、ComfyUI 客户端与任务服务装在一起。
 
 路由只通过 `request.app.state.runtime` 拿它，不自己 new 服务，便于测试整体替换。
 """
@@ -9,9 +9,10 @@ from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.services.comfy import ComfyClient
 from app.services.images import ImageStore
+from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.queue import TaskService
 from app.services.workflow import (
-    MERGE_TEMPLATE_NAME,
+    TEMPLATE_NAMES,
     WorkflowTemplateError,
     validate_template,
 )
@@ -20,13 +21,17 @@ from app.services.workflow import (
 class Runtime:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        try:
+            self.models = load_catalogue(settings.model_manifest_path)
+        except ManifestError as exc:
+            raise RuntimeError(f"模型清单不可用，服务拒绝启动：{exc}") from exc
         self.comfy = ComfyClient(
             settings.comfy_base_url,
             request_timeout_s=settings.comfy_request_timeout_s,
             probe_timeout_s=settings.comfy_probe_timeout_s,
         )
         self.images = ImageStore(settings)
-        self.tasks = TaskService(settings, self.comfy, self.images)
+        self.tasks = TaskService(settings, self.comfy, self.images, self.models)
 
     def start(self) -> None:
         setup_logging()
@@ -41,10 +46,12 @@ class Runtime:
     def _validate_workflow_templates(self) -> None:
         """模板缺失/损坏/结构不符都是部署配置错误：启动时拒绝，而不是等第一次生成才报。
 
-        v0.1 只消费 Merge 模板；#3 接入 UNet 模板时，在这里一并校验。
+        清单里的**每个**模型都演练一次：模型名、专属 CLIP/VAE、采样参数写错都会在这里暴露。
         """
 
-        try:
-            validate_template(self.settings.workflow_dir / MERGE_TEMPLATE_NAME)
-        except WorkflowTemplateError as exc:
-            raise RuntimeError(f"工作流模板不可用，服务拒绝启动：{exc}") from exc
+        for choice in self.models.choices:
+            template = self.settings.workflow_dir / TEMPLATE_NAMES[choice.workflow]
+            try:
+                validate_template(template, model=choice.model, sampler=choice.model.defaults)
+            except WorkflowTemplateError as exc:
+                raise RuntimeError(f"工作流模板不可用，服务拒绝启动：{exc}") from exc

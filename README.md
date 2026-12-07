@@ -60,10 +60,11 @@ Copy-Item .env.example .env
 端到端闭环（提交 → 轮询 → 取图）由 `tests/test_e2e_fake.py` 覆盖，全程只走假服务。
 真机冒烟测试打 `@pytest.mark.gpu`（#10），`COMFY_BASE_URL` 不可达时 skip。
 
-页面的渲染逻辑在 `static/js/results.js`（`index.html` 只 import 它）。`tests/test_static_js.py`
-会用**本机的 `node`** 配一个假 document 真跑这个模块，断言产出的 `<img src>`——只 grep 源码的用例
-抓不到「所有图都被覆盖成占位图」这种回归（#20）。**没装 node 时这 3 条用例会 skip**（pytest 输出里
-能看到 `3 skipped`），此时页面渲染是没有证据保护的；页面接线本身仍由纯 Python 用例覆盖。
+页面的渲染与文案逻辑在可导入的模块里（`static/js/results.js` 出图卡片、`static/js/queue.js`
+排队文案；`index.html` 只 import 它们）。`tests/test_static_js.py` 会用**本机的 `node`** 配一个假
+document 真跑这些模块，断言产出的 `<img src>` 与状态文案——只 grep 源码的用例抓不到
+「所有图都被覆盖成占位图」这种回归（#20）。**没装 node 时这些用例会 skip**（条数随页面模块增长，
+不在这里写死），此时页面渲染是没有证据保护的；页面接线本身仍由纯 Python 用例覆盖。
 
 假服务也可以单独起，用来把 `scripts/verify` 的 `--base-url` 指过去：
 
@@ -98,8 +99,9 @@ docs/                api.md / adr/ / agents/ / model.yaml / PRD
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），
   TTL（`IMG_TTL_MIN`，默认 60 分钟）到期后由后台线程按文件时间戳清理（#4）。
-- 排队上限、等待秒数、L1 文本闸、提示词改写分别由 #8 / #6 / #7 接上；展示图（WEBP）与
-  下载图（PNG 原件）已由 #4 落地。
+- 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
+  / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。L1 文本闸与提示词改写分别由 #6 / #7 接上；
+  展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。
 - L2 图像闸（#2）已接入：任务完成后读 `/history` 里的 `nudenet_verdict` 判定，命中的图
   **不下载、不落盘**，展示位换成 `/censored.jpg`（任务状态 `blocked`，下载地址为 `null`）；
   拿不到 verdict 则任务失败并返回 `E_REVIEW_DOWN`（fail-closed，ADR-0002）。

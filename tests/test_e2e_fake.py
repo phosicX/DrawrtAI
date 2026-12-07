@@ -320,3 +320,23 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     assert script.status_code == 200
     assert script.headers["content-type"].startswith("text/javascript"), script.headers
     assert "renderImages" in script.text
+
+
+def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> None:
+    """#8：排队文案由 `/js/queue.js` 生成，页面不自己拼「前方 N 个任务」。"""
+
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "/js/queue.js" in page.text
+    calls = [
+        line.strip()
+        for line in page.text.splitlines()
+        if line.strip().startswith("statusEl.textContent = formatTaskStatus(")
+    ]
+    assert calls == ["statusEl.textContent = formatTaskStatus(task);"], calls
+    assert "'前方 ' +" not in page.text  # 文案不许再内联回页面
+
+    script = client.get("/js/queue.js")
+    assert script.status_code == 200
+    assert script.headers["content-type"].startswith("text/javascript"), script.headers
+    assert "formatTaskStatus" in script.text

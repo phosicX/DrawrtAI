@@ -57,6 +57,7 @@
 
   <script type="module">
     import { renderImages } from '/js/results.js';
+    import { formatTaskStatus, isTerminal } from '/js/queue.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -70,7 +71,6 @@
     const errorEl = document.getElementById('task-error');
     const resultsEl = document.getElementById('results');
 
-    const TERMINAL = new Set(['completed', 'failed', 'blocked']);
     const BLOCKED_NOTE = '该图未通过图像审核，已替换为 CENSORED 占位图，且不提供下载。';
     const POLL_MS = 500;
 
@@ -81,11 +81,7 @@
     }
 
     function renderStatus(task) {
-      let line = '任务 ' + task.task_id + '：' + task.status;
-      if (task.status === 'queued') {
-        line += '（前方 ' + task.queue_position + ' 个任务）';
-      }
-      statusEl.textContent = line;
+      statusEl.textContent = formatTaskStatus(task);
     }
 
     async function readJson(response) {
@@ -174,7 +170,7 @@
           return;
         }
         renderStatus(task);
-        if (TERMINAL.has(task.status)) {
+        if (isTerminal(task.status)) {
           if (task.status === 'blocked') {
             showError(BLOCKED_NOTE);
           }

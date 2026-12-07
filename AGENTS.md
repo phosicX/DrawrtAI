@@ -22,7 +22,7 @@
 | 后端端口 | `8000`（v0.1 目标） |
 | 显存 | 8 GB（RTX 4070 Laptop）；batch=4 SDXL 实测不 OOM |
 | `gh` CLI | `C:\Program Files\GitHub CLI\gh.exe` —— **不在 PATH 上，调用必须写全路径** |
-| `node`（前端渲染测试） | 本机 `v24.15`。`tests/test_static_js.py` 用它真跑 `static/js/results.js`；**要求 ≥ 22.7**——该文件靠语法自动检测当 ESM，更低版本会报错而不是 skip |
+| `node`（前端渲染测试） | 本机 `v24.15`。`tests/test_static_js.py` 用它真跑 `static/js/*.js`（results / queue，模块数会增长）；**要求 ≥ 22.7**——该文件靠语法自动检测当 ESM，更低版本会报错而不是 skip |
 
 实测性能（不要按网上教程估）：SDXL 1024 / 25 步 **15s/张**；`batch_size=4` **60s/4张**；RealESRGAN 1024→4096 **约 10s**。
 冷启动要额外 5–15s 加载 checkpoint。
@@ -242,7 +242,7 @@ docs/              agents/, adr/, api.md
 ```
 
 - 检查：`.\.venv\Scripts\python.exe -m ruff check .` 与 `-m mypy app`
-- 测试：`.\.venv\Scripts\python.exe -m pytest`；真机测试打 `@pytest.mark.gpu`；前端渲染测试要 `node`（见 §1），没装时那 3 条 skip
+- 测试：`.\.venv\Scripts\python.exe -m pytest`；真机测试打 `@pytest.mark.gpu`；前端渲染测试要 `node`（见 §1），没装时这些用例 skip
 - 错误必须映射成稳定错误码（`E_BLOCKED_TEXT` / `E_COMFY_DOWN` / `E_LLM_TIMEOUT` / `E_QUEUE_FULL`），不要裸抛 500
 - 日志：不记完整提示词、不记图片；只记 `sha256 + 分数 + 命中规则`。
   例外（ADR-0002）：L2 命中的图**从未被取回**，没有 sha256 可记，只记 `task_id + 序号 + max_score + 检出标签`

@@ -1,7 +1,10 @@
 """任务与串行 worker（ADR-0001：一个进程、一个 worker、一次只跑一个工作流）。
 
 任务状态放内存，图片落磁盘。v0.1 不引入数据库；进程重启丢队列是已接受的行为。
-排队位置、队列上限与等待秒数的完整语义在 #8 收口，这里只提供最小可用的顺序与计数。
+
+队列语义（#8）都在这里收口：单 worker 保证同一时刻只有一个 `generating`；`queue_status()`
+一次加锁算出「前方还有几个在排队 + 还要等多少秒」；`submit()` 在排队数达到 `QUEUE_MAX` 时
+立刻抛 `E_QUEUE_FULL`，不入队。语义说明见 `docs/api.md` §2.1。
 """
 
 from __future__ import annotations
@@ -47,6 +50,22 @@ class ImageRecord:
     blocked: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class QueuePosition:
+    """一张任务卡的队列视角：前面还有几个在排队、预计还要等多少秒。
+
+    两个字段来自**同一次加锁采样**，避免页面把两个瞬间的数字拼在一起。注意两者量的不是一回事：
+    正在生成的那张不占「前方」的名额，但占时间——所以队首任务完全可能是「前方 0 个任务，约 12 秒」。
+    """
+
+    position: int
+    estimated_wait_s: int
+
+
+# 还没轮到结束、会挡在别人前面的状态；终态（completed / failed / blocked）不构成等待。
+_ONGOING = frozenset({TaskStatus.QUEUED, TaskStatus.GENERATING})
+
+
 @dataclass(slots=True)
 class Task:
     id: str
@@ -62,6 +81,23 @@ class Task:
     images: list[ImageRecord] = field(default_factory=list)
     error: ApiError | None = None
     degraded: bool = False
+
+    def estimated_seconds(self, per_image_s: int) -> int:
+        """粗估这个任务要跑多久：图数 × 每张耗时（#8 的报价口径）。"""
+
+        return max(1, int(round(self.request.count * per_image_s)))
+
+    def remaining_seconds(self, now: datetime, per_image_s: int) -> int:
+        """还要多久：已经开始跑的按已用时扣减，还没开始的整份估算。
+
+        估算被跑穿（冷启动、更重的参数）时返回 0——意思是"按估算早该好了"，不是"立刻完成"；
+        页面不会把这个 0 当成"约 0 秒"报出去（见 `static/js/queue.js`）。
+        """
+
+        estimate = self.estimated_seconds(per_image_s)
+        if self.started_at is None:
+            return estimate
+        return int(max(0.0, estimate - (now - self.started_at).total_seconds()))
 
 
 class TaskService:
@@ -105,6 +141,17 @@ class TaskService:
         choice = self._resolve_model(request.model)
         width, height = self._resolve_size(choice, request)
         with self._lock:
+            waiting = self._count_unlocked(TaskStatus.QUEUED)
+            if waiting >= self._settings.queue_max:
+                logger.warning(
+                    "queue full queue_max=%d waiting=%d",
+                    self._settings.queue_max,
+                    waiting,
+                )
+                raise ApiError(
+                    ErrorCode.E_QUEUE_FULL,
+                    detail={"queue_max": self._settings.queue_max, "waiting": waiting},
+                )
             self._sequence += 1
             task = Task(
                 id=uuid.uuid4().hex,
@@ -117,7 +164,9 @@ class TaskService:
                 height=height,
             )
             self._tasks[task.id] = task
-        self._queue.put(task.id)
+            # 入队与编号在同一把锁里完成：否则两个并发提交可能以相反顺序进队，
+            # 按 `sequence` 算出的排队位置就会和 worker 实际取任务的顺序对不上。
+            self._queue.put(task.id)
         logger.info(
             "task queued id=%s mode=%s model=%s size=%dx%d count=%d prompt_fp=%s",
             task.id,
@@ -156,15 +205,37 @@ class TaskService:
         with self._lock:
             return self._tasks.get(task_id)
 
-    def queue_position(self, task: Task) -> int:
-        """前方还有多少个仍在排队的任务（正在生成的那个不算在"前方"）。"""
+    def queue_status(self, task: Task) -> QueuePosition:
+        """排队位置与预计等待。语义见 `docs/api.md` §2.1：
+
+        - 位置只数**排队中**的任务（正在生成的那个不算"前方"）；
+        - 等待是"还要等多久"：排队 → 轮到自己开始；生成中 → 这张出图；终态 → 0。
+        """
 
         with self._lock:
-            return sum(
-                1
+            now = datetime.now(UTC)
+            per_image_s = self._settings.wait_per_image_s
+            if task.status is TaskStatus.GENERATING:
+                return QueuePosition(0, task.remaining_seconds(now, per_image_s))
+            if task.status not in _ONGOING:
+                return QueuePosition(0, 0)
+            ahead = [
+                other
                 for other in self._tasks.values()
-                if other.status is TaskStatus.QUEUED and other.sequence < task.sequence
-            )
+                if other.sequence < task.sequence and other.status in _ONGOING
+            ]
+            position = sum(1 for other in ahead if other.status is TaskStatus.QUEUED)
+            wait = sum(other.remaining_seconds(now, per_image_s) for other in ahead)
+            return QueuePosition(position, wait)
+
+    def _count_unlocked(self, status: TaskStatus) -> int:
+        """调用方已经持有 `self._lock` 时用；`_count()` 只是它的加锁外壳。"""
+
+        return sum(1 for task in self._tasks.values() if task.status is status)
+
+    def _count(self, status: TaskStatus) -> int:
+        with self._lock:
+            return self._count_unlocked(status)
 
     def waiting_count(self) -> int:
         return self._count(TaskStatus.QUEUED)
@@ -183,10 +254,6 @@ class TaskService:
         if task is None:
             return None
         return next((image for image in task.images if image.index == index), None)
-
-    def _count(self, status: TaskStatus) -> int:
-        with self._lock:
-            return sum(1 for task in self._tasks.values() if task.status is status)
 
     # ---- worker -----------------------------------------------------------
     def _worker_loop(self) -> None:

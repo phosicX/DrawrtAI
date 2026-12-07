@@ -10,6 +10,10 @@
 六种剧本（`success` / `hit` / `hit_partial` / `timeout` / `http_500` / `verdict_missing`）通过
 `server.fake.reset("hit", "success")` 编排；按提交顺序逐次消费，用完后重复 `default_scenario`。
 
+除了剧本，还有两个编排把手（#8 起）：
+`hold()` / `release()` 把 `/history` 按住，用来造「一个在跑、若干个在等」的确定状态；
+`max_in_flight` 记录同时未出结果的 prompt 峰值——串行 worker 下必须是 1，是「不并发」的判据。
+
 只绑定回环地址 `127.0.0.1`（ADR-0003 的进程内替身），不是任何主机地址。
 """
 
@@ -52,10 +56,13 @@ class FakeComfy:
         self._files: dict[str, bytes] = {}
         self._requests: list[dict[str, Any]] = []
         self._views: list[str] = []
+        self._gate: threading.Event | None = None
+        self._in_flight: set[str] = set()
+        self._max_in_flight = 0
 
     # ---- 测试侧控制 -------------------------------------------------------
     def reset(self, *scenarios: str) -> None:
-        """清空状态并按顺序排队剧本；不传则按 `default_scenario` 走。"""
+        """清空状态并按顺序排队剧本；不传则按 `default_scenario` 走。同时解除 `hold()`。"""
 
         for scenario in scenarios:
             if scenario not in SCENARIOS:
@@ -66,6 +73,30 @@ class FakeComfy:
             self._files.clear()
             self._requests.clear()
             self._views.clear()
+            self._gate = None
+            self._in_flight.clear()
+            self._max_in_flight = 0
+
+    def hold(self) -> None:
+        """按住 `/history`：在 `release()` 之前所有任务都停在"生成中"。
+
+        队列语义（#8）需要"一个在跑、若干个在等"的可控状态；只靠让假服务变慢是碰运气，
+        闸门则把并发窗口钉死。
+        """
+
+        with self._lock:
+            self._gate = threading.Event()
+
+    def release(self) -> None:
+        with self._lock:
+            gate, self._gate = self._gate, None
+        if gate is not None:
+            gate.set()
+
+    def _held(self) -> bool:
+        with self._lock:
+            gate = self._gate
+        return gate is not None and not gate.is_set()
 
     @property
     def requests(self) -> list[dict[str, Any]]:
@@ -79,6 +110,17 @@ class FakeComfy:
         with self._lock:
             return list(self._views)
 
+    @property
+    def max_in_flight(self) -> int:
+        """同时"已提交、还没拿到 `/history` 结果"的 prompt 最大数。
+
+        串行 worker 必须先看到上一张的结果才会提交下一张，所以这个数必须是 1；
+        大于 1 就说明后端在并发跑两个生成（#8 的 AC）。
+        """
+
+        with self._lock:
+            return self._max_in_flight
+
     # ---- 服务侧内部 -------------------------------------------------------
     def _next_scenario(self) -> str:
         with self._lock:
@@ -91,6 +133,8 @@ class FakeComfy:
     def _register_prompt(self, prompt_id: str, scenario: str, workflow: dict[str, Any]) -> None:
         with self._lock:
             self._prompts[prompt_id] = {"scenario": scenario, "workflow": workflow}
+            self._in_flight.add(prompt_id)
+            self._max_in_flight = max(self._max_in_flight, len(self._in_flight))
 
     def _prompt(self, prompt_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -116,7 +160,7 @@ class FakeComfy:
         """构造一次执行的 `/history` 条目；未完成（timeout）返回 None。"""
 
         record = self._prompt(prompt_id)
-        if record is None or record["scenario"] == TIMEOUT:
+        if record is None or record["scenario"] == TIMEOUT or self._held():
             return None
         scenario = record["scenario"]
         workflow = record["workflow"]
@@ -136,6 +180,9 @@ class FakeComfy:
             outputs[_review_node_id(workflow)] = {
                 "nudenet_verdict": [json.dumps(_verdict(scenario, count))]
             }
+        # 结果被取走 = 这个 prompt 不再是 in-flight（串行 worker 的判据，见 max_in_flight）。
+        with self._lock:
+            self._in_flight.discard(prompt_id)
         return {"status": {"status_str": "success", "completed": True}, "outputs": outputs}
 
     def build_app(self) -> FastAPI:

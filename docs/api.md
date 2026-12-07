@@ -57,6 +57,25 @@ queued ──→ generating ──→ completed
 
 同一批次逐张判定：只要有一张命中，任务就是 `blocked`，未命中的图仍照常交付。
 
+### 2.1 队列语义（#8）
+
+v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其余按提交顺序排队（ADR-0001）。
+
+- **排队位置 `queue_position`**：前面还有几个**仍在排队**的任务。正在生成的那个不算"前方"，
+  所以队首任务的 `queue_position` 是 0；一个任务完成、后面整体前移一位。
+- **预计等待 `estimated_wait_s`**：一个粗略整数，回答"我还要等多久"。排队中 = 轮到自己开始
+  （正在生成那张的剩余 + 前面每个排队任务的预计耗时）；生成中 = 这张预计还要多久出图；终态 = 0。
+  每个任务按 `图数 × WAIT_PER_IMAGE_S` 估算（默认 15s/张，SDXL 1024/25 步实测值），
+  v0.1 不区分模型与分辨率——所以它只是量级正确的粗略值，不要拿它做倒计时动画。
+- **上限 `QUEUE_MAX`**（默认 10）：只数**排队中**的任务，正在生成的那个不占名额。达到上限后新的
+  提交立刻 `429 E_QUEUE_FULL`，不入队、也不会产生任务号；队列腾出位置后重新接受。
+- 位置与等待来自**同一次加锁采样**，两个数字不会来自两个瞬间。但两者量的不是一回事：
+  正在生成的那张不占「前方」名额、却占时间，所以队首任务完全可能是「前方 0 个任务，约 12 秒」
+  ——排队的人一个都没有，但 worker 还在忙别人的图。
+- `estimated_wait_s` 是**粗略值**：按 `WAIT_PER_IMAGE_S` 累加，冷启动（多 5–15s）或更重的参数会让它
+  偏离。估算被跑穿时给 0——**生成中**那张自然如此，**排在它后面的排队任务**也一样（前一张还没好，
+  "还要等多久"无从得知）。0 的意思是"按估算早该好了"，不是"立刻完成"；页面在两种状态下都不报秒数。
+
 ## 3. 端点
 
 ### 3.1 `GET /api/health` — 健康检查
@@ -107,11 +126,12 @@ queued ──→ generating ──→ completed
 响应 `202 Accepted`：
 
 ```json
-{"task_id": "5f0c...", "status": "queued", "queue_position": 0}
+{"task_id": "5f0c...", "status": "queued", "queue_position": 2, "estimated_wait_s": 30}
 ```
 
 `status` 是**提交时刻的实时状态**：worker 可能已经取走任务，此时会直接是 `generating`；
 客户端只需拿 `task_id` 去轮询，不要假定一定是 `queued`。
+排队位置与预计等待的语义见 §2.1；队列已满时不会走到这里，而是 `429 E_QUEUE_FULL`。
 
 ### 3.4 `GET /api/tasks/{task_id}` — 轮询状态
 
@@ -120,6 +140,7 @@ queued ──→ generating ──→ completed
   "task_id": "5f0c...",
   "status": "completed",
   "queue_position": 0,
+  "estimated_wait_s": 0,
   "created_at": "2026-12-06T06:30:59Z",
   "degraded": false,
   "images": [
@@ -134,7 +155,7 @@ queued ──→ generating ──→ completed
 }
 ```
 
-- `queue_position`：前方还有几个**仍在排队**的任务（正在生成的不算）。
+- `queue_position` / `estimated_wait_s`：语义见 §2.1；终态时两者都是 0。
 - 失败时 `error = {"code": "...", "message": "..."}`，任务不会 500。
 - 未知任务号 → `400 E_BAD_REQUEST`。
 - `degraded` 由 #6 填值；`images[].blocked` 由 #2（L2 图像闸）填值：`blocked=true` 时
@@ -181,7 +202,9 @@ TTL 语义同 3.5。
 {"waiting": 0, "running": false}
 ```
 
-完整语义（上限拒绝、等待秒数、位置前移）由 #8 补齐。
+`waiting` 是**排队中**的任务数（不含正在生成的那个），`running` 表示此刻是否有任务在生成。
+它只是概览：某个任务的排队位置与预计等待在 `GET /api/tasks/{task_id}` 里（§3.4、§2.1），
+上限拒绝也发生在 `POST /api/generate`（§3.3），本端点不承担那两件事。
 
 ### 3.8 `GET /api/models` — 模型清单
 

@@ -17,6 +17,7 @@ import pytest
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 RESULTS_JS = STATIC_DIR / "js" / "results.js"
+QUEUE_JS = STATIC_DIR / "js" / "queue.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 NODE = shutil.which("node")
 
@@ -90,29 +91,31 @@ process.stdout.write(JSON.stringify(collect()));
 """
 
 
-def _render(
-    task: dict[str, Any], tmp_path: Path, *, fail: bool = False
-) -> list[dict[str, Any]]:
-    if not RESULTS_JS.is_file():
-        pytest.fail(f"页面渲染逻辑应当在可测模块里：缺少 {RESULTS_JS}（#20）")
-    harness = tmp_path / "harness.mjs"
-    harness.write_text(HARNESS, encoding="utf-8")
+def _run_harness(harness: str, module: Path, tmp_path: Path, *args: str) -> Any:
+    """把 `harness` 当 ESM 跑起来：模块 URL 与 `args` 依次作为 argv 传入，返回它输出的 JSON。"""
+
+    harness_path = tmp_path / f"{module.stem}-harness.mjs"
+    harness_path.write_text(harness, encoding="utf-8")
     completed = subprocess.run(
-        [
-            NODE or "node",
-            str(harness),
-            RESULTS_JS.as_uri(),
-            json.dumps(task),
-            "fail" if fail else "ok",
-        ],
+        [NODE or "node", str(harness_path), module.as_uri(), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=60,
     )
     assert completed.returncode == 0, completed.stderr
-    parsed: list[dict[str, Any]] = json.loads(completed.stdout)
-    return parsed
+    return json.loads(completed.stdout)
+
+
+def _render(
+    task: dict[str, Any], tmp_path: Path, *, fail: bool = False
+) -> list[dict[str, Any]]:
+    if not RESULTS_JS.is_file():
+        pytest.fail(f"页面渲染逻辑应当在可测模块里：缺少 {RESULTS_JS}（#20）")
+    cards: list[dict[str, Any]] = _run_harness(
+        HARNESS, RESULTS_JS, tmp_path, json.dumps(task), "fail" if fail else "ok"
+    )
+    return cards
 
 
 def _task(*images: dict[str, Any]) -> dict[str, Any]:
@@ -218,3 +221,106 @@ def test_index_html_uses_the_renderer_module() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert "/js/results.js" in html
     assert "img.src" not in html
+
+
+QUEUE_HARNESS = """
+const [, , moduleUrl, tasksJson] = process.argv;
+const { formatTaskStatus } = await import(moduleUrl);
+process.stdout.write(JSON.stringify(JSON.parse(tasksJson).map(formatTaskStatus)));
+"""
+
+
+def _status_lines(tasks: list[dict[str, Any]], tmp_path: Path) -> list[str]:
+    if not QUEUE_JS.is_file():
+        pytest.fail(f"排队文案应当在可测模块里：缺少 {QUEUE_JS}（#8）")
+    parsed = _run_harness(QUEUE_HARNESS, QUEUE_JS, tmp_path, json.dumps(tasks))
+    lines: list[str] = parsed
+    return lines
+
+
+@requires_node
+def test_queued_task_shows_position_and_estimated_seconds(tmp_path: Path) -> None:
+    """AC：页面显示「前方 N 个任务（约 M 秒）」。"""
+
+    lines = _status_lines(
+        [
+            {
+                "task_id": "abc123",
+                "status": "queued",
+                "queue_position": 3,
+                "estimated_wait_s": 45,
+            }
+        ],
+        tmp_path,
+    )
+
+    assert lines == ["任务 abc123：queued（前方 3 个任务，约 45 秒）"]
+
+
+@requires_node
+def test_generating_task_shows_the_remaining_seconds(tmp_path: Path) -> None:
+    lines = _status_lines(
+        [
+            {
+                "task_id": "abc123",
+                "status": "generating",
+                "queue_position": 0,
+                "estimated_wait_s": 12,
+            }
+        ],
+        tmp_path,
+    )
+
+    assert lines == ["任务 abc123：generating（前方 0 个任务，约 12 秒）"]
+
+
+@requires_node
+def test_generating_task_past_its_estimate_does_not_say_zero_seconds(
+    tmp_path: Path,
+) -> None:
+    """估算被跑穿时服务端给 0；页面不能报"约 0 秒"（会被读成"立刻就好"）。"""
+
+    lines = _status_lines(
+        [
+            {
+                "task_id": "abc123",
+                "status": "generating",
+                "queue_position": 0,
+                "estimated_wait_s": 0,
+            }
+        ],
+        tmp_path,
+    )
+
+    assert lines == ["任务 abc123：generating（前方 0 个任务）"]
+
+
+@requires_node
+def test_finished_task_has_no_queue_hint(tmp_path: Path) -> None:
+    lines = _status_lines(
+        [
+            {
+                "task_id": "abc123",
+                "status": "completed",
+                "queue_position": 0,
+                "estimated_wait_s": 0,
+            }
+        ],
+        tmp_path,
+    )
+
+    assert lines == ["任务 abc123：completed"]
+
+
+@requires_node
+def test_old_response_without_the_estimate_still_shows_the_position(
+    tmp_path: Path,
+) -> None:
+    """服务端还没升级时页面不能崩，也不能显示 `undefined`。"""
+
+    lines = _status_lines(
+        [{"task_id": "abc123", "status": "queued", "queue_position": 2}], tmp_path
+    )
+
+    assert lines == ["任务 abc123：queued（前方 2 个任务）"]
+    assert "undefined" not in lines[0]

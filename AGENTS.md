@@ -103,11 +103,16 @@ $N  = 11                                   # ← 本次的 issue 号
 
 git pull --ff-only
 & $gh issue view $N                        # 读票，确认 blocked-by 已全部关闭
+& $gh pr list --state open --json number,title,headRefName,files   # 谁在并行、改的是哪些文件
 git switch -c "ticket/$N-<slug>" main
 # /implement $N                           # 内部会跑 tdd 与一次自审 code-review，然后提交
-git push -u origin "ticket/$N-<slug>"
+git fetch origin main
+git rebase origin/main                     # push 前必须：基于最新 main，冲突就地解
+git push -u origin "ticket/$N-<slug>" --force-with-lease
 & $gh pr create --fill                     # 正文里写 Closes #$N
 ```
+
+`gh pr list` 那一步是给你自己看的：如果发现自己的票和在飞的 PR 有 3 个以上文件重叠，就在票里留一句“等 #xx 合并后再 rebase”，不要硬着头皮改同一片代码。
 
 然后把 PR 链接贴回票里并找一个人认领。**不要自己合并。**
 
@@ -131,6 +136,9 @@ git push -u origin "ticket/$N-<slug>"
 ```powershell
 & $gh pr merge <PR号> --merge --delete-branch
 ```
+
+- **合并前两道门**：① `gh pr view <PR> --json mergeable` 必须是 `MERGEABLE`（是 `CONFLICTING` 就退回作者 rebase，别自己解）；② 在自己机器上 `gh pr checkout <PR>` 跑一遍 `pytest`。两道都过才能 merge
+- **CI 是硬门禁**：PR 上 `.github/workflows/pr.yml` 必须全绿（ruff / mypy / pytest 的非 GPU 部分）；红的不许合，也不许“先合了再修”
 
 - PR 挂出后 **4 小时内必须有人认领**（`gh pr edit --add-reviewer <账号>` 或票里回一句），否则关键路径会卡死
 - 私有仓库免费版没有分支保护，「必须他人 approve」只能靠约定；每天看一眼 `git log --graph` 兜底
@@ -172,6 +180,7 @@ $gh = 'C:\Program Files\GitHub CLI\gh.exe'
 | `static/js/*.js` | 表单 / 结果 / 队列——每人一个模块 |
 | 路由注册 | 每人加一行，自动合并 |
 
+- **push 前必须 `git fetch origin main && git rebase origin/main`**；分支基于陈旧 main 是冲突的唯一来源
 - **谁后合并谁解冲突**：`git fetch origin main && git rebase origin/main`，解完**重跑 `pytest`**，在 PR 里注明解了哪些文件
 - rebase 只在两个时点做：开 PR 前、`main` 前进导致冲突时；review 期间不要 rebase，否则 reviewer 的增量 diff 会全乱
 - reviewer 不代解冲突；解冲突的人必须重跑测试并把结果贴进 PR

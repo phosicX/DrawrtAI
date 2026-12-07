@@ -1,0 +1,63 @@
+name: pr
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      # tests/test_static_js.py 用 node 真跑 static/js/*.js，要求 >= 22.7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Mypy
+        run: mypy app
+
+      # 无 GPU：真机用例带 @pytest.mark.gpu，CI 里排除
+      - name: Pytest (no GPU)
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+        run: pytest -m "not gpu"
+
+      # 只提醒、不拦（拦了会逼所有人频繁 rebase）；真正的门是 ABOVE 的三条
+      - name: Branch freshness (warning only)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          git fetch --quiet origin "${{ github.base_ref }}"
+          behind=$(git rev-list --count HEAD.."origin/${{ github.base_ref }}")
+          echo "branch is $behind commit(s) behind origin/${{ github.base_ref }}"
+          if [ "$behind" -gt 0 ]; then
+            echo "::warning title=分支已落后::$behind 个提交。push 前请 git rebase origin/main"
+          fi

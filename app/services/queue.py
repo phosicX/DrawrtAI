@@ -13,7 +13,6 @@ import logging
 import queue
 import secrets
 import threading
-import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,7 +24,8 @@ from app.core.errors import ApiError, ErrorCode
 from app.core.logging import prompt_fingerprint
 from app.models.api import GenerateMode, GenerateRequest, TaskStatus
 from app.models.sampling import SAMPLER_SET, SCHEDULER_SET
-from app.services.comfy import ComfyClient, ComfyFailure
+from app.services.artifacts import ArtifactRef, ComfyArtifacts, task_prefix
+from app.services.comfy import ComfyClient, ComfyFailure, wait_for_result
 from app.services.images import ImageStore
 from app.services.llm import REASON_AUTH
 from app.services.model_catalogue import (
@@ -107,6 +107,10 @@ class Task:
     negative: str
     # 页面只读展示的那一份（不含强制负向词）；高级模式为 None（没有改写这回事）。
     rewritten: RewrittenPrompts | None = None
+    #: ComfyUI 给的执行号；拿到之前失败（提交就炸）时为 None，清理也就没有 history 可删。
+    prompt_id: str | None = None
+    #: `/history` 里的图片描述，用来精确删除 ComfyUI 侧的输出文件（#10）。
+    comfy_files: list[ArtifactRef] = field(default_factory=list)
     started_at: datetime | None = None
     finished_at: datetime | None = None
     images: list[ImageRecord] = field(default_factory=list)
@@ -147,6 +151,7 @@ class TaskService:
         self._catalogue = catalogue
         self._text_gate = text_gate
         self._rewriter = rewriter
+        self._artifacts = ComfyArtifacts(settings.comfy_output_dir, comfy)
         self._tasks: dict[str, Task] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -482,11 +487,46 @@ class TaskService:
                     return
                 task = self.get(task_id)
                 if task is not None:
-                    self._execute(task)
+                    try:
+                        self._execute(task)
+                    finally:
+                        # 清理排在终态之后：用户先拿到结果，删残渣失败也影响不到交付（#10）。
+                        self._cleanup_artifacts(task)
             except Exception:  # noqa: BLE001 - worker 绝不能被单个任务打死
                 logger.exception("worker crashed on task %s", task_id)
             finally:
                 self._queue.task_done()
+
+    def _cleanup_artifacts(self, task: Task) -> None:
+        """删掉这个任务在 ComfyUI 侧的产物；失败只留 warning，绝不向上抛（#10）。"""
+
+        try:
+            report = self._artifacts.cleanup(
+                task.prompt_id,
+                prefix=task_prefix(task.id),
+                files=task.comfy_files,
+            )
+        except Exception:  # noqa: BLE001 - 清理是附赠动作，不能连累任务结算
+            logger.exception("comfy cleanup crashed task=%s", task.id)
+            return
+
+        if report.degraded:
+            logger.warning(
+                "comfy cleanup degraded task=%s prompt_id=%s files_failed=%d history_failed=%s",
+                task.id,
+                report.prompt_id,
+                report.files_failed,
+                report.history_failed,
+            )
+            return
+        logger.info(
+            "comfy cleanup task=%s prompt_id=%s files_removed=%d output_dir_unset=%s history=%s",
+            task.id,
+            report.prompt_id,
+            report.files_removed,
+            report.output_dir_unset,
+            report.history_deleted,
+        )
 
     def _execute(self, task: Task) -> None:
         self._set_status(task, TaskStatus.GENERATING)
@@ -502,7 +542,7 @@ class TaskService:
                 self._settings.workflow_dir / TEMPLATE_NAMES[choice.workflow],
                 positive=task.positive,
                 negative=task.negative,
-                filename_prefix=f"drawrtai_{task.id}",
+                filename_prefix=task_prefix(task.id),
                 model=choice.model,
                 sampler=task.sampling,
                 width=task.width,
@@ -511,6 +551,7 @@ class TaskService:
                 seed=task.seed,
             )
             prompt_id = self._comfy.submit(workflow, client_id=task.id)
+            task.prompt_id = prompt_id
             entry = self._wait_for_history(prompt_id)
             records = self._collect_images(task, workflow, entry)
             blocked_count = sum(1 for record in records if record.blocked)
@@ -547,16 +588,12 @@ class TaskService:
             )
 
     def _wait_for_history(self, prompt_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + self._settings.comfy_poll_timeout_s
-        while time.monotonic() < deadline:
-            entry = self._comfy.history(prompt_id)
-            if entry is not None:
-                status = entry.get("status")
-                if isinstance(status, dict) and status.get("status_str") == "error":
-                    raise ComfyFailure("bad_response", "ComfyUI 报告执行失败")
-                return entry
-            time.sleep(self._settings.poll_interval_s)
-        raise ComfyFailure("timeout", "等待 ComfyUI 结果超时")
+        return wait_for_result(
+            self._comfy,
+            prompt_id,
+            timeout_s=self._settings.comfy_poll_timeout_s,
+            interval_s=self._settings.poll_interval_s,
+        )
 
     def _collect_images(
         self, task: Task, workflow: dict[str, Any], entry: dict[str, Any]
@@ -566,6 +603,15 @@ class TaskService:
         image_specs = _output_images(workflow, entry)
         if not image_specs:
             raise ComfyFailure("bad_response", "/history 里没有可用的图片输出")
+        # 在判读之前记下来：即使 verdict 坏了（任务失败）、或者整批命中，ComfyUI 侧都写过文件。
+        task.comfy_files = [
+            ArtifactRef(
+                filename=str(spec.get("filename") or ""),
+                subfolder=str(spec.get("subfolder") or ""),
+            )
+            for spec in image_specs
+            if spec.get("filename")
+        ]
         verdicts = parse_verdicts(workflow, entry, expected_count=len(image_specs))
 
         records: list[ImageRecord] = []

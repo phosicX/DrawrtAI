@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -100,6 +101,22 @@ class ComfyClient:
             return entry
         return None
 
+    def delete_history(self, prompt_id: str) -> None:
+        """从 ComfyUI 的 `/history` 里删掉一个条目（#10）。
+
+        它**不删磁盘文件**——ComfyUI 没有那样的 HTTP 接口；文件由 `ComfyArtifacts`
+        在本机按 `COMFY_OUTPUT_DIR` 清。删历史的意义是让带着提示词明文的那条记录不留下来。
+        """
+
+        response = self._request(
+            "POST",
+            "/history",
+            timeout=self._request_timeout_s,
+            json={"delete": [prompt_id]},
+        )
+        if response.status_code != 200:
+            raise ComfyFailure("http", f"ComfyUI /history 删除返回 HTTP {response.status_code}")
+
     def fetch_image(self, image: Mapping[str, Any]) -> bytes:
         """按 `/history` 里的一条图片描述取回字节。"""
 
@@ -142,6 +159,31 @@ class ComfyClient:
         if not isinstance(data, dict):
             raise ComfyFailure("bad_response", "ComfyUI 返回的 JSON 不是对象")
         return data
+
+
+def wait_for_result(
+    client: ComfyClient,
+    prompt_id: str,
+    *,
+    timeout_s: float,
+    interval_s: float = 0.25,
+) -> dict[str, Any]:
+    """轮询 `/history` 直到这次执行有结果；超时或执行失败抛 `ComfyFailure`。
+
+    worker（正式出图）、预热与真机冒烟共用这一份等待语义：拿不到结果就超时，
+    ComfyUI 明确报错就直接失败——绝不把"没结果"当成"成功"。
+    """
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        entry = client.history(prompt_id)
+        if entry is not None:
+            status = entry.get("status")
+            if isinstance(status, dict) and status.get("status_str") == "error":
+                raise ComfyFailure("bad_response", "ComfyUI 报告执行失败")
+            return entry
+        time.sleep(interval_s)
+    raise ComfyFailure("timeout", "等待 ComfyUI 结果超时")
 
 
 def _rejection_summary(response: httpx.Response) -> str:

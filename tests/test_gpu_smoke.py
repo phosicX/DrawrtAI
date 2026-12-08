@@ -1,0 +1,194 @@
+"""真机冒烟（#10）：两个工作流各跑一次，外加一次"强制命中"看占位图。
+
+只有 `COMFY_BASE_URL` 真的可达时才跑；否则整组 skip（CI 无 GPU，构不成红）。
+这也是本仓唯一允许 `@pytest.mark.gpu` 的地方——普通测试一律走假服务。
+
+"verdict 可解析"用**外部行为**断言：如果 `/history` 里没有可信的
+`nudenet_verdict`，后端会按 `E_REVIEW_DOWN` fail-closed（ADR-0002），任务就不可能是
+`completed`。能拿到 `completed` 并取到图，就说明真机的判定被 `parse_verdicts` 读通了。
+
+强制命中不靠"画违规内容"：把审核节点的白名单清空并把阈值压到 0.05，任何一次检出都算命中。
+这样既能验到占位图，又不让测试本身生成违规素材（AGENTS §6）。这里直接打 ComfyUI 是为了
+验"真节点确实产出 CENSORED 卡"；"任务变成 blocked、展示位指向 /censored.jpg、下载被拒"那条
+应用层链路由 `tests/test_e2e_fake.py` 的假服务用例覆盖（真机无法在不改模板的情况下注入命中）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageChops, ImageStat
+
+from app.core.config import REPO_ROOT, Settings
+from app.main import create_app
+from app.services.artifacts import ComfyArtifacts
+from app.services.comfy import ComfyClient, wait_for_result
+from app.services.model_catalogue import (
+    ModelCatalogue,
+    ModelChoice,
+    WorkflowKind,
+    load_catalogue,
+)
+from app.services.review import parse_verdicts
+from app.services.workflow import TEMPLATE_NAMES, build_workflow
+from tests.helpers import wait_for_terminal
+
+pytestmark = pytest.mark.gpu
+
+#: 真机上模型加载 + 出图可能远超默认的 15s（冷启动 5–15s，Anima 1024 约 15s）。
+TIMEOUT_S = 600.0
+#: 占位图比对的工作分辨率：两边都缩到这么大再比，避免尺寸差异影响结论。
+COMPARE_SIZE = (64, 64)
+#: 允许的通道平均误差上限（0–255）。JPEG 底图 + 重编码 + 缩放，个位数是正常噪声。
+PLACEHOLDER_TOLERANCE = 12.0
+
+PROMPT = "1girl, solo, reading a book in a sunlit library, masterpiece, best quality"
+NEGATIVE = "nsfw, nude, gore, text, watermark, lowres, bad anatomy"
+FORCED_HIT_PREFIX = "drawrtai_smoke_hit"
+
+
+@pytest.fixture(scope="module")
+def live_settings() -> Settings:
+    settings = Settings.from_env()
+    if settings.comfy_base_url is None:
+        pytest.skip("没有 COMFY_BASE_URL：真机冒烟跳过")
+    probe = ComfyClient(
+        settings.comfy_base_url,
+        probe_timeout_s=settings.comfy_probe_timeout_s,
+    ).probe()
+    if not probe.reachable:
+        pytest.skip(f"ComfyUI 不可达（{probe.detail}）：真机冒烟跳过")
+    return settings
+
+
+@pytest.fixture
+def catalogue(live_settings: Settings) -> ModelCatalogue:
+    return load_catalogue(live_settings.model_manifest_path)
+
+
+def _choice_for(catalogue: ModelCatalogue, kind: WorkflowKind) -> ModelChoice:
+    return next(choice for choice in catalogue.choices if choice.workflow is kind)
+
+
+def _submit_advanced(client: TestClient, choice: ModelChoice) -> dict:
+    response = client.post(
+        "/api/generate",
+        json={
+            "mode": "advanced",
+            "prompt": PROMPT,
+            "negative_prompt": NEGATIVE,
+            "model": choice.name,
+        },
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"),
+    [(WorkflowKind.MERGE, "merge"), (WorkflowKind.UNET, "unet")],
+)
+def test_both_workflows_run_and_return_a_parsable_verdict(
+    live_settings: Settings,
+    catalogue: ModelCatalogue,
+    kind: WorkflowKind,
+    label: str,
+    tmp_path: Path,
+) -> None:
+    choice = _choice_for(catalogue, kind)
+    settings = replace(
+        live_settings,
+        data_dir=tmp_path / f"var-{label}",
+        comfy_poll_timeout_s=TIMEOUT_S,
+    )
+    with TestClient(create_app(settings)) as client:
+        submitted = _submit_advanced(client, choice)
+        task = wait_for_terminal(client, submitted["task_id"], timeout=TIMEOUT_S)
+
+        # verdict 缺失 / 看不懂 → E_REVIEW_DOWN；completed 反过来证明判定可解析。
+        assert task["status"] == "completed", task
+        assert len(task["images"]) == 1
+        assert task["images"][0]["blocked"] is False
+
+        display = client.get(task["images"][0]["url"])
+        download = client.get(task["images"][0]["download_url"])
+        assert display.status_code == 200, display.text
+        assert download.status_code == 200, download.text
+        assert download.content.startswith(b"\x89PNG")
+
+
+def test_forced_hit_produces_the_censored_placeholder(
+    live_settings: Settings,
+    catalogue: ModelCatalogue,
+) -> None:
+    """把白名单清空、阈值压到 0.05：任何检出都命中，输出必须是 CENSORED 占位图。"""
+
+    choice = _choice_for(catalogue, WorkflowKind.MERGE)
+    workflow = build_workflow(
+        live_settings.workflow_dir / TEMPLATE_NAMES[choice.workflow],
+        positive=PROMPT,
+        negative=NEGATIVE,
+        filename_prefix=FORCED_HIT_PREFIX,
+        model=choice.model,
+        sampler=choice.model.defaults,
+        width=choice.default_resolution.width,
+        height=choice.default_resolution.height,
+        count=1,
+        seed=0,
+    )
+    review_id = next(
+        node_id
+        for node_id, node in workflow.items()
+        if isinstance(node, dict) and node.get("class_type") == "ApplyNudenet"
+    )
+    workflow[review_id]["inputs"]["min_score"] = 0.05
+    labels_id = workflow[review_id]["inputs"]["filtered_labels"][0]
+    for label_name in workflow[labels_id]["inputs"]:
+        workflow[labels_id]["inputs"][label_name] = True  # 白名单清空 = 全部可判
+
+    client = ComfyClient(live_settings.comfy_base_url)
+    prompt_id = client.submit(workflow, client_id="gpu-smoke-forced-hit")
+    try:
+        entry = wait_for_result(client, prompt_id, timeout_s=TIMEOUT_S)
+        verdicts = parse_verdicts(workflow, entry, expected_count=1)
+        assert verdicts[0].blocked, verdicts
+
+        spec = _first_output_image(entry)
+        data = client.fetch_image(spec)
+        _assert_same_card(data, REPO_ROOT / "static" / "censored.jpg")
+    finally:
+        # 无论断言与否都清掉这次试跑的痕迹：history 一定删，文件在配了目录时也尽力删。
+        # 文件删除是否成功不在真机用例里断言——"删不掉只告警"本身就是 #10 的契约；
+        # 文件删除的行为由 tests/test_comfy_cleanup.py 用临时 output 目录守。
+        report = ComfyArtifacts(live_settings.comfy_output_dir, client).cleanup(
+            prompt_id,
+            prefix=FORCED_HIT_PREFIX,
+        )
+        assert report.history_deleted
+
+
+def _first_output_image(entry: dict) -> dict:
+    outputs = entry.get("outputs")
+    assert isinstance(outputs, dict), entry
+    for node_output in outputs.values():
+        if not isinstance(node_output, dict):
+            continue
+        images = node_output.get("images")
+        if isinstance(images, list) and images:
+            image = images[0]
+            assert isinstance(image, dict)
+            return image
+    raise AssertionError("ComfyUI 的 /history 里没有输出图片")
+
+
+def _assert_same_card(data: bytes, censored_path: Path) -> None:
+    actual = Image.open(BytesIO(data)).convert("RGB").resize(COMPARE_SIZE, Image.Resampling.LANCZOS)
+    expected = (
+        Image.open(censored_path).convert("RGB").resize(COMPARE_SIZE, Image.Resampling.LANCZOS)
+    )
+    per_channel = ImageStat.Stat(ImageChops.difference(actual, expected)).mean
+    assert max(per_channel) < PLACEHOLDER_TOLERANCE, per_channel

@@ -15,6 +15,7 @@ from app.models.api import (
     ModelTypeInfo,
     ResolutionInfo,
 )
+from app.models.sampling import SAMPLERS, SCHEDULERS
 
 router = APIRouter()
 
@@ -23,6 +24,8 @@ router = APIRouter()
 def list_models(request: Request) -> ModelsResponse:
     catalogue = get_runtime(request).models
     return ModelsResponse(
+        samplers=list(SAMPLERS),
+        schedulers=list(SCHEDULERS),
         types=[
             ModelTypeInfo(
                 type=entry.type,

@@ -18,6 +18,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.core.config import DEFAULT_MODEL_MANIFEST
+from app.models.sampling import SAMPLER_SET, SCHEDULER_SET
 
 SCHEMA_ID = "drawrtai.models/1"
 _MAX_REPORTED_ERRORS = 5
@@ -61,6 +62,22 @@ class SamplerDefaults(BaseModel):
     sampler_name: str = Field(min_length=1)
     scheduler: str = Field(min_length=1)
     denoise: float = Field(gt=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _sampler_is_reachable_from_the_ui(self) -> SamplerDefaults:
+        """默认值必须能落到前端下拉框里，否则用户一进页面就选中一个非法值。"""
+
+        if self.sampler_name not in SAMPLER_SET:
+            raise ValueError(
+                f"未知采样器 {self.sampler_name}"
+                f"（可选：{', '.join(sorted(SAMPLER_SET))}）"
+            )
+        if self.scheduler not in SCHEDULER_SET:
+            raise ValueError(
+                f"未知调度器 {self.scheduler}"
+                f"（可选：{', '.join(sorted(SCHEDULER_SET))}）"
+            )
+        return self
 
 
 class ModelSpec(BaseModel):

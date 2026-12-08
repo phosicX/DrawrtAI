@@ -58,6 +58,12 @@ class Runtime:
         for choice in self.models.choices:
             template = self.settings.workflow_dir / TEMPLATE_NAMES[choice.workflow]
             try:
-                validate_template(template, model=choice.model, sampler=choice.model.defaults)
+                validate_template(
+                    template,
+                    model=choice.model,
+                    sampler=choice.model.defaults,
+                    width=choice.default_resolution.width,
+                    height=choice.default_resolution.height,
+                )
             except WorkflowTemplateError as exc:
                 raise RuntimeError(f"工作流模板不可用，服务拒绝启动：{exc}") from exc

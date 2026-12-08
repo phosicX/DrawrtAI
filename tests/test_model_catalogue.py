@@ -147,6 +147,14 @@ def test_missing_manifest_names_the_missing_path(tmp_path: Path) -> None:
             id="extra-field",
         ),
         pytest.param(
+            VALID_MANIFEST.replace("sampler_name: euler", "sampler_name: ddim"),
+            id="sampler-not-in-the-curated-list",
+        ),
+        pytest.param(
+            VALID_MANIFEST.replace("scheduler: normal", "scheduler: turbo"),
+            id="scheduler-not-in-the-curated-list",
+        ),
+        pytest.param(
             VALID_MANIFEST
             + """\
   - type: Copy

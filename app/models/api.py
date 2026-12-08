@@ -51,7 +51,33 @@ class GenerateRequest(BaseModel):
         default=None, ge=64, le=1536, description="自定义高（64–1536）；与 width 同时给或同时空"
     )
     count: int = Field(default=1, ge=1, le=4, description="图数 N（1–4），一次 batch 出完")
-    seed: int | None = Field(default=None, ge=0, description="种子；为空则随机")
+    seed: int | None = Field(
+        default=None,
+        ge=0,
+        le=2**32 - 1,
+        description="种子（仅高级模式，0–4294967295）；为空则由服务端随机",
+    )
+    steps: int | None = Field(
+        default=None, ge=1, le=150, description="采样步数（仅高级模式）；为空用模型清单默认值"
+    )
+    cfg: float | None = Field(
+        default=None, ge=0.0, le=30.0, description="CFG（仅高级模式）；为空用模型清单默认值"
+    )
+    sampler_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="采样器（仅高级模式，取自 GET /api/models 的 samplers）；为空用清单默认值",
+    )
+    scheduler: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="调度器（仅高级模式，取自 GET /api/models 的 schedulers）；为空用清单默认值",
+    )
+    denoise: float | None = Field(
+        default=None, gt=0.0, le=1.0, description="降噪（仅高级模式）；为空用模型清单默认值"
+    )
 
 
 class ImageInfo(BaseModel):
@@ -186,6 +212,8 @@ class ModelTypeInfo(BaseModel):
 
 
 class ModelsResponse(BaseModel):
-    """`GET /api/models`：前端据此渲染「类型 → 模型 → 分辨率」三级选择。"""
+    """`GET /api/models`：前端据此渲染「类型 → 模型 → 分辨率」三级选择与高级模式枚举。"""
 
+    samplers: list[str] = Field(description="高级模式可选的八个采样器（提交校验同源）")
+    schedulers: list[str] = Field(description="高级模式可选的九个调度器（提交校验同源）")
     types: list[ModelTypeInfo]

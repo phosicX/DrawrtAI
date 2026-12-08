@@ -13,8 +13,12 @@
     form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
     input[type="text"] { flex: 1 1 20rem; padding: .35rem .5rem; }
     select { padding: .3rem .4rem; }
-    /* 一次 batch 出 1–4 张：网格逐张排开，命中与未命中各占一格（#9）。 */
+/* 一次 batch 出 1–4 张：网格逐张排开，命中与未命中各占一格（#9）。 */
     #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    fieldset { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; border: 1px solid #ddd; border-radius: .3rem; padding: .6rem .8rem; margin: .75rem 0 0; }
+    fieldset[hidden] { display: none; }
+    fieldset input[type="number"] { width: 8rem; padding: .3rem .4rem; }
+    fieldset input[type="text"] { flex: 1 1 14rem; padding: .3rem .4rem; }
     figure { margin: 0; }
     figure img { width: 100%; max-width: 220px; height: auto; border-radius: .3rem; background: #f4f4f4; }
     figcaption { font-size: .85rem; color: #444; }
@@ -25,10 +29,15 @@
 </head>
 <body>
   <h1>DrawrtAI v0.1</h1>
-  <p>单页自检：提交一次生成 → 轮询任务 → 看图（1–4 张一次出完，网格逐张展示）。采样参数面板由 #5 接。</p>
+<p>单页自检：提交一次生成 → 轮询任务 → 看图。普通模式走 LLM 改写（#7），高级模式直接填采样参数（#5）；一次可出 1–4 张，网格逐张展示（#9）。</p>
 
   <h2>生成 <code>POST /api/generate</code></h2>
   <form id="generate-form">
+    <label for="mode">模式</label>
+    <select id="mode" name="mode">
+      <option value="normal">普通</option>
+      <option value="advanced">高级</option>
+    </select>
     <label for="model">模型</label>
     <select id="model" name="model" aria-describedby="model-defaults"></select>
     <label for="resolution">分辨率</label>
@@ -45,6 +54,36 @@
     </select>
     <button id="submit" type="submit">生成</button>
   </form>
+
+  <fieldset id="advanced-panel" hidden>
+    <legend>高级参数（留空即用所选模型的清单默认值）</legend>
+    <label for="negative-prompt">负向提示词</label>
+    <input id="negative-prompt" name="negative-prompt" type="text" maxlength="2000"
+           placeholder="lowres, blurry">
+    <label for="seed">种子</label>
+    <input id="seed" name="seed" type="number" min="0" max="4294967295" step="1"
+           placeholder="留空随机">
+    <label for="steps">步数</label>
+    <input id="steps" name="steps" type="number" min="1" max="150" step="1" placeholder="留空用默认">
+    <label for="cfg">CFG</label>
+    <input id="cfg" name="cfg" type="number" min="0" max="30" step="0.1" placeholder="留空用默认">
+    <label for="sampler">采样器</label>
+    <select id="sampler" name="sampler"></select>
+    <label for="scheduler">调度器</label>
+    <select id="scheduler" name="scheduler"></select>
+    <label for="denoise">降噪</label>
+    <input id="denoise" name="denoise" type="number" min="0" max="1" step="any"
+           placeholder="留空用默认">
+    <label for="custom-size">
+      <input id="custom-size" name="custom-size" type="checkbox"> 自定义分辨率
+    </label>
+    <label for="custom-width">宽</label>
+    <input id="custom-width" name="custom-width" type="number" min="64" max="1536" step="8"
+           disabled>
+    <label for="custom-height">高</label>
+    <input id="custom-height" name="custom-height" type="number" min="64" max="1536" step="8"
+           disabled>
+  </fieldset>
   <p id="model-defaults" class="muted"></p>
   <p id="task-status" class="muted" role="status"></p>
   <p id="task-error" class="bad" role="alert"></p>
@@ -66,10 +105,12 @@
   <script type="module">
     import { renderImages } from '/js/results.js';
     import { formatTaskStatus, isTerminal } from '/js/queue.js';
+    import { buildGeneratePayload, MODE_ADVANCED } from '/js/form.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
     const formEl = document.getElementById('generate-form');
+    const modeEl = document.getElementById('mode');
     const promptEl = document.getElementById('prompt');
     const modelEl = document.getElementById('model');
     const resolutionEl = document.getElementById('resolution');
@@ -79,6 +120,17 @@
     const statusEl = document.getElementById('task-status');
     const errorEl = document.getElementById('task-error');
     const resultsEl = document.getElementById('results');
+    const advancedPanelEl = document.getElementById('advanced-panel');
+    const negativeEl = document.getElementById('negative-prompt');
+    const seedEl = document.getElementById('seed');
+    const stepsEl = document.getElementById('steps');
+    const cfgEl = document.getElementById('cfg');
+    const samplerEl = document.getElementById('sampler');
+    const schedulerEl = document.getElementById('scheduler');
+    const denoiseEl = document.getElementById('denoise');
+    const customSizeEl = document.getElementById('custom-size');
+    const customWidthEl = document.getElementById('custom-width');
+    const customHeightEl = document.getElementById('custom-height');
 
     // 逐张判定：命中哪张就换哪张，同批次里没命中的照常可下载（#9）。
     const BLOCKED_NOTE = '命中审核的图片已替换为 CENSORED 占位图，且不提供下载。';
@@ -102,13 +154,15 @@
       }
     }
 
-    // ---- 模型清单（#3）：类型分组、分辨率白名单随模型切换 ----
+    // ---- 模型清单（#3）：类型分组、分辨率白名单与默认采样参数随模型切换 ----
     let catalogue = [];
+    const sampling = { samplers: [], schedulers: [] };
 
-    function findType(modelName) {
+    function findModel(modelName) {
       for (const entry of catalogue) {
-        if (entry.models.some(function (model) { return model.name === modelName; })) {
-          return entry;
+        const model = entry.models.find(function (item) { return item.name === modelName; });
+        if (model) {
+          return { entry: entry, model: model };
         }
       }
       return null;
@@ -117,14 +171,26 @@
     function describeDefaults(model) {
       const defaults = model.defaults;
       return '默认参数：步数 ' + defaults.steps + ' · CFG ' + defaults.cfg + ' · ' +
-        defaults.sampler_name + ' / ' + defaults.scheduler + ' · 去噪 ' + defaults.denoise;
+        defaults.sampler_name + ' / ' + defaults.scheduler + ' · 降噪 ' + defaults.denoise;
+    }
+
+    function fillSelect(selectEl, values) {
+      selectEl.replaceChildren();
+      values.forEach(function (value) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = value;
+        selectEl.appendChild(option);
+      });
     }
 
     function syncSelection() {
-      const entry = findType(modelEl.value);
-      if (!entry) {
+      const found = findModel(modelEl.value);
+      if (!found) {
         return;
       }
+      const entry = found.entry;
+      const model = found.model;
       resolutionEl.replaceChildren();
       entry.resolutions.forEach(function (resolution) {
         const option = document.createElement('option');
@@ -132,8 +198,34 @@
         option.textContent = resolution.width + '×' + resolution.height;
         resolutionEl.appendChild(option);
       });
-      const model = entry.models.find(function (item) { return item.name === modelEl.value; });
-      modelDefaultsEl.textContent = model ? describeDefaults(model) : '';
+      modelDefaultsEl.textContent = describeDefaults(model);
+
+      const defaults = model.defaults;
+      if (sampling.samplers.length) {
+        samplerEl.value = defaults.sampler_name;
+      }
+      if (sampling.schedulers.length) {
+        schedulerEl.value = defaults.scheduler;
+      }
+      stepsEl.placeholder = '留空用 ' + defaults.steps;
+      cfgEl.placeholder = '留空用 ' + defaults.cfg;
+      denoiseEl.placeholder = '留空用 ' + defaults.denoise;
+      const first = entry.resolutions[0];
+      if (first) {
+        customWidthEl.placeholder = String(first.width);
+        customHeightEl.placeholder = String(first.height);
+      }
+    }
+
+    // 高级参数面板只在高级模式展开；自定义分辨率勾选后，下拉框让位给两个数字输入。
+    function syncMode() {
+      const advanced = modeEl.value === MODE_ADVANCED;
+      advancedPanelEl.hidden = !advanced;
+      customSizeEl.disabled = !advanced;
+      const custom = advanced && customSizeEl.checked;
+      customWidthEl.disabled = !custom;
+      customHeightEl.disabled = !custom;
+      resolutionEl.disabled = custom;
     }
 
     async function loadModels() {
@@ -145,6 +237,8 @@
         }
         const previous = modelEl.value;
         catalogue = data.types;
+        sampling.samplers = Array.isArray(data.samplers) ? data.samplers : [];
+        sampling.schedulers = Array.isArray(data.schedulers) ? data.schedulers : [];
         modelEl.replaceChildren();
         data.types.forEach(function (entry) {
           const group = document.createElement('optgroup');
@@ -163,13 +257,17 @@
         if (stillThere) {
           modelEl.value = previous;
         }
+        fillSelect(samplerEl, sampling.samplers);
+        fillSelect(schedulerEl, sampling.schedulers);
         syncSelection();
       } catch (err) {
-        modelDefaultsEl.textContent = '模型清单加载失败：' + err + '（提交将使用服务端默认模型）';
+        modelDefaultsEl.textContent = '模型清单加载失败：' + err + '（提交将使用服务端默认模型与默认参数）';
       }
     }
 
     modelEl.addEventListener('change', syncSelection);
+    modeEl.addEventListener('change', syncMode);
+    customSizeEl.addEventListener('change', syncMode);
 
     async function pollTask(taskId) {
       while (true) {
@@ -196,8 +294,26 @@
 
     formEl.addEventListener('submit', async function (event) {
       event.preventDefault();
-      const prompt = promptEl.value.trim();
-      if (!prompt) {
+      const built = buildGeneratePayload({
+        mode: modeEl.value,
+        prompt: promptEl.value,
+        count: countEl.value,
+        model: modelEl.value,
+        resolution: resolutionEl.value,
+        customSize: customSizeEl.checked,
+        customWidth: customWidthEl.value,
+        customHeight: customHeightEl.value,
+        negativePrompt: negativeEl.value,
+        seed: seedEl.value,
+        steps: stepsEl.value,
+        cfg: cfgEl.value,
+        denoise: denoiseEl.value,
+        samplerName: samplerEl.value,
+        scheduler: schedulerEl.value
+      });
+      if (built.error) {
+        showError('提交失败：' + built.error);
+        statusEl.textContent = '';
         return;
       }
       resultsEl.replaceChildren();
@@ -205,21 +321,10 @@
       statusEl.textContent = '提交中…';
       submitEl.disabled = true;
       try {
-        const body = { prompt: prompt };
-        if (modelEl.value) {
-          body.model = modelEl.value;
-        }
-        // 一次请求一个任务，图数交给后端一次 batch 出完（#9）。
-        body.count = Number(countEl.value);
-        const resolution = resolutionEl.value ? resolutionEl.value.split('x') : [];
-        if (resolution.length === 2) {
-          body.width = Number(resolution[0]);
-          body.height = Number(resolution[1]);
-        }
         const response = await fetch('/api/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+          body: JSON.stringify(built.payload)
         });
         const submitted = await readJson(response);
         if (!response.ok || !submitted) {

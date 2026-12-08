@@ -130,16 +130,31 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 |---|---|---|---|
 | `mode` | `"normal"` \| `"advanced"` | 否 | 默认 `normal`；改写逻辑在 #7 |
 | `prompt` | string(1–2000) | 是 | 正向提示词 / 自然语言描述 |
-| `negative_prompt` | string? | 否 | 用户负向词；强制负向词由服务端追加（#7） |
+| `negative_prompt` | string? | 否 | 用户负向词；两种模式都接受并过 L1，页面仅在高级模式提供输入；强制负向词由服务端追加（#7） |
 | `model` | string(1–120)? | 否 | 模型名，取自 `GET /api/models`；空则用清单声明的 `default_model`（当前 Anima） |
 | `width` | int(64–1536)? | 否 | 与 `height` 必须同时给或同时空；空则用该模型类型分辨率白名单的第一项 |
 | `height` | int(64–1536)? | 否 | 同上 |
 | `count` | int(1–4) | 否 | 默认 1；一次 batch 出完，不循环提交（#9） |
-| `seed` | int≥0? | 否 | 空则用模板里的种子（#5 接管为随机） |
+| `seed` | int(0–4294967295)? | 否 | 仅高级模式；留空则由服务端随机，显式给定则原样使用（同参数可复现） |
+| `steps` | int(1–150)? | 否 | 采样步数；空则用该模型清单里的 `defaults.steps`（仅高级模式） |
+| `cfg` | float(0–30)? | 否 | CFG；空则用清单默认值（仅高级模式） |
+| `sampler_name` | string? | 否 | 八个精选采样器之一（`GET /api/models` 的 `samplers`）；空则用清单默认值（仅高级模式） |
+| `scheduler` | string? | 否 | 九个调度器之一（`GET /api/models` 的 `schedulers`）；空则用清单默认值（仅高级模式） |
+| `denoise` | float(0,1]? | 否 | 降噪；空则用清单默认值（仅高级模式） |
 
-`model` 必须是 `docs/model.yaml` 里的模型名，未知名 → `400 E_BAD_REQUEST`；
-`width`/`height` 必须是该模型类型 `resolutions` 白名单里的一对，否则 `400 E_BAD_REQUEST`。
-清单在启动时解析，解析失败服务拒绝启动（不进入“半可用”状态）。
+`model` 必须是 `docs/model.yaml` 里的模型名，未知名 → `400 E_BAD_REQUEST`。
+尺寸规则按模式分档（#5）：
+
+- `mode=normal`：`width`/`height` 必须是该模型类型 `resolutions` 白名单里的一对，否则 `400 E_BAD_REQUEST`。
+- `mode=advanced`：允许自定义分辨率，只要求两条边都是 8 的倍数且落在 64–1536，**不受白名单限制**；
+  这样用户才能做非标准构图，同时不会把 ComfyUI 的 latent 网格弄坏。
+- 两种模式都要求 `width`/`height` 同时给或同时空。
+
+`seed`/`steps`/`cfg`/`sampler_name`/`scheduler`/`denoise` 是高级模式字段：`mode=normal` 时只要出现
+其中之一就 `400 E_BAD_REQUEST`（不静默忽略用户输入）。采样器与调度器不在精选列表里同样 `400`。
+所有校验都在入队之前完成——非法组合不会创建任务、不会进 ComfyUI，也不会产生 500。
+清单在启动时解析，解析失败服务拒绝启动（不进入“半可用”状态）；清单里写的默认采样器/调度器
+不在精选列表里，也按清单错误拒绝启动。
 
 **L1 文本闸在入队之前跑**（#6）：`prompt` 与 `negative_prompt` 都算用户输入，两种模式一视同仁。
 它排在模型名 / 分辨率校验**之前**——提示词一旦命中，换个模型名或尺寸也改不了"被拦"这个结论。
@@ -251,6 +266,10 @@ TTL 语义同 3.5。
 
 ```json
 {
+  "samplers": ["euler", "euler_ancestral", "dpm_2", "dpm_2_ancestral",
+               "dpmpp_2s_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_3m_sde"],
+  "schedulers": ["normal", "karras", "exponential", "sgm_uniform", "simple",
+                 "ddim_uniform", "beta", "linear_quadratic", "kl_optimal"],
   "types": [
     {
       "type": "Anima",
@@ -274,8 +293,11 @@ TTL 语义同 3.5。
 }
 ```
 
+- `samplers` / `schedulers` 是高级模式的两个枚举（各 8 / 9 个，ComfyUI 0.45.6 的合法值），
+  前端据此渲染下拉框，**不要在前端另抄一份**；提交时不在其中的名字会被 `400` 拒绝。
 - 当前清单是 4 个类型、6 个模型；前端据此渲染“类型 → 模型 → 分辨率”三级选择。
-- 分辨率列表就是 `POST /api/generate` 的白名单；`defaults` 在提交时覆盖模板里的残留值。
+- 分辨率列表就是 `mode=normal` 的白名单；`defaults` 在提交时覆盖模板里的残留值，
+  也是高级模式留空字段的默认值（步数/CFG/采样器/调度器/降噪）。
 - 清单路径可用 `DRAWRTAI_MODEL_MANIFEST` 覆盖（测试用虚构清单）；格式见 `docs/model.yaml` 顶部注释，YAML 非法即拒绝启动。
 
 ## 4. 内部契约：ComfyUI 侧

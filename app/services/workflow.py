@@ -56,10 +56,16 @@ def load_template(template_path: Path) -> dict[str, Any]:
 
 
 def validate_template(
-    template_path: Path, *, model: ModelSpec, sampler: SamplerDefaults
+    template_path: Path,
+    *,
+    model: ModelSpec,
+    sampler: SamplerDefaults,
+    width: int,
+    height: int,
 ) -> None:
     """启动自检：用占位参数 dry-run 一次构建，与真实请求走同一套结构检查。
 
+    尺寸用该模型的默认分辨率，而不是写死 1024：SD1.x 的 512 模板在 dry-run 里也该是合法的。
     模板结构错误或模型清单里的采样参数写错，都应当在启动时暴露（拒绝启动），
     而不是等第一次生成才由 `build_workflow()` 抛错、再被队列映射成 `E_COMFY_DOWN`。
     """
@@ -71,8 +77,8 @@ def validate_template(
         filename_prefix=_VALIDATION_PREFIX,
         model=model,
         sampler=sampler,
-        width=1024,
-        height=1024,
+        width=width,
+        height=height,
     )
 
 
@@ -164,8 +170,8 @@ def _apply_model(workflow: dict[str, Any], model: ModelSpec) -> None:
 
 
 def _apply_sampler(inputs: dict[str, Any], sampler: SamplerDefaults) -> None:
-    # 采样器/调度器的合法取值由 ComfyUI 决定，清单是唯一来源；不在代码里维护白名单，
-    # 否则新增一个采样器就得改 workflow.py，违背"只改清单"（#3）。
+    # 可选值以 app/models/sampling.py 的精选清单为准（#5 的前端契约）；清单里的默认值
+    # 启动时就会被校验为其中一员。新增采样器要同时改那张表，前端从 /api/models 取，不另抄。
     inputs["steps"] = sampler.steps
     inputs["cfg"] = sampler.cfg
     inputs["sampler_name"] = sampler.sampler_name

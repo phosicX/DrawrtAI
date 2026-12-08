@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import secrets
 import threading
 import time
 import uuid
@@ -22,13 +23,15 @@ from typing import Any
 from app.core.config import Settings
 from app.core.errors import ApiError, ErrorCode
 from app.core.logging import prompt_fingerprint
-from app.models.api import GenerateRequest, TaskStatus
+from app.models.api import GenerateMode, GenerateRequest, TaskStatus
+from app.models.sampling import SAMPLER_SET, SCHEDULER_SET
 from app.services.comfy import ComfyClient, ComfyFailure
 from app.services.images import ImageStore
 from app.services.llm import REASON_AUTH
 from app.services.model_catalogue import (
     ModelCatalogue,
     ModelChoice,
+    SamplerDefaults,
     UnknownModelError,
 )
 from app.services.review import ReviewUnavailable, parse_verdicts
@@ -67,6 +70,12 @@ class QueuePosition:
 # 还没轮到结束、会挡在别人前面的状态；终态（completed / failed / blocked）不构成等待。
 _ONGOING = frozenset({TaskStatus.QUEUED, TaskStatus.GENERATING})
 
+# 只有高级模式接受的字段（种子也是：普通模式复现不是本版契约的一部分）。
+_ADVANCED_ONLY_PARAMS = ("seed", "steps", "cfg", "sampler_name", "scheduler", "denoise")
+
+#: 由服务端随机的种子上限；和 API 契约一致（2^32−1，避免前端 53 位精度截断）。
+_MAX_RANDOM_SEED = 2**32 - 1
+
 
 @dataclass(slots=True)
 class Task:
@@ -76,6 +85,8 @@ class Task:
     created_at: datetime
     sequence: int
     model: ModelChoice
+    sampling: SamplerDefaults
+    seed: int
     width: int
     height: int
     started_at: datetime | None = None
@@ -146,6 +157,8 @@ class TaskService:
         decision = self._screen_text(request)
         choice = self._resolve_model(request.model)
         width, height = self._resolve_size(choice, request)
+        sampling = self._resolve_sampling(choice, request)
+        seed = request.seed if request.seed is not None else secrets.randbelow(_MAX_RANDOM_SEED + 1)
         with self._lock:
             waiting = self._count_unlocked(TaskStatus.QUEUED)
             if waiting >= self._settings.queue_max:
@@ -166,6 +179,8 @@ class TaskService:
                 created_at=datetime.now(UTC),
                 sequence=self._sequence,
                 model=choice,
+                sampling=sampling,
+                seed=seed,
                 width=width,
                 height=height,
                 degraded=decision.degraded,
@@ -186,13 +201,18 @@ class TaskService:
                 _negative_fingerprint_suffix(request.negative_prompt or ""),
             )
         logger.info(
-            "task queued id=%s mode=%s model=%s size=%dx%d count=%d prompt_fp=%s",
+            "task queued id=%s mode=%s model=%s size=%dx%d count=%d seed=%d "
+            "steps=%d sampler=%s/%s prompt_fp=%s",
             task.id,
             request.mode.value,
             choice.name,
             width,
             height,
             request.count,
+            seed,
+            sampling.steps,
+            sampling.sampler_name,
+            sampling.scheduler,
             prompt_fingerprint(request.prompt),
         )
         return task
@@ -210,6 +230,14 @@ class TaskService:
             return default.width, default.height
         if width is None or height is None:
             raise ApiError(ErrorCode.E_BAD_REQUEST, "width 与 height 必须同时提供，或同时留空")
+        if request.mode is GenerateMode.ADVANCED:
+            # 高级模式允许非标准构图：只守 latent 网格与 pydantic 已卡的 64–1536。
+            if width % 8 or height % 8:
+                raise ApiError(
+                    ErrorCode.E_BAD_REQUEST,
+                    f"自定义分辨率 {width}×{height} 的两条边都必须是 8 的倍数",
+                )
+            return width, height
         allowed = choice.resolutions
         if not any(item.width == width and item.height == height for item in allowed):
             options = "、".join(f"{item.width}×{item.height}" for item in allowed)
@@ -218,6 +246,47 @@ class TaskService:
                 f"分辨率 {width}×{height} 不在模型 {choice.name} 的白名单里（可选：{options}）",
             )
         return width, height
+
+    def _resolve_sampling(
+        self, choice: ModelChoice, request: GenerateRequest
+    ) -> SamplerDefaults:
+        """普通模式拒绝高级字段（不静默忽略）；高级模式在清单默认值上逐项覆盖。"""
+
+        if request.mode is not GenerateMode.ADVANCED:
+            provided = [
+                name for name in _ADVANCED_ONLY_PARAMS if getattr(request, name) is not None
+            ]
+            if provided:
+                raise ApiError(
+                    ErrorCode.E_BAD_REQUEST,
+                    "普通模式不支持高级参数："
+                    + "、".join(provided)
+                    + "（请切换到高级模式）",
+                )
+            return choice.model.defaults
+
+        overrides: dict[str, Any] = {}
+        if request.steps is not None:
+            overrides["steps"] = request.steps
+        if request.cfg is not None:
+            overrides["cfg"] = request.cfg
+        if request.denoise is not None:
+            overrides["denoise"] = request.denoise
+        for field_name, label, allowed in (
+            ("sampler_name", "采样器", SAMPLER_SET),
+            ("scheduler", "调度器", SCHEDULER_SET),
+        ):
+            value = getattr(request, field_name)
+            if value is None:
+                continue
+            if value not in allowed:
+                raise ApiError(
+                    ErrorCode.E_BAD_REQUEST,
+                    f"未知{label} {value}（可选：{'、'.join(sorted(allowed))}）",
+                )
+            overrides[field_name] = value
+        merged = {**choice.model.defaults.model_dump(), **overrides}
+        return SamplerDefaults(**merged)
 
     def _screen_text(self, request: GenerateRequest) -> GateDecision:
         """L1 文本闸：命中即拒（任务根本不建），云端复核不可用则只记录降级结论。
@@ -331,11 +400,11 @@ class TaskService:
                 negative=task.request.negative_prompt or "",
                 filename_prefix=f"drawrtai_{task.id}",
                 model=choice.model,
-                sampler=choice.model.defaults,
+                sampler=task.sampling,
                 width=task.width,
                 height=task.height,
                 count=task.request.count,
-                seed=task.request.seed,
+                seed=task.seed,
             )
             prompt_id = self._comfy.submit(workflow, client_id=task.id)
             entry = self._wait_for_history(prompt_id)

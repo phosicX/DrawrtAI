@@ -314,11 +314,10 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     assert "/images/" not in page.text  # 自己拼 /images/N 就会在命中时 422 破图
     assert "CENSORED" in page.text
 
-    # 模块必须真的取得到、且带可执行的 JS MIME：404 或 text/plain 都等于页面静默报废，
-    # 而页面测试仍会绿。
+    # 模块必须真的取得到（404 等于页面静默报废，而页面测试仍会绿）。
+    # "取到的 MIME 是不是合法 JS"由 tests/test_static_mime.py 单独守（#26）。
     script = client.get("/js/results.js")
     assert script.status_code == 200
-    assert script.headers["content-type"].startswith("text/javascript"), script.headers
     assert "renderImages" in script.text
 
 
@@ -338,5 +337,4 @@ def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> N
 
     script = client.get("/js/queue.js")
     assert script.status_code == 200
-    assert script.headers["content-type"].startswith("text/javascript"), script.headers
     assert "formatTaskStatus" in script.text

@@ -428,7 +428,15 @@ def test_landing_page_remembers_the_task_across_reloads(client: TestClient) -> N
     html = page.text
 
     assert "/js/task_link.js" in html
-    assert "taskIdFromSearch(location.search)" in html
+    # B1：整段首屏恢复接线一起断言。只查 `taskIdFromSearch(...)` 会被自愈分支满足——
+    # 把「读到任务号 → resumeTask」那几行删掉，用例必须变红。
+    compact = re.sub(r"\s+", " ", html)
+    assert (
+        "const rememberedTaskId = taskIdFromSearch(location.search); "
+        "if (rememberedTaskId) { resumeTask(rememberedTaskId); }"
+    ) in compact
+    # 自愈按稳定错误码判断，不按 HTTP 400（未知任务若改 404，这里不该静默失效）。
+    assert "code === 'E_BAD_REQUEST'" in html
     # 清空/写入都必须带 pathname：只传查询串时空字符串会保留旧的 `?task=`，自愈就失效了。
     assert "hrefWithTask(location.pathname, location.search, submitted.task_id)" in html
     assert "hrefWithTask(location.pathname, location.search, null)" in html

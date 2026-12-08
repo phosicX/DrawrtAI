@@ -165,6 +165,11 @@
       errorEl.textContent = text;
     }
 
+    function showRequestFailure(err) {
+      showError('请求失败：' + err);
+      statusEl.textContent = '';
+    }
+
     function renderStatus(task) {
       statusEl.textContent = formatTaskStatus(task);
     }
@@ -304,12 +309,15 @@
           return; // 已经被新的轮询取代
         }
         if (!response.ok || !task) {
-          // 地址栏里的任务号过期（服务重启会丢任务，ADR-0001）：清掉它，别让刷新一直报错。
-          if (response.status === 400 && taskIdFromSearch(location.search) === taskId) {
+          // 任务号过期（进程重启会丢任务，ADR-0001）：清掉地址栏，给一句能看懂的话。
+          // 按稳定的错误码判断，不按 HTTP 400：未知任务若改 404，这里不该静默失效。
+          const code = task && task.error ? task.error.code : null;
+          if (code === 'E_BAD_REQUEST' && taskIdFromSearch(location.search) === taskId) {
             history.replaceState(
               null, '', hrefWithTask(location.pathname, location.search, null)
             );
-            statusEl.textContent = '';
+            showError('');
+            statusEl.textContent = '上次的任务已失效（服务重启会清空任务），已清掉地址栏里的任务号。';
             return;
           }
           showError('查询任务失败（HTTP ' + response.status + '）');
@@ -339,8 +347,7 @@
       try {
         await pollTask(taskId);
       } catch (err) {
-        showError('请求失败：' + err);
-        statusEl.textContent = '';
+        showRequestFailure(err);
       }
     }
 
@@ -398,8 +405,7 @@
         );
         await pollTask(submitted.task_id);
       } catch (err) {
-        showError('请求失败：' + err);
-        statusEl.textContent = '';
+        showRequestFailure(err);
       } finally {
         submitEl.disabled = false;
       }

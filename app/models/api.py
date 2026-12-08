@@ -148,8 +148,8 @@ class TaskResponse(BaseModel):
     rewritten: RewrittenPromptsInfo | None = Field(
         default=None,
         description=(
-            "普通模式的改写结果，与提交响应里的同形、同一份；高级模式（不做改写）"
-            "或没有该字段的旧任务为 null。页面刷新后靠它恢复只读展示（#35）"
+            "与提交响应里的 `rewritten` 是同一个任务字段（同源）；高级模式或没有改写结果时"
+            "为 null。页面刷新后靠它恢复只读展示（#35）"
         ),
     )
     images: list[ImageInfo] = Field(default_factory=list)

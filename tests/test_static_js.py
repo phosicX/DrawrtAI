@@ -611,7 +611,7 @@ def test_terminal_split_is_shared_between_page_loop_and_status_line(
 
 
 PROMPT_HARNESS = """
-const [, , moduleUrl, submittedJson] = process.argv;
+const [, , moduleUrl, taskJson] = process.argv;
 const { renderRewrite } = await import(moduleUrl);
 
 function field() {
@@ -625,7 +625,7 @@ const els = {
   negativeRow: { hidden: true },
 };
 
-const view = renderRewrite(JSON.parse(submittedJson), els);
+const view = renderRewrite(JSON.parse(taskJson), els);
 process.stdout.write(JSON.stringify({
   panelHidden: els.panel.hidden === true,
   positive: els.positive.value,
@@ -636,10 +636,10 @@ process.stdout.write(JSON.stringify({
 """
 
 
-def _rewrite(submitted: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+def _rewrite(task: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
     if not PROMPT_JS.is_file():
         pytest.fail("改写结果的展示逻辑应当在可测模块 static/js/prompt.js 里（#7）")
-    return _run_harness(PROMPT_HARNESS, PROMPT_JS, tmp_path, json.dumps(submitted))
+    return _run_harness(PROMPT_HARNESS, PROMPT_JS, tmp_path, json.dumps(task))
 
 
 @requires_node

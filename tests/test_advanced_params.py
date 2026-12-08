@@ -238,10 +238,10 @@ def test_normal_mode_rejects_advanced_params(
     assert response.json()["error"]["code"] == "E_BAD_REQUEST"
 
 
-def test_advanced_overrides_do_not_bypass_the_text_gate(
+def test_advanced_positive_prompt_hits_the_local_gate(
     settings: Settings, fake_comfy: FakeComfyServer, tmp_path: Path
 ) -> None:
-    """AC：高级模式的正向与负向提示词都经过 L1，采样参数多填几个也不开门。"""
+    """AC：高级模式多填采样参数也不能把违规词藏进 positive 绕过 L1——422、不建任务、不碰 ComfyUI。"""
 
     blocklist = tmp_path / "moderation" / "blocklist.txt"
     blocklist.parent.mkdir(parents=True, exist_ok=True)
@@ -256,18 +256,36 @@ def test_advanced_overrides_do_not_bypass_the_text_gate(
             steps=20,
             sampler_name="euler",
         )
+
+    assert positive.status_code == 422, positive.text
+    assert positive.json()["error"]["code"] == "E_BLOCKED_TEXT"
+    assert fake_comfy.fake.requests == []
+
+
+def test_advanced_negative_prompt_does_not_hit_the_local_gate(
+    settings: Settings, fake_comfy: FakeComfyServer, tmp_path: Path
+) -> None:
+    """negative 不触发本地闸，见 #27：本地词表只扫 positive，负向词交给云端按正负组合判断。"""
+
+    blocklist = tmp_path / "moderation" / "blocklist.txt"
+    blocklist.parent.mkdir(parents=True, exist_ok=True)
+    blocklist.write_text("sexual\tsyntheticword\n", encoding="utf-8")
+    gated = replace(settings, moderation_blocklist_path=blocklist)
+
+    fake_comfy.fake.reset(SUCCESS)
+    with TestClient(create_app(gated)) as client:
         negative = _submit(
             client,
             prompt="a quiet lake",
             negative_prompt="lowres, syntheticword",
             scheduler="karras",
         )
+        assert negative.status_code == 202, negative.text
+        task = wait_for_terminal(client, negative.json()["task_id"])
 
-    assert positive.status_code == 422
-    assert negative.status_code == 422
-    assert positive.json()["error"]["code"] == "E_BLOCKED_TEXT"
-    assert negative.json()["error"]["code"] == "E_BLOCKED_TEXT"
-    assert fake_comfy.fake.requests == []
+    assert task["status"] == "completed", task
+    samplers = [_only(workflow, "KSampler") for workflow in _sent_workflows(fake_comfy)]
+    assert samplers and samplers[0]["scheduler"] == "karras"
 
 
 def test_the_published_enums_are_the_eight_and_nine_the_ticket_asks_for() -> None:

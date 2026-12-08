@@ -369,12 +369,9 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
         assert f'<option value="{value}"' in page.text, value
     assert "document.getElementById('count')" in page.text
 
-    calls = [
-        line.strip()
-        for line in page.text.splitlines()
-        if line.strip().startswith("body.count =")
-    ]
-    assert calls == ["body.count = Number(countEl.value);"], calls
+    # 图数进提交体：页面把选择值交给 /js/form.js（#5），不再自己拼 body。
+    assert "count: countEl.value" in page.text
+    assert "body.count =" not in page.text
     # 一次请求一个任务：页面只有一个提交点，不许自己循环提交（AC：一次 batch 出完）。
     assert page.text.count("fetch('/api/generate'") == 1
     # 结果区是网格：1–4 张逐格排开，而不是挤在一条不换行的横条里。

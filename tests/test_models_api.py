@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from app.models.sampling import SAMPLERS, SCHEDULERS
 from tests.fake_comfy import SUCCESS, FakeComfyServer
 from tests.helpers import wait_for_terminal as _wait_for_terminal
 
@@ -66,6 +67,22 @@ def test_models_endpoint_describes_the_catalogue(client: TestClient) -> None:
     # 内部字段（clip/vae/模板种类）不外泄，前端只需要选择所需的信息。
     assert "clip" not in model
     assert "workflow" not in anima
+
+
+def test_models_endpoint_exposes_the_advanced_enums(client: TestClient) -> None:
+    """#5：高级模式的两个下拉框由接口提供枚举，前端不另抄一份。"""
+
+    body = client.get("/api/models").json()
+
+    assert tuple(body["samplers"]) == SAMPLERS
+    assert tuple(body["schedulers"]) == SCHEDULERS
+    assert len(body["samplers"]) == 8
+    assert len(body["schedulers"]) == 9
+    # 清单默认值必须能在下拉框里选中，否则页面会显示一个不存在的值。
+    for entry in body["types"]:
+        for model in entry["models"]:
+            assert model["defaults"]["sampler_name"] in body["samplers"]
+            assert model["defaults"]["scheduler"] in body["schedulers"]
 
 
 def test_submit_unknown_model_is_rejected_before_queueing(settings: Settings) -> None:

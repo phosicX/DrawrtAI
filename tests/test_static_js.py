@@ -4,8 +4,9 @@
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 
-同一套做法覆盖两个模块：`results.js`（图片卡片，转义与占位图）与 `queue.js`
-（排队文案与终态判定，#8）。页面里内联的同类代码只能被 grep，改坏了测试不会红。
+同一套做法覆盖三个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
+（排队文案与终态判定，#8）与 `form.js`（高级模式提交体与本地校验，#5）。
+页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pytest
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 RESULTS_JS = STATIC_DIR / "js" / "results.js"
 QUEUE_JS = STATIC_DIR / "js" / "queue.js"
+FORM_JS = STATIC_DIR / "js" / "form.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 NODE = shutil.which("node")
 
@@ -243,6 +245,222 @@ def test_index_html_uses_the_renderer_module() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert "/js/results.js" in html
     assert "img.src" not in html
+
+
+def test_index_html_has_the_advanced_panel_and_uses_the_form_module() -> None:
+    """#5：高级面板的每个输入都有一个 id，提交体由可测的 form.js 生成。"""
+
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    assert 'id="advanced-panel"' in html
+    assert "/js/form.js" in html
+    for field in (
+        "mode",
+        "negative-prompt",
+        "seed",
+        "steps",
+        "cfg",
+        "sampler",
+        "scheduler",
+        "denoise",
+        "custom-size",
+        "custom-width",
+        "custom-height",
+    ):
+        assert f'id="{field}"' in html, field
+    # 高级面板默认收起：普通模式不该先吓用户一跳。
+    assert 'id="advanced-panel" hidden' in html
+
+
+FORM_HARNESS = """
+const [, , moduleUrl, casesJson] = process.argv;
+const { buildGeneratePayload } = await import(moduleUrl);
+const cases = JSON.parse(casesJson);
+process.stdout.write(JSON.stringify(cases.map((values) => buildGeneratePayload(values))));
+"""
+
+
+def _payload(values: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    if not FORM_JS.is_file():
+        pytest.fail(f"提交体应当由可测模块生成：缺少 {FORM_JS}（#5）")
+    parsed: list[dict[str, Any]] = _run_harness(
+        FORM_HARNESS, FORM_JS, tmp_path, json.dumps([values])
+    )
+    return parsed[0]
+
+
+@requires_node
+def test_normal_mode_payload_never_carries_sampling_fields(tmp_path: Path) -> None:
+    """普通模式即使页面上残留了采样值，提交体也只带 mode/prompt/model/count/宽高/负向词。"""
+
+    result = _payload(
+        {
+            "mode": "normal",
+            "prompt": "a cat reading a book in a library",
+            "count": "3",
+            "model": "Anima_base-v1.0",
+            "resolution": "1024x1024",
+            "negativePrompt": "lowres",
+            "seed": "42",
+            "steps": "12",
+            "cfg": "4.5",
+            "denoise": "0.7",
+            "samplerName": "dpmpp_2m",
+            "scheduler": "karras",
+        },
+        tmp_path,
+    )
+
+    assert result == {
+        "payload": {
+            "mode": "normal",
+            "prompt": "a cat reading a book in a library",
+            "count": 3,
+            "model": "Anima_base-v1.0",
+            "width": 1024,
+            "height": 1024,
+            "negative_prompt": "lowres",
+        }
+    }
+
+
+@requires_node
+def test_advanced_payload_carries_every_override_and_keeps_seed_zero(
+    tmp_path: Path,
+) -> None:
+    """AC：手填的种子、步数、CFG、采样器、调度器、降噪与自定义尺寸都进提交体；0 是合法种子。"""
+
+    result = _payload(
+        {
+            "mode": "advanced",
+            "prompt": "a cat reading a book in a library",
+            "count": "2",
+            "model": "Anima_base-v1.0",
+            "resolution": "1024x1024",
+            "customSize": True,
+            "customWidth": "768",
+            "customHeight": "1024",
+            "negativePrompt": "  lowres, blurry  ",
+            "seed": "0",
+            "steps": "12",
+            "cfg": "4.5",
+            "denoise": "0.75",
+            "samplerName": "dpmpp_2m",
+            "scheduler": "karras",
+        },
+        tmp_path,
+    )
+
+    assert result["payload"] == {
+        "mode": "advanced",
+        "prompt": "a cat reading a book in a library",
+        "count": 2,
+        "model": "Anima_base-v1.0",
+        "width": 768,
+        "height": 1024,
+        "negative_prompt": "lowres, blurry",
+        "seed": 0,
+        "steps": 12,
+        "cfg": 4.5,
+        "denoise": 0.75,
+        "sampler_name": "dpmpp_2m",
+        "scheduler": "karras",
+    }
+
+
+@requires_node
+def test_blank_optional_fields_are_omitted_so_the_manifest_defaults_win(
+    tmp_path: Path,
+) -> None:
+    """留空 = 不带该字段，后端据此回落到模型清单默认值。"""
+
+    result = _payload(
+        {
+            "mode": "advanced",
+            "prompt": "a cat",
+            "resolution": "512x768",
+            "seed": "",
+            "steps": "",
+            "cfg": "",
+            "denoise": "",
+            "samplerName": "",
+            "scheduler": "",
+        },
+        tmp_path,
+    )
+
+    assert result == {
+        "payload": {
+            "mode": "advanced",
+            "prompt": "a cat",
+            "count": 1,
+            "width": 512,
+            "height": 768,
+        }
+    }
+    assert "seed" not in result["payload"]
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        pytest.param({"customWidth": "1004", "customHeight": "1024"}, "8 的倍数", id="grid"),
+        pytest.param({"count": "0"}, "1–4", id="count-zero"),
+        pytest.param({"count": "5"}, "1–4", id="count-large"),
+        pytest.param({"count": "2.5"}, "1–4", id="count-fraction"),
+        pytest.param({"customWidth": "1544", "customHeight": "1024"}, "64–1536", id="too-wide"),
+        pytest.param({"customWidth": "56", "customHeight": "1024"}, "64–1536", id="too-narrow"),
+        pytest.param({"customWidth": "768.5", "customHeight": "1024"}, "整数", id="fraction"),
+        pytest.param({"seed": "-1"}, "非负整数", id="seed-negative"),
+        pytest.param({"seed": "4294967296"}, "4294967295", id="seed-too-large"),
+        pytest.param({"steps": "0"}, "步数不能小于 1", id="steps-small"),
+        pytest.param({"steps": "151"}, "步数不能大于 150", id="steps-large"),
+        pytest.param({"steps": "12.5"}, "步数必须是整数", id="steps-fraction"),
+        pytest.param({"cfg": "30.1"}, "CFG不能大于 30", id="cfg-large"),
+        pytest.param({"denoise": "0"}, "降噪必须大于 0", id="denoise-zero"),
+        pytest.param({"denoise": "1.5"}, "降噪不能大于 1", id="denoise-large"),
+    ],
+)
+@requires_node
+def test_invalid_advanced_values_are_blocked_in_the_page(
+    values: dict[str, Any], message: str, tmp_path: Path
+) -> None:
+    """AC：非法输入在提交时被挡住；前端先拦一遍，用户不必等一次 400。"""
+
+    base: dict[str, Any] = {
+        "mode": "advanced",
+        "prompt": "a cat",
+        "resolution": "1024x1024",
+        "customSize": True,
+        "customWidth": "768",
+        "customHeight": "1024",
+    }
+    base.update(values)
+
+    result = _payload(base, tmp_path)
+
+    assert "error" in result, result
+    assert message in result["error"]
+
+
+@requires_node
+def test_missing_prompt_is_reported_instead_of_submitting(tmp_path: Path) -> None:
+    result = _payload({"mode": "advanced", "prompt": "   ", "resolution": "1024x1024"}, tmp_path)
+
+    assert result == {"error": "请先填写提示词"}
+
+
+@requires_node
+def test_advanced_without_custom_size_uses_the_selected_resolution(tmp_path: Path) -> None:
+    """没勾自定义分辨率时，宽高来自下拉框（高级模式也不要求白名单）。"""
+
+    result = _payload(
+        {"mode": "advanced", "prompt": "a cat", "resolution": "768x1024"},
+        tmp_path,
+    )
+
+    assert result["payload"]["width"] == 768
+    assert result["payload"]["height"] == 1024
 
 
 QUEUE_HARNESS = """

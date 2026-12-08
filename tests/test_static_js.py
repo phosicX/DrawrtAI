@@ -125,6 +125,15 @@ def _task(*images: dict[str, Any]) -> dict[str, Any]:
     return {"task_id": "abc123", "status": "blocked", "queue_position": 0, "images": list(images)}
 
 
+def _image(index: int, *, blocked: bool = False) -> dict[str, Any]:
+    """#9 的批次里，每张图要么走自己的取图地址，要么走 CENSORED 占位图（没有下载）。"""
+
+    if blocked:
+        return {"index": index, "url": "/censored.jpg", "download_url": None, "blocked": True}
+    url = f"/api/tasks/abc123/images/{index}"
+    return {"index": index, "url": url, "download_url": f"{url}/download", "blocked": False}
+
+
 @requires_node
 def test_blocked_image_renders_the_placeholder(tmp_path: Path) -> None:
     """命中图渲染成占位图、没有下载链接、带 CENSORED 提示（#14）。"""
@@ -200,22 +209,32 @@ def test_failed_image_load_shows_a_notice_instead_of_a_broken_image(
 
 @requires_node
 def test_mixed_batch_keeps_each_image_on_its_own_url(tmp_path: Path) -> None:
-    """同批次逐张渲染：干净图与占位图各走各的 src，不许被整批覆盖。"""
+    """同批次逐张渲染（1–4 张）：干净图与占位图各走各的 src，不许被整批覆盖。"""
 
     cards = _render(
-        _task(
-            {
-                "index": 0,
-                "url": "/api/tasks/abc123/images/0",
-                "download_url": None,
-                "blocked": False,
-            },
-            {"index": 1, "url": "/censored.jpg", "download_url": None, "blocked": True},
-        ),
+        _task(_image(0), _image(1, blocked=True), _image(2), _image(3, blocked=True)),
         tmp_path,
     )
 
-    assert [card["src"] for card in cards] == ["/api/tasks/abc123/images/0", "/censored.jpg"]
+    assert [card["src"] for card in cards] == [
+        "/api/tasks/abc123/images/0",
+        "/censored.jpg",
+        "/api/tasks/abc123/images/2",
+        "/censored.jpg",
+    ]
+    # 命中位没有下载入口，干净位保留各自的下载地址（AC：未命中的正常可下载）。
+    assert [card["href"] for card in cards] == [
+        "/api/tasks/abc123/images/0/download",
+        None,
+        "/api/tasks/abc123/images/2/download",
+        None,
+    ]
+    assert [card["caption"].split(" · ")[0] for card in cards] == [
+        "第 1 张",
+        "已拦截",
+        "第 3 张",
+        "已拦截",
+    ]
 
 
 def test_index_html_uses_the_renderer_module() -> None:

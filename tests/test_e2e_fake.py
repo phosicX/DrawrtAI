@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
@@ -86,13 +87,28 @@ def test_submit_poll_and_fetch_image(
 
 
 def test_count_uses_one_batch_call(client: TestClient, fake_comfy: FakeComfyServer) -> None:
+    """AC：1–4 张走一次 batch，而不是循环提交四次。"""
+
     fake_comfy.fake.reset(SUCCESS)
-    submitted = _submit(client, count=3)
+    submitted = _submit(client, count=4)
     task = _wait_for_terminal(client, submitted["task_id"])
 
     assert task["status"] == "completed"
-    assert [image["index"] for image in task["images"]] == [0, 1, 2]
+    assert [image["index"] for image in task["images"]] == [0, 1, 2, 3]
+    # 一次提交 = 一次 ComfyUI 调用；图数进的是 EmptyLatentImage.batch_size。
     assert len(fake_comfy.fake.requests) == 1
+    workflow = fake_comfy.fake.requests[0]["prompt"]
+    latent = next(
+        node
+        for node in workflow.values()
+        if isinstance(node, dict) and node.get("class_type") == "EmptyLatentImage"
+    )
+    assert latent["inputs"]["batch_size"] == 4
+
+    # 网格里每张图各自可取、各自可下载，不共用同一个地址。
+    for image in task["images"]:
+        assert client.get(image["url"]).status_code == 200
+        assert client.get(image["download_url"]).status_code == 200
 
 
 def test_comfy_5xx_fails_the_task_with_comfy_down(
@@ -131,6 +147,16 @@ def test_invalid_payload_is_a_bad_request(client: TestClient) -> None:
     unknown_field = client.post("/api/generate", json={"prompt": "x", "surprise": 1})
     assert unknown_field.status_code == 400
     assert unknown_field.json()["error"]["code"] == "E_BAD_REQUEST"
+
+
+@pytest.mark.parametrize("count", [0, 5, -1, 2.5])
+def test_count_out_of_range_is_a_bad_request(client: TestClient, count: float) -> None:
+    """AC：图数只收 1–4，越界是入参错误而不是 500，也不该建任务。"""
+
+    response = client.post("/api/generate", json={"prompt": "a cat", "count": count})
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "E_BAD_REQUEST"
+    assert client.get("/api/queue").json() == {"waiting": 0, "running": False}
 
 
 def test_unknown_task_and_image_are_bad_requests(client: TestClient) -> None:
@@ -225,24 +251,35 @@ def test_partial_hit_delivers_the_clean_images_of_the_same_batch(
     """L2 是逐张判定：同批次里没命中的图照常交付，命中的那张才换成占位图。"""
 
     fake_comfy.fake.reset(HIT_PARTIAL)
-    submitted = _submit(client, count=2)
+    submitted = _submit(client, count=4)
     task = _wait_for_terminal(client, submitted["task_id"])
 
     assert task["status"] == "blocked"
-    clean, hit = task["images"]
-    assert (clean["blocked"], hit["blocked"]) == (False, True)
-    assert clean["url"] == f"/api/tasks/{submitted['task_id']}/images/0"
-    assert clean["download_url"] == f"/api/tasks/{submitted['task_id']}/images/0/download"
-    assert hit["url"] == "/censored.jpg"
-    assert hit["download_url"] is None
+    assert [image["index"] for image in task["images"]] == [0, 1, 2, 3]
+    assert [image["blocked"] for image in task["images"]] == [False, True, False, False]
 
-    assert client.get(clean["url"]).status_code == 200
-    assert client.get(clean["download_url"]).status_code == 200
-    assert [path.name for path in _stored_files(settings, submitted["task_id"])] == ["00.png"]
+    clean_images = [image for image in task["images"] if not image["blocked"]]
+    hit_image = task["images"][1]
+    for image in clean_images:
+        assert image["url"] == f"/api/tasks/{submitted['task_id']}/images/{image['index']}"
+        assert image["download_url"] == f"{image['url']}/download"
+        assert client.get(image["url"]).status_code == 200
+        assert client.get(image["download_url"]).status_code == 200
 
-    # 命中那张一次都不许取回：本批次只应有一次 /view，且落在序号 0 的干净图上（#20）。
-    assert len(fake_comfy.fake.views) == 1, fake_comfy.fake.views
-    assert fake_comfy.fake.views[0].endswith("_00_clean.png")
+    assert hit_image["url"] == "/censored.jpg"
+    assert hit_image["download_url"] is None
+    for suffix in ("", "/download"):
+        assert client.get(f"/api/tasks/{submitted['task_id']}/images/1{suffix}").status_code == 422
+
+    # 四张里只落三张干净图；命中那张一次都不许取回（#20）。
+    assert [path.name for path in _stored_files(settings, submitted["task_id"])] == [
+        "00.png",
+        "02.png",
+        "03.png",
+    ]
+    assert len(fake_comfy.fake.views) == 3, fake_comfy.fake.views
+    assert all(name.endswith("_clean.png") for name in fake_comfy.fake.views)
+    assert [name.rsplit("_", 2)[-2] for name in fake_comfy.fake.views] == ["00", "02", "03"]
 
 
 def test_missing_verdict_fails_the_task_with_review_down(
@@ -320,6 +357,30 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     assert script.status_code == 200
     assert script.headers["content-type"].startswith("text/javascript"), script.headers
     assert "renderImages" in script.text
+
+
+def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> None:
+    """#9：图数 1–4 由页面选择并进请求体；默认 1，不在页面里循环提交四次。"""
+
+    page = client.get("/")
+    assert page.status_code == 200
+    assert 'id="count"' in page.text
+    assert 'name="count"' in page.text
+    for value in ("1", "2", "3", "4"):
+        assert f'<option value="{value}"' in page.text, value
+    assert "document.getElementById('count')" in page.text
+
+    calls = [
+        line.strip()
+        for line in page.text.splitlines()
+        if line.strip().startswith("body.count =")
+    ]
+    assert calls == ["body.count = Number(countEl.value);"], calls
+    # 一次请求一个任务：页面只有一个提交点，不许自己循环提交（AC：一次 batch 出完）。
+    assert page.text.count("fetch('/api/generate'") == 1
+    # 结果区是网格：1–4 张逐格排开，而不是挤在一条不换行的横条里。
+    assert "display: grid" in page.text
+    assert "grid-template-columns" in page.text
 
 
 def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> None:

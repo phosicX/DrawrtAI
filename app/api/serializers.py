@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from app.models.api import ErrorInfo, ImageInfo, TaskResponse
+from app.models.api import ErrorInfo, ImageInfo, RewrittenPromptsInfo, TaskResponse
+from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
 
 # 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。
 CENSORED_IMAGE_URL = "/censored.jpg"
+
+
+def rewritten_info(rewritten: RewrittenPrompts | None) -> RewrittenPromptsInfo | None:
+    """改写产物 → 对外字段。None 原样透传（高级模式没有改写结果）。"""
+
+    if rewritten is None:
+        return None
+    return RewrittenPromptsInfo(positive=rewritten.positive, negative=rewritten.negative)
 
 
 def image_info(task_id: str, image: ImageRecord) -> ImageInfo:

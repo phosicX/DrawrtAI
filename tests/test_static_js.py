@@ -4,8 +4,9 @@
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 
-同一套做法覆盖三个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
-（排队文案与终态判定，#8）与 `form.js`（高级模式提交体与本地校验，#5）。
+同一套做法覆盖四个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
+（排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）与
+`prompt.js`（普通模式的改写结果只读展示，#7）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -23,6 +24,7 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 RESULTS_JS = STATIC_DIR / "js" / "results.js"
 QUEUE_JS = STATIC_DIR / "js" / "queue.js"
 FORM_JS = STATIC_DIR / "js" / "form.js"
+PROMPT_JS = STATIC_DIR / "js" / "prompt.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 NODE = shutil.which("node")
 
@@ -605,3 +607,75 @@ def test_terminal_split_is_shared_between_page_loop_and_status_line(
         QUEUE_TERMINAL_HARNESS, QUEUE_JS, tmp_path
     )
     assert terminal == [False, False, True, True, True]
+
+
+PROMPT_HARNESS = """
+const [, , moduleUrl, submittedJson] = process.argv;
+const { renderRewrite } = await import(moduleUrl);
+
+function field() {
+  return { value: '', hidden: true };
+}
+
+const els = {
+  panel: { hidden: true },
+  positive: field(),
+  negative: field(),
+  negativeRow: { hidden: true },
+};
+
+const view = renderRewrite(JSON.parse(submittedJson), els);
+process.stdout.write(JSON.stringify({
+  panelHidden: els.panel.hidden === true,
+  positive: els.positive.value,
+  negative: els.negative.value,
+  negativeRowHidden: els.negativeRow.hidden === true,
+  view: view,
+}));
+"""
+
+
+def _rewrite(submitted: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    if not PROMPT_JS.is_file():
+        pytest.fail("改写结果的展示逻辑应当在可测模块 static/js/prompt.js 里（#7）")
+    return _run_harness(PROMPT_HARNESS, PROMPT_JS, tmp_path, json.dumps(submitted))
+
+
+@requires_node
+def test_rewrite_result_is_filled_into_read_only_fields(tmp_path: Path) -> None:
+    """AC：改写结果以只读形式展示——正向必填，负向有内容才占一行。"""
+
+    rendered = _rewrite(
+        {
+            "task_id": "abc123",
+            "rewritten": {
+                "positive": "masterpiece, best quality, score_9, 1girl, library",
+                "negative": "worst quality, low quality, realistic",
+            },
+        },
+        tmp_path,
+    )
+
+    assert rendered["panelHidden"] is False
+    assert rendered["positive"].startswith("masterpiece, best quality, score_9")
+    assert rendered["negative"] == "worst quality, low quality, realistic"
+    assert rendered["negativeRowHidden"] is False
+    assert rendered["view"]["hasNegative"] is True
+
+
+@requires_node
+def test_advanced_mode_and_old_servers_hide_the_rewrite_block(tmp_path: Path) -> None:
+    """高级模式（`rewritten: null`）与还没升级的服务端都不能让页面崩或显示 undefined。"""
+
+    advanced = _rewrite({"task_id": "abc123", "rewritten": None}, tmp_path)
+    assert advanced["panelHidden"] is True
+    assert advanced["positive"] == ""
+    assert advanced["view"] is None
+
+    old_server = _rewrite({"task_id": "abc123"}, tmp_path)
+    assert old_server["panelHidden"] is True
+    assert "undefined" not in json.dumps(old_server)
+
+    # 服务端给了空正向 = 没有可展示的改写结果，不显示半个空框。
+    blank = _rewrite({"rewritten": {"positive": "   ", "negative": "x"}}, tmp_path)
+    assert blank["panelHidden"] is True

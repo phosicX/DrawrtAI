@@ -21,6 +21,8 @@ DEFAULT_MODEL_MANIFEST = REPO_ROOT / "docs" / "model.yaml"
 DEFAULT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 # 纯文本复核用的默认模型：要快、要便宜，判断力够用即可。
 DEFAULT_REVIEW_MODEL = "qwen-turbo"
+# 提示词改写用的默认模型（docs/API.yaml 的 drawrtAI_prompt）：只写文字，不碰图片。
+DEFAULT_PROMPT_MODEL = "deepseek-v4.1-flash"
 
 
 def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -72,6 +74,10 @@ class Settings:
     review_timeout_s: float = 5.0
     # 外部词表：为空则落在 data_dir/moderation/blocklist.txt（ADR-0002 修订决定 2）
     moderation_blocklist_path: Path | None = None
+    # ---- 提示词改写（#7）----
+    prompt_key: str | None = None  # 空 = 普通模式无法改写（不是"退回原文"）
+    prompt_model: str = DEFAULT_PROMPT_MODEL
+    prompt_timeout_s: float = 15.0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -89,6 +95,7 @@ class Settings:
         llm_base_url = (source.get("DRAWRTAI_LLM_BASE_URL") or "").strip().rstrip("/")
         blocklist = (source.get("DRAWRTAI_MODERATION_BLOCKLIST") or "").strip()
         review_model = (source.get("DRAWRTAI_REVIEW_MODEL") or "").strip()
+        prompt_model = (source.get("DRAWRTAI_PROMPT_MODEL") or "").strip()
         return cls(
             comfy_base_url=base_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
@@ -102,4 +109,7 @@ class Settings:
             review_model=review_model or DEFAULT_REVIEW_MODEL,
             review_timeout_s=_env_float(source, "DRAWRTAI_REVIEW_TIMEOUT_S", 5.0),
             moderation_blocklist_path=Path(blocklist) if blocklist else None,
+            prompt_key=(source.get("DRAWRTAI_PROMPT_KEY") or "").strip() or None,
+            prompt_model=prompt_model or DEFAULT_PROMPT_MODEL,
+            prompt_timeout_s=_env_float(source, "DRAWRTAI_PROMPT_TIMEOUT_S", 15.0),
         )

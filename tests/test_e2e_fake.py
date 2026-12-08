@@ -77,7 +77,8 @@ def test_submit_poll_and_fetch_image(
         for node in workflow.values()
         if node.get("class_type") == "CLIPTextEncode"
     ]
-    assert "a cat reading a book in a library" in texts
+    # 默认是普通模式：用户那句话经云端改写后进模板（假 LLM 把原句回显在 positive 里）。
+    assert any("a cat reading a book in a library" in text for text in texts), texts
     prefixes = [
         node["inputs"].get("filename_prefix")
         for node in workflow.values()

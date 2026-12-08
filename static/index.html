@@ -13,6 +13,9 @@
     form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
     input[type="text"] { flex: 1 1 20rem; padding: .35rem .5rem; }
     select { padding: .3rem .4rem; }
+    /* 改写结果只读展示（#7）：文本框可选中复制，但改不动。 */
+    #rewrite-panel textarea { width: 100%; box-sizing: border-box; font-family: inherit; padding: .35rem .5rem; background: #f8f8f8; }
+    #rewrite-panel p[hidden] { display: none; }
 /* 一次 batch 出 1–4 张：网格逐张排开，命中与未命中各占一格（#9）。 */
     #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 1rem; margin-top: 1rem; }
     fieldset { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; border: 1px solid #ddd; border-radius: .3rem; padding: .6rem .8rem; margin: .75rem 0 0; }
@@ -85,6 +88,17 @@
            disabled>
   </fieldset>
   <p id="model-defaults" class="muted"></p>
+  <!-- 普通模式的改写结果（#7）：只读展示，强制负向词不在其中（服务端静默追加）。 -->
+  <section id="rewrite-panel" hidden>
+    <h2>改写后的提示词（只读）</h2>
+    <label for="rewrite-positive">正向</label>
+    <textarea id="rewrite-positive" readonly rows="2" aria-readonly="true"></textarea>
+    <p id="rewrite-negative-row">
+      <label for="rewrite-negative">负向</label>
+      <textarea id="rewrite-negative" readonly rows="2" aria-readonly="true"></textarea>
+    </p>
+    <p class="muted">负向一侧还有平台的安全底线，由服务端追加，不在此处展示，也无法被覆盖。</p>
+  </section>
   <p id="task-status" class="muted" role="status"></p>
   <p id="task-error" class="bad" role="alert"></p>
   <div id="results"></div>
@@ -106,6 +120,7 @@
     import { renderImages } from '/js/results.js';
     import { formatTaskStatus, isTerminal } from '/js/queue.js';
     import { buildGeneratePayload, MODE_ADVANCED } from '/js/form.js';
+    import { renderRewrite } from '/js/prompt.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -131,6 +146,13 @@
     const customSizeEl = document.getElementById('custom-size');
     const customWidthEl = document.getElementById('custom-width');
     const customHeightEl = document.getElementById('custom-height');
+    // 改写结果的只读区域（#7）：普通模式提交后填进去，高级模式整块收起。
+    const rewriteEls = {
+      panel: document.getElementById('rewrite-panel'),
+      positive: document.getElementById('rewrite-positive'),
+      negative: document.getElementById('rewrite-negative'),
+      negativeRow: document.getElementById('rewrite-negative-row')
+    };
 
     // 逐张判定：命中哪张就换哪张，同批次里没命中的照常可下载（#9）。
     const BLOCKED_NOTE = '命中审核的图片已替换为 CENSORED 占位图，且不提供下载。';
@@ -318,6 +340,7 @@
       }
       resultsEl.replaceChildren();
       showError('');
+      renderRewrite(null, rewriteEls); // 上一次的改写结果不能留在页面上
       statusEl.textContent = '提交中…';
       submitEl.disabled = true;
       try {
@@ -337,6 +360,7 @@
           return;
         }
         renderStatus(submitted);
+        renderRewrite(submitted, rewriteEls);
         await pollTask(submitted.task_id);
       } catch (err) {
         showError('请求失败：' + err);

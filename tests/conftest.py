@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.core.config import REPO_ROOT, Settings
 from app.main import create_app
 from tests.fake_comfy import FakeComfyServer
+from tests.fake_llm import FakeLlmServer
 
 WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 
@@ -23,7 +24,15 @@ def fake_comfy() -> Iterator[FakeComfyServer]:
 
 
 @pytest.fixture
-def settings(tmp_path: Path, fake_comfy: FakeComfyServer) -> Settings:
+def fake_llm() -> Iterator[FakeLlmServer]:
+    with FakeLlmServer() as server:
+        yield server
+
+
+@pytest.fixture
+def settings(
+    tmp_path: Path, fake_comfy: FakeComfyServer, fake_llm: FakeLlmServer
+) -> Settings:
     return Settings(
         comfy_base_url=fake_comfy.base_url,
         data_dir=tmp_path / "var",
@@ -32,6 +41,10 @@ def settings(tmp_path: Path, fake_comfy: FakeComfyServer) -> Settings:
         comfy_poll_timeout_s=10.0,
         comfy_probe_timeout_s=2.0,
         poll_interval_s=0.02,
+        # 普通模式的改写走本地假 LLM（#7）：真 key 不进测试，也不会打到外网。
+        llm_base_url=fake_llm.base_url,
+        prompt_key="test-prompt-key",
+        prompt_timeout_s=5.0,
     )
 
 

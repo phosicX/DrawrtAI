@@ -101,14 +101,33 @@ class ErrorInfo(BaseModel):
     message: str = Field(description="可直接展示给用户的中文文案")
 
 
+class RewrittenPromptsInfo(BaseModel):
+    """普通模式的改写结果，页面只读展示。
+
+    **不含**服务端强制负向词：那七个词是安全底线，用户既看不到也覆盖不掉（#7 的 AC）。
+    """
+
+    positive: str = Field(description="真正送进工作流的正向提示词（已带类型模板的画质前缀）")
+    negative: str = Field(
+        description=(
+            "真正送进工作流的负向提示词（类型模板基座 + 用户的 + 改写出来的；"
+            "不含强制负向词）"
+        )
+    )
+
+
 class GenerateResponse(BaseModel):
-    """提交成功：任务号 + 初始排队位置与预计等待。"""
+    """提交成功：任务号 + 初始排队位置与预计等待 + 普通模式的改写结果。"""
 
     task_id: str
     status: TaskStatus
     queue_position: int = Field(description="前方还有多少个排队中的任务（正在生成的不算）")
     estimated_wait_s: int = Field(
         description="预计还要等多少秒（粗略）：排队 = 轮到自己，生成中 = 出图"
+    )
+    rewritten: RewrittenPromptsInfo | None = Field(
+        default=None,
+        description="普通模式的改写结果（只读展示）；高级模式为 null（不做改写）",
     )
 
 
@@ -162,11 +181,25 @@ class ModerationHealth(BaseModel):
     )
 
 
+class PromptHealth(BaseModel):
+    """普通模式改写这一路的状态（#7）。
+
+    `rewrite_configured=false` 时普通模式每次提交都会 `504 E_LLM_TIMEOUT`（`reason=unconfigured`）——
+    把这个信号摆在健康检查里，运维不用靠"用户报错"才发现没配 key。
+    """
+
+    rewrite_configured: bool = Field(
+        description="是否配了改写用的 key（false = 普通模式不可用，高级模式不受影响）"
+    )
+    model: str = Field(description="改写用的模型名（不是密钥）")
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str
     comfy: ComfyHealth
     moderation: ModerationHealth
+    prompt: PromptHealth
 
 
 class ErrorCatalogueItem(BaseModel):

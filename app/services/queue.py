@@ -34,6 +34,18 @@ from app.services.model_catalogue import (
     SamplerDefaults,
     UnknownModelError,
 )
+from app.services.prompt import (
+    REASON_UNCONFIGURED,
+    FinalPrompts,
+    LlmRewriter,
+    PromptTemplate,
+    RewriteAnswer,
+    RewriteUnavailable,
+    RewrittenPrompts,
+    direct_prompts,
+    rewritten_prompts,
+    template_for,
+)
 from app.services.review import ReviewUnavailable, parse_verdicts
 from app.services.text_gate import GateDecision, TextGate, describe_categories
 from app.services.workflow import (
@@ -89,6 +101,12 @@ class Task:
     seed: int
     width: int
     height: int
+    # 真正进工作流的正/负提示词：普通模式是改写产物，负向词里含服务端强制负向词（#7）。
+    # 两者都不回填 `request`：L1 只对用户原文负责，改写产物不二次送审（docs/moderation.md §7）。
+    positive: str
+    negative: str
+    # 页面只读展示的那一份（不含强制负向词）；高级模式为 None（没有改写这回事）。
+    rewritten: RewrittenPrompts | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
     images: list[ImageRecord] = field(default_factory=list)
@@ -121,12 +139,14 @@ class TaskService:
         images: ImageStore,
         catalogue: ModelCatalogue,
         text_gate: TextGate,
+        rewriter: LlmRewriter | None = None,
     ) -> None:
         self._settings = settings
         self._comfy = comfy
         self._images = images
         self._catalogue = catalogue
         self._text_gate = text_gate
+        self._rewriter = rewriter
         self._tasks: dict[str, Task] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -152,25 +172,24 @@ class TaskService:
             worker.join(timeout=10)
 
     # ---- 对外查询 ---------------------------------------------------------
+    @property
+    def rewrite_configured(self) -> bool:
+        """普通模式改写这一路装好了没有（没配 key 时 false，健康检查把它报出去）。"""
+
+        return self._rewriter is not None
+
     def submit(self, request: GenerateRequest) -> Task:
         # L1 先跑：提示词一旦命中，连"换个模型名/分辨率再试"这条路也不该改变结论。
         decision = self._screen_text(request)
         choice = self._resolve_model(request.model)
         width, height = self._resolve_size(choice, request)
         sampling = self._resolve_sampling(choice, request)
+        prompts = self._prepare_prompts(request, choice)
         seed = request.seed if request.seed is not None else secrets.randbelow(_MAX_RANDOM_SEED + 1)
         with self._lock:
-            waiting = self._count_unlocked(TaskStatus.QUEUED)
-            if waiting >= self._settings.queue_max:
-                logger.warning(
-                    "queue full queue_max=%d waiting=%d",
-                    self._settings.queue_max,
-                    waiting,
-                )
-                raise ApiError(
-                    ErrorCode.E_QUEUE_FULL,
-                    detail={"queue_max": self._settings.queue_max, "waiting": waiting},
-                )
+            # 队列满立刻拒：不入队、不打 ComfyUI（#8）。判定只在入队这一处——
+            # 为了省一次改写调用而在前头再探一次，等于给队列造第二套语义。
+            self._reject_when_full_unlocked()
             self._sequence += 1
             task = Task(
                 id=uuid.uuid4().hex,
@@ -183,6 +202,9 @@ class TaskService:
                 seed=seed,
                 width=width,
                 height=height,
+                positive=prompts.positive,
+                negative=prompts.negative,
+                rewritten=prompts.rewritten,
                 degraded=decision.degraded,
             )
             self._tasks[task.id] = task
@@ -215,7 +237,77 @@ class TaskService:
             sampling.scheduler,
             prompt_fingerprint(request.prompt),
         )
+        if prompts.rewritten is not None:
+            # 只记模板与指纹：改写产物的原文既不进日志，也不进响应之外的任何地方。
+            logger.info(
+                "rewrite ok task=%s template=%s prompt_fp=%s",
+                task.id,
+                choice.type.prompt_template,
+                prompt_fingerprint(request.prompt),
+            )
         return task
+
+    def _reject_when_full_unlocked(self) -> None:
+        """调用方已持锁时用。队列满 → 立刻 `E_QUEUE_FULL`，不入队（#8）。"""
+
+        waiting = self._count_unlocked(TaskStatus.QUEUED)
+        if waiting < self._settings.queue_max:
+            return
+        logger.warning(
+            "queue full queue_max=%d waiting=%d",
+            self._settings.queue_max,
+            waiting,
+        )
+        raise ApiError(
+            ErrorCode.E_QUEUE_FULL,
+            detail={"queue_max": self._settings.queue_max, "waiting": waiting},
+        )
+
+    def _prepare_prompts(self, request: GenerateRequest, choice: ModelChoice) -> FinalPrompts:
+        """算出真正进工作流的提示词，外加页面只读展示的那一份（#7）。
+
+        - 高级模式：用户自己写的就是最终的（只追加强制负向词），没有改写结果可展示；
+        - 普通模式：改写产物接上该类型的写法模板，再追加强制负向词。
+          展示的那一份**不含**强制负向词（AC：用户既看不到也覆盖不掉）。
+        """
+
+        if request.mode is not GenerateMode.NORMAL:
+            return direct_prompts(request.prompt, request.negative_prompt or "")
+        template = template_for(choice.type.prompt_template)
+        answer = self._rewrite(request, choice, template=template)
+        return rewritten_prompts(
+            template, answer, user_negative=request.negative_prompt or ""
+        )
+
+    def _rewrite(
+        self, request: GenerateRequest, choice: ModelChoice, *, template: PromptTemplate
+    ) -> RewriteAnswer:
+        rewriter = self._rewriter
+        if rewriter is None:
+            # 没配 key = 普通模式不可用。**绝不退回用户原文**：那会让"改写没跑"变成沉默的默认行为。
+            raise ApiError(
+                ErrorCode.E_LLM_TIMEOUT,
+                "提示词服务未配置：普通模式无法改写，请改用高级模式或配置 DRAWRTAI_PROMPT_KEY",
+                detail={"reason": REASON_UNCONFIGURED},
+            )
+        try:
+            return rewriter.rewrite(
+                request.prompt,
+                template=template,
+                paint_style=choice.model.paint_style,
+            )
+        except RewriteUnavailable as exc:
+            # 只记原因码与指纹：提示词原文永不进日志（AGENTS.md §5）。
+            logger.warning(
+                "rewrite failed reason=%s prompt_fp=%s",
+                exc.reason,
+                prompt_fingerprint(request.prompt),
+            )
+            raise ApiError(
+                ErrorCode.E_LLM_TIMEOUT,
+                "提示词改写失败（超时或被服务拒绝），请重试或改用高级模式",
+                detail={"reason": exc.reason},
+            ) from exc
 
     def _resolve_model(self, name: str | None) -> ModelChoice:
         try:
@@ -399,8 +491,8 @@ class TaskService:
             choice = task.model
             workflow = build_workflow(
                 self._settings.workflow_dir / TEMPLATE_NAMES[choice.workflow],
-                positive=task.request.prompt,
-                negative=task.request.negative_prompt or "",
+                positive=task.positive,
+                negative=task.negative,
                 filename_prefix=f"drawrtai_{task.id}",
                 model=choice.model,
                 sampler=task.sampling,

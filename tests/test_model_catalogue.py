@@ -19,6 +19,7 @@ VALID_MANIFEST = """\
 schema: drawrtai.models/1
 types:
   - type: Tiny
+    prompt_template: anima
     workflow: merge
     resolutions:
       - {width: 512, height: 512}
@@ -51,6 +52,19 @@ def test_real_manifest_has_the_four_types_and_six_models() -> None:
         "JuggernautXL_Ragnarok",
         "Counterfeit_v3.0",
         "MajicMIX-realistic_v7",
+    ]
+
+
+def test_real_manifest_wires_each_type_to_its_own_prompt_template() -> None:
+    """#7：四套类型模板各就各位——普通模式改写靠的就是这张映射。"""
+
+    catalogue = load_catalogue(DEFAULT_MODEL_MANIFEST)
+
+    assert [entry.prompt_template for entry in catalogue.types] == [
+        "anima",
+        "illustrious",
+        "sdxl",
+        "sd15",
     ]
 
 
@@ -155,9 +169,15 @@ def test_missing_manifest_names_the_missing_path(tmp_path: Path) -> None:
             id="scheduler-not-in-the-curated-list",
         ),
         pytest.param(
+            # #7：类型指向了不存在的改写模板 → 普通模式整条路走不通，启动就该拒绝。
+            VALID_MANIFEST.replace("prompt_template: anima", "prompt_template: danbooru-v9"),
+            id="unknown-prompt-template",
+        ),
+        pytest.param(
             VALID_MANIFEST
             + """\
   - type: Copy
+    prompt_template: anima
     workflow: merge
     resolutions:
       - {width: 512, height: 512}
@@ -202,6 +222,7 @@ schema: drawrtai.models/1
 default_model: second-model
 types:
   - type: Tiny
+    prompt_template: anima
     workflow: merge
     resolutions:
       - {width: 512, height: 512}

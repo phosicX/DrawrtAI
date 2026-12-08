@@ -4,9 +4,9 @@
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 
-同一套做法覆盖四个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
-（排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）与
-`prompt.js`（普通模式的改写结果只读展示，#7）。
+同一套做法覆盖五个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
+（排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）、
+`prompt.js`（普通模式的改写结果只读展示，#7）与 `task_link.js`（刷新后按任务号恢复，#35）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -25,6 +25,7 @@ RESULTS_JS = STATIC_DIR / "js" / "results.js"
 QUEUE_JS = STATIC_DIR / "js" / "queue.js"
 FORM_JS = STATIC_DIR / "js" / "form.js"
 PROMPT_JS = STATIC_DIR / "js" / "prompt.js"
+TASK_LINK_JS = STATIC_DIR / "js" / "task_link.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 NODE = shutil.which("node")
 
@@ -610,7 +611,7 @@ def test_terminal_split_is_shared_between_page_loop_and_status_line(
 
 
 PROMPT_HARNESS = """
-const [, , moduleUrl, submittedJson] = process.argv;
+const [, , moduleUrl, taskJson] = process.argv;
 const { renderRewrite } = await import(moduleUrl);
 
 function field() {
@@ -624,7 +625,7 @@ const els = {
   negativeRow: { hidden: true },
 };
 
-const view = renderRewrite(JSON.parse(submittedJson), els);
+const view = renderRewrite(JSON.parse(taskJson), els);
 process.stdout.write(JSON.stringify({
   panelHidden: els.panel.hidden === true,
   positive: els.positive.value,
@@ -635,10 +636,10 @@ process.stdout.write(JSON.stringify({
 """
 
 
-def _rewrite(submitted: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+def _rewrite(task: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
     if not PROMPT_JS.is_file():
         pytest.fail("改写结果的展示逻辑应当在可测模块 static/js/prompt.js 里（#7）")
-    return _run_harness(PROMPT_HARNESS, PROMPT_JS, tmp_path, json.dumps(submitted))
+    return _run_harness(PROMPT_HARNESS, PROMPT_JS, tmp_path, json.dumps(task))
 
 
 @requires_node
@@ -679,3 +680,68 @@ def test_advanced_mode_and_old_servers_hide_the_rewrite_block(tmp_path: Path) ->
     # 服务端给了空正向 = 没有可展示的改写结果，不显示半个空框。
     blank = _rewrite({"rewritten": {"positive": "   ", "negative": "x"}}, tmp_path)
     assert blank["panelHidden"] is True
+
+
+TASK_LINK_HARNESS = """
+const [, , moduleUrl, casesJson] = process.argv;
+const { hrefWithTask, searchWithTask, taskIdFromSearch } = await import(moduleUrl);
+const cases = JSON.parse(casesJson);
+process.stdout.write(JSON.stringify(cases.map((item) => {
+  if (item.kind === 'parse') {
+    return taskIdFromSearch(item.search);
+  }
+  if (item.kind === 'href') {
+    return hrefWithTask(item.pathname, item.search, item.taskId);
+  }
+  return searchWithTask(item.search, item.taskId);
+})));
+"""
+
+
+def _task_link(cases: list[dict[str, Any]], tmp_path: Path) -> list[Any]:
+    if not TASK_LINK_JS.is_file():
+        pytest.fail("刷新后恢复任务号的逻辑应当在可测模块 static/js/task_link.js 里（#35）")
+    return _run_harness(TASK_LINK_HARNESS, TASK_LINK_JS, tmp_path, json.dumps(cases))
+
+
+@requires_node
+def test_task_id_round_trips_through_the_url(tmp_path: Path) -> None:
+    """#35：任务号写进 `?task=`，刷新时读回来；旧任务号能被清掉，别的参数不受影响。"""
+
+    results = _task_link(
+        [
+            {"kind": "parse", "search": "?task=abc123"},
+            {"kind": "parse", "search": "?task=%20"},
+            {"kind": "parse", "search": "?other=1"},
+            {"kind": "store", "search": "?task=old", "taskId": "new"},
+            {"kind": "store", "search": "?task=old", "taskId": None},
+            {"kind": "store", "search": "?other=1", "taskId": "abc123"},
+            # 清空必须给 `replaceState` 一个带 pathname 的地址：空字符串会保留当前查询串。
+            {"kind": "href", "pathname": "/", "search": "?task=old", "taskId": None},
+            {
+                "kind": "href",
+                "pathname": "/",
+                "search": "?other=1",
+                "taskId": "abc123",
+            },
+            {
+                "kind": "href",
+                "pathname": "/index.html",
+                "search": "?task=old",
+                "taskId": "new",
+            },
+        ],
+        tmp_path,
+    )
+
+    assert results == [
+        "abc123",
+        None,
+        None,
+        "?task=new",
+        "",
+        "?other=1&task=abc123",
+        "/",
+        "/?other=1&task=abc123",
+        "/index.html?task=new",
+    ]

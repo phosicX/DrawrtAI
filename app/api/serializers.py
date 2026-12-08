@@ -42,6 +42,8 @@ def task_response(task: Task, queue: QueuePosition) -> TaskResponse:
         estimated_wait_s=queue.estimated_wait_s,
         created_at=task.created_at,
         degraded=task.degraded,
+        # 与提交响应同源（同一个 Task.rewritten）：页面轮询/刷新后也拿得到改写结果（#35）。
+        rewritten=rewritten_info(task.rewritten),
         images=[image_info(task.id, image) for image in task.images],
         error=None
         if task.error is None

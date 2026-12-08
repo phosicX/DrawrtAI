@@ -207,6 +207,50 @@ def test_normal_mode_keeps_the_users_negative_words(
     assert workflow_negative == f"{MANDATORY_NEGATIVES}, {negative}"
 
 
+# ---- 任务查询也带改写结果：刷新页面不丢（#35） --------------------------------
+
+
+def test_task_query_carries_the_rewrite_after_submit(
+    client: TestClient, fake_comfy: FakeComfyServer, fake_llm: FakeLlmServer
+) -> None:
+    """AC：提交后再查任务（页面刷新 = 重新查一次），改写结果仍然在。"""
+
+    fake_comfy.fake.reset(SUCCESS)
+    fake_llm.fake.reset()
+    submitted = submit(client, mode="normal", prompt="a cat reading a book in a library")
+    assert submitted.status_code == 202, submitted.text
+    submitted_body = submitted.json()
+    task_id = submitted_body["task_id"]
+
+    # 提交之后、任务还没跑完时就要查得到：刷新可能发生在任何阶段。
+    queried = client.get(f"/api/tasks/{task_id}")
+    assert queried.status_code == 200, queried.text
+    assert queried.json()["rewritten"] == submitted_body["rewritten"]
+
+    # 任务结束后（演示里刷新通常发生在这时）仍然在：改写结果属于任务，不是一次性响应。
+    wait_until(lambda: client.get(f"/api/tasks/{task_id}").json()["status"] == "completed")
+    finished = client.get(f"/api/tasks/{task_id}").json()
+    assert finished["rewritten"] == submitted_body["rewritten"]
+    assert finished["rewritten"]["positive"].startswith(ANIMA_POSITIVE_PREFIX)
+    # 同源：查询响应与提交响应给的是同一份，不改写、不重算。
+    assert finished["rewritten"]["negative"] == submitted_body["rewritten"]["negative"]
+
+
+def test_task_query_rewritten_is_null_outside_normal_mode(
+    client: TestClient, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：没有改写结果的任务（高级模式 / 旧任务）返回 `rewritten: null`，仍然是 200。"""
+
+    fake_comfy.fake.reset(SUCCESS)
+    submitted = submit(client, mode="advanced", prompt="a quiet lake at dawn")
+    assert submitted.status_code == 202, submitted.text
+    assert submitted.json()["rewritten"] is None
+
+    queried = client.get(f"/api/tasks/{submitted.json()['task_id']}")
+    assert queried.status_code == 200, queried.text
+    assert queried.json()["rewritten"] is None
+
+
 # ---- 与 #8 的先后：队列满的 429 赢过改写的 504 ---------------------------------
 
 
@@ -360,15 +404,43 @@ def test_landing_page_shows_the_rewrite_read_only(client: TestClient) -> None:
         assert "textarea" in tag
         assert "readonly" in tag, tag
 
-    # 提交成功后填进去、提交前清掉上一次的结果：两处都走同一个可测模块。
-    assert "renderRewrite(submitted, rewriteEls)" in html
+    # #35：改写结果从**任务查询**响应里填（提交响应不再单独渲染），提交前清掉上一次的结果。
+    assert "renderRewrite(task, rewriteEls)" in html
     assert "renderRewrite(null, rewriteEls)" in html
+    assert "renderRewrite(submitted, rewriteEls)" not in html
 
     script = client.get("/js/prompt.js")
     assert script.status_code == 200
     for text in (html, script.text):
         assert "guro" not in text  # 强制负向词是服务端的事，前端不抄一份
         assert "nsfw, nude" not in text
+
+
+def test_landing_page_remembers_the_task_across_reloads(client: TestClient) -> None:
+    """AC：提交 → 刷新页面 → 改写结果仍然可见。
+
+    页面本来不记任务号，刷新后连任务都查不到；#35 把任务号放进地址栏（`?task=`），
+    刷新时按它重新查任务，改写结果随之恢复。
+    """
+
+    page = client.get("/")
+    assert page.status_code == 200
+    html = page.text
+
+    assert "/js/task_link.js" in html
+    assert "taskIdFromSearch(location.search)" in html
+    # 清空/写入都必须带 pathname：只传查询串时空字符串会保留旧的 `?task=`，自愈就失效了。
+    assert "hrefWithTask(location.pathname, location.search, submitted.task_id)" in html
+    assert "hrefWithTask(location.pathname, location.search, null)" in html
+    assert "history.replaceState" in html
+    # 刷新恢复不能锁住提交按钮：恢复的可能是一张还要排很久的任务。
+    assert html.count("submitEl.disabled = true") == 1
+    assert html.count("submitEl.disabled = false") == 1
+
+    script = client.get("/js/task_link.js")
+    assert script.status_code == 200
+    for name in ("taskIdFromSearch", "searchWithTask", "hrefWithTask"):
+        assert name in script.text
 
 
 def _element_tag(html: str, element_id: str) -> str:

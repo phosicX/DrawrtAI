@@ -224,6 +224,9 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 `compose_negative(rewritten.negative)`，那七个词永远拼在它前面。也就是说
 `rewritten.negative` 是"发送串去掉前缀"——别把它当成最终值直接拿去调用。
 
+同一份 `rewritten` 也出现在 3.4 的任务查询响应里（同一个任务字段，不是两套数据）；
+页面以任务响应为准，所以刷新后仍能看到这次改写的正/负提示词（#35）。
+
 `status` 是**提交时刻的实时状态**：worker 可能已经取走任务，此时会直接是 `generating`；
 客户端只需拿 `task_id` 去轮询，不要假定一定是 `queued`。
 排队位置与预计等待的语义见 §2.1；队列已满时不会走到这里，而是 `429 E_QUEUE_FULL`。
@@ -240,6 +243,10 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
   "estimated_wait_s": 0,
   "created_at": "2026-12-06T06:30:59Z",
   "degraded": false,
+  "rewritten": {
+    "positive": "masterpiece, best quality, score_9, 1girl, reading, library",
+    "negative": "worst quality, low quality, realistic, photorealistic, 3d, cgi"
+  },
   "images": [
     {
       "index": 0,
@@ -257,6 +264,11 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 - 未知任务号 → `400 E_BAD_REQUEST`。
 - `degraded`（#6）：L1 云端复核配了但那次不可用（不可达 / 超时 / 返回看不懂）→ `true`；
   没配 key 不算降级，保持 `false`。
+- `rewritten`（#35）：普通模式的改写结果，与 3.3 提交响应里的**同一份**（同一个任务字段，
+  不重算、不改写）；高级模式（不做改写）为 `null`。字段缺失或为 `null` 都按"没有可展示的
+  改写结果"处理即可，不是错误（旧版服务端不会带这个字段）。改写本身没有"降级"状态——
+  拿不到改写结果就 `504`、任务不创建（#7），任务级的 `degraded` 说的是 L1 云端复核。
+  页面刷新后靠本字段恢复只读展示：服务端不保证提交响应还在手里，任务响应才是可重复读取的那一份。
 - `images[].blocked` 由 #2（L2 图像闸）填值：`blocked=true` 时 `download_url` 为 `null`，
   `url` 指向静态占位图 `/censored.jpg`，**不再返回原图 URL**。
 - 命中审核的图不会落盘（§6），所以任务目录里没有对应文件；直接按序号请求仍见 3.5 / 3.6 的 `422`。

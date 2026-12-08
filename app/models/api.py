@@ -135,7 +135,7 @@ class GenerateResponse(BaseModel):
 
 
 class TaskResponse(BaseModel):
-    """轮询结果：状态、排队位置、预计等待、已完成时的图片、失败时的错误。"""
+    """轮询结果：状态、排队位置、预计等待、普通模式的改写结果、图片、失败原因。"""
 
     task_id: str
     status: TaskStatus
@@ -145,6 +145,13 @@ class TaskResponse(BaseModel):
     )
     created_at: datetime
     degraded: bool = Field(default=False, description="外部依赖不可用时的降级标记（L1 用）")
+    rewritten: RewrittenPromptsInfo | None = Field(
+        default=None,
+        description=(
+            "普通模式的改写结果，与提交响应里的同形、同一份；高级模式（不做改写）"
+            "或没有该字段的旧任务为 null。页面刷新后靠它恢复只读展示（#35）"
+        ),
+    )
     images: list[ImageInfo] = Field(default_factory=list)
     error: ErrorInfo | None = None
 

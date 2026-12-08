@@ -121,6 +121,7 @@
     import { formatTaskStatus, isTerminal } from '/js/queue.js';
     import { buildGeneratePayload, MODE_ADVANCED } from '/js/form.js';
     import { renderRewrite } from '/js/prompt.js';
+    import { hrefWithTask, taskIdFromSearch } from '/js/task_link.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -291,15 +292,32 @@
     modeEl.addEventListener('change', syncMode);
     customSizeEl.addEventListener('change', syncMode);
 
+    // 新任务/新链接会顶掉旧的轮询：否则刷新恢复的那个循环会和刚提交的循环抢着写页面。
+    let pollToken = 0;
+
     async function pollTask(taskId) {
+      const token = ++pollToken;
       while (true) {
         const response = await fetch('/api/tasks/' + encodeURIComponent(taskId));
         const task = await readJson(response);
+        if (token !== pollToken) {
+          return; // 已经被新的轮询取代
+        }
         if (!response.ok || !task) {
+          // 地址栏里的任务号过期（服务重启会丢任务，ADR-0001）：清掉它，别让刷新一直报错。
+          if (response.status === 400 && taskIdFromSearch(location.search) === taskId) {
+            history.replaceState(
+              null, '', hrefWithTask(location.pathname, location.search, null)
+            );
+            statusEl.textContent = '';
+            return;
+          }
           showError('查询任务失败（HTTP ' + response.status + '）');
           return;
         }
         renderStatus(task);
+        // #35：改写结果属于任务，轮询响应里就有；刷新后也从这里恢复，不依赖提交那一刻的响应。
+        renderRewrite(task, rewriteEls);
         if (isTerminal(task.status)) {
           if (task.status === 'blocked') {
             showError(BLOCKED_NOTE);
@@ -311,6 +329,18 @@
           return;
         }
         await new Promise(function (resolve) { setTimeout(resolve, POLL_MS); });
+      }
+    }
+
+    // 刷新页面时，按地址栏里的任务号恢复上次的结果（#35）。
+    // 不锁提交按钮：恢复可能轮到一张还在排队的任务，用户仍应能提交新的；新提交会顶掉这个轮询。
+    async function resumeTask(taskId) {
+      statusEl.textContent = '恢复上次的任务…';
+      try {
+        await pollTask(taskId);
+      } catch (err) {
+        showError('请求失败：' + err);
+        statusEl.textContent = '';
       }
     }
 
@@ -338,6 +368,8 @@
         statusEl.textContent = '';
         return;
       }
+      // 新提交顶掉刷新恢复的那条轮询：否则旧任务会在清空之后又把结果写回页面。
+      pollToken += 1;
       resultsEl.replaceChildren();
       showError('');
       renderRewrite(null, rewriteEls); // 上一次的改写结果不能留在页面上
@@ -360,7 +392,10 @@
           return;
         }
         renderStatus(submitted);
-        renderRewrite(submitted, rewriteEls);
+        // 任务号写进地址栏：刷新后按它重新查任务，改写结果随之恢复（#35）。
+        history.replaceState(
+          null, '', hrefWithTask(location.pathname, location.search, submitted.task_id)
+        );
         await pollTask(submitted.task_id);
       } catch (err) {
         showError('请求失败：' + err);
@@ -422,6 +457,11 @@
     loadHealth();
     loadErrors();
     loadModels();
+
+    const rememberedTaskId = taskIdFromSearch(location.search);
+    if (rememberedTaskId) {
+      resumeTask(rememberedTaskId);
+    }
   </script>
 </body>
 </html>

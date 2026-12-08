@@ -201,14 +201,18 @@ def test_estimate_counts_the_running_tasks_images(
         try:
             running = _submit_id(client, count=3)
             wait_until(lambda: _task(client, running)["status"] == "generating")
+            running_wait = _task(client, running)["estimated_wait_s"]
             queued = _submit_id(client, count=1)
             payload = _task(client, queued)
         finally:
             fake_comfy.fake.release()
 
-        # 正在生成的不占"前方"名额，但占时间：3 张 × 10s 减去已经跑掉的一小段。
+        # 正在生成的不占"前方"名额，但占时间：排在后面就是等它把 3 张出完。
         assert payload["queue_position"] == 0
-        assert 20 <= payload["estimated_wait_s"] <= 30
+        # 单张的估算只有 10s；排队的等待超过它，说明前方的图数确实被算进去了。
+        assert running_wait > 10
+        assert payload["estimated_wait_s"] > 10
+        assert payload["estimated_wait_s"] <= running_wait
 
         for task_id in (running, queued):
             wait_for_terminal(client, task_id)

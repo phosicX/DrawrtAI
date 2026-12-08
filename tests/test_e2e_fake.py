@@ -98,19 +98,17 @@ def test_count_uses_one_batch_call(client: TestClient, fake_comfy: FakeComfyServ
     # 一次提交 = 一次 ComfyUI 调用；图数进的是 EmptyLatentImage.batch_size。
     assert len(fake_comfy.fake.requests) == 1
     workflow = fake_comfy.fake.requests[0]["prompt"]
-    assert _batch_size(workflow) == 4
+    latent = next(
+        node
+        for node in workflow.values()
+        if isinstance(node, dict) and node.get("class_type") == "EmptyLatentImage"
+    )
+    assert latent["inputs"]["batch_size"] == 4
 
     # 网格里每张图各自可取、各自可下载，不共用同一个地址。
     for image in task["images"]:
         assert client.get(image["url"]).status_code == 200
         assert client.get(image["download_url"]).status_code == 200
-
-
-def _batch_size(workflow: dict[str, Any]) -> int:
-    for node in workflow.values():
-        if isinstance(node, dict) and node.get("class_type") == "EmptyLatentImage":
-            return int(node["inputs"]["batch_size"])
-    raise AssertionError("工作流里没有 EmptyLatentImage")
 
 
 def test_comfy_5xx_fails_the_task_with_comfy_down(
@@ -153,7 +151,7 @@ def test_invalid_payload_is_a_bad_request(client: TestClient) -> None:
 
 @pytest.mark.parametrize("count", [0, 5, -1, 2.5])
 def test_count_out_of_range_is_a_bad_request(client: TestClient, count: float) -> None:
-    """AC：数量只收 1–4，越界是入参错误而不是 500，也不该建任务。"""
+    """AC：图数只收 1–4，越界是入参错误而不是 500，也不该建任务。"""
 
     response = client.post("/api/generate", json={"prompt": "a cat", "count": count})
     assert response.status_code == 400, response.text
@@ -280,11 +278,8 @@ def test_partial_hit_delivers_the_clean_images_of_the_same_batch(
         "03.png",
     ]
     assert len(fake_comfy.fake.views) == 3, fake_comfy.fake.views
-    assert [name[-13:] for name in fake_comfy.fake.views] == [
-        "_00_clean.png",
-        "_02_clean.png",
-        "_03_clean.png",
-    ]
+    assert all(name.endswith("_clean.png") for name in fake_comfy.fake.views)
+    assert [name.rsplit("_", 2)[-2] for name in fake_comfy.fake.views] == ["00", "02", "03"]
 
 
 def test_missing_verdict_fails_the_task_with_review_down(
@@ -365,7 +360,7 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
 
 
 def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> None:
-    """#9：数量 1–4 由页面选择并进请求体；默认 1，不在页面里循环提交四次。"""
+    """#9：图数 1–4 由页面选择并进请求体；默认 1，不在页面里循环提交四次。"""
 
     page = client.get("/")
     assert page.status_code == 200
@@ -373,7 +368,7 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
     assert 'name="count"' in page.text
     for value in ("1", "2", "3", "4"):
         assert f'<option value="{value}"' in page.text, value
-    assert "const countEl = document.getElementById('count');" in page.text
+    assert "document.getElementById('count')" in page.text
 
     calls = [
         line.strip()
@@ -383,6 +378,9 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
     assert calls == ["body.count = Number(countEl.value);"], calls
     # 一次请求一个任务：页面只有一个提交点，不许自己循环提交（AC：一次 batch 出完）。
     assert page.text.count("fetch('/api/generate'") == 1
+    # 结果区是网格：1–4 张逐格排开，而不是挤在一条不换行的横条里。
+    assert "display: grid" in page.text
+    assert "grid-template-columns" in page.text
 
 
 def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> None:

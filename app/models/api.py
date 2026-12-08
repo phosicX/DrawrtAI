@@ -105,13 +105,16 @@ class RewrittenPromptsInfo(BaseModel):
     """普通模式的改写结果，页面只读展示。
 
     **不含**服务端强制负向词：那七个词是安全底线，用户既看不到也覆盖不掉（#7 的 AC）。
+    所以 `negative` 是"发送串去掉前缀"，不是最终发送值——最终值是
+    `compose_negative(negative)`（强制负向词拼在最前）。
     """
 
     positive: str = Field(description="真正送进工作流的正向提示词（已带类型模板的画质前缀）")
     negative: str = Field(
         description=(
-            "真正送进工作流的负向提示词（类型模板基座 + 用户的 + 改写出来的；"
-            "不含强制负向词）"
+            "展示用的负向提示词：类型模板基座 + 用户自己写的 + 改写出来的。"
+            "它不含强制负向词——实际发给 ComfyUI 的是 compose_negative(negative)，"
+            "即那七个词永远拼在它前面"
         )
     )
 

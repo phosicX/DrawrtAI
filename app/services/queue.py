@@ -184,11 +184,14 @@ class TaskService:
         choice = self._resolve_model(request.model)
         width, height = self._resolve_size(choice, request)
         sampling = self._resolve_sampling(choice, request)
+        # 队列满要"立刻拒"（#8）：先在锁外探一次，别让一次注定被拒的提交先花掉一次云端改写。
+        # 不探就会出现比多花钱更糟的事——改写不可用时用户拿到的是 504 `E_LLM_TIMEOUT`，
+        # 而不是真正的原因 429。探针只读，说了算的仍是入队那把锁里的判定。
+        self._reject_when_full()
         prompts = self._prepare_prompts(request, choice)
         seed = request.seed if request.seed is not None else secrets.randbelow(_MAX_RANDOM_SEED + 1)
         with self._lock:
-            # 队列满立刻拒：不入队、不打 ComfyUI（#8）。判定只在入队这一处——
-            # 为了省一次改写调用而在前头再探一次，等于给队列造第二套语义。
+            # 探针之后队列还可能被别人填满：入队前在同一把锁里再判一次（最终结论只有这一处）。
             self._reject_when_full_unlocked()
             self._sequence += 1
             task = Task(
@@ -246,6 +249,12 @@ class TaskService:
                 prompt_fingerprint(request.prompt),
             )
         return task
+
+    def _reject_when_full(self) -> None:
+        """锁外只读探针：满队列时连改写都不发起（#8 的 429 优先于 #7 的 504）。"""
+
+        with self._lock:
+            self._reject_when_full_unlocked()
 
     def _reject_when_full_unlocked(self) -> None:
         """调用方已持锁时用。队列满 → 立刻 `E_QUEUE_FULL`，不入队（#8）。"""

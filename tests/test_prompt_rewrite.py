@@ -207,6 +207,44 @@ def test_normal_mode_keeps_the_users_negative_words(
     assert workflow_negative == f"{MANDATORY_NEGATIVES}, {negative}"
 
 
+# ---- 与 #8 的先后：队列满的 429 赢过改写的 504 ---------------------------------
+
+
+def test_a_full_queue_is_rejected_before_the_rewrite_is_attempted(
+    settings: Settings, fake_comfy: FakeComfyServer, fake_llm: FakeLlmServer
+) -> None:
+    """满队列时立刻 429，不能先花一次改写、更不能把原因错报成 504（#8 的 AC）。
+
+    这条守的是两张票的边界：改写在入队之前跑，但"队列满"这个结论必须先生效——
+    否则改写一挂，用户看到的是 `E_LLM_TIMEOUT`（"云端超时"），真相却是队列满了。
+    """
+
+    small = replace(settings, queue_max=2, prompt_timeout_s=0.2)
+    fake_comfy.fake.hold()  # 按住 /history：一个在跑、两个在等，队列刚好满
+    with TestClient(create_app(small)) as client:
+        try:
+            running = submit(client, mode="advanced", prompt="a cat reading a book")
+            assert running.status_code == 202, running.text
+            wait_until(
+                lambda: client.get(f"/api/tasks/{running.json()['task_id']}").json()["status"]
+                == "generating"
+            )
+            for prompt in ("queued one", "queued two"):
+                queued = submit(client, mode="advanced", prompt=prompt)
+                assert queued.status_code == 202, queued.text
+
+            # 改写这条线此刻是坏的（会超时）：若再往前走，拿到的一定是 504。
+            fake_llm.fake.reset(TIMEOUT)
+            rejected = submit(client, mode="normal", prompt="one more cat")
+        finally:
+            fake_comfy.fake.release()
+
+    assert rejected.status_code == 429, rejected.text
+    assert rejected.json()["error"]["code"] == "E_QUEUE_FULL"
+    # 一次改写都没发起：不是"付了钱才发现没位置"。
+    assert fake_llm.fake.requests == []
+
+
 # ---- 改写失败：504 E_LLM_TIMEOUT，绝不退回原文 ---------------------------------
 
 

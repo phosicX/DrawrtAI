@@ -1,4 +1,4 @@
-"""测试共用的小工具：轮询任务到终态、等某个条件成立。"""
+"""测试共用的小工具：轮询任务到终态、等某个条件成立、断言静态模块的 MIME。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,24 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 TERMINAL = {"completed", "failed", "blocked"}
+
+# RFC 9239 推荐 `text/javascript`；`application/javascript` 是历史遗留值，浏览器同样接受。
+# Starlette 的 FileResponse 用 `mimetypes.guess_type()` 决定 MIME，而它**在 Windows 上读注册表**，
+# 于是同一份静态文件在 Linux/CI 上是前者、在某些 Windows 机器上是后者（#26）。
+JS_MIME_TYPES = frozenset({"text/javascript", "application/javascript"})
+
+
+def assert_javascript_content_type(content_type: str, *, label: str = "") -> None:
+    """断言一个响应头是**合法的 JS MIME**——两种合法值之一，不是"任意 content-type"。
+
+    #26 的教训：写死 `text/javascript` 会在 Windows 上必红，而 CI 在 Linux 上永远看不见。
+    放宽成"任意"又会放走 `text/plain`（浏览器把它当纯文本，页面静默报废），所以这里只认白名单。
+    """
+
+    bare = content_type.split(";")[0].strip().lower()
+    assert bare in JS_MIME_TYPES, (
+        f"{label or 'JS 模块'}的 content-type 是 {content_type!r}，不是合法的 JS MIME"
+    )
 
 
 def wait_for_terminal(

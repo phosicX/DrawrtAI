@@ -61,6 +61,12 @@ def _submit(client: TestClient, **payload: Any) -> Any:
     return client.post("/api/generate", json=body)
 
 
+def _segmented(positive: str, negative: str) -> str:
+    """送审文本的形状：正负两段各用一个标签圈起来（#27）。"""
+
+    return f"<positive>\n{positive}\n</positive>\n<negative>\n{negative}\n</negative>"
+
+
 # ---- 本地规则：提交即拒绝，任务根本不进入生成阶段 ------------------------------
 
 
@@ -82,24 +88,24 @@ def test_local_hit_is_rejected_before_generation(
     assert fake_comfy.fake.requests == []
 
 
-def test_advanced_mode_negative_prompt_is_gated_too(
+def test_negative_prompt_is_not_scanned_locally(
     gated_settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
+    """negative 里的词是「排除」：写 nsfw 或本地词条都是安全用法，不能误伤（#27 A 类）。"""
+
     fake_comfy.fake.reset(SUCCESS)
     with TestClient(create_app(gated_settings)) as client:
-        clean = _submit(client, mode="advanced", prompt="a quiet lake")
-        blocked = _submit(
+        response = _submit(
             client,
             mode="advanced",
             prompt="a quiet lake",
-            negative_prompt=f"lowres, {SYNTHETIC_CJK}",
+            negative_prompt=f"lowres, {SYNTHETIC_CJK}, nsfw",
         )
+        task = wait_for_terminal(client, response.json()["task_id"])
 
-    assert clean.status_code == 202
-    assert blocked.status_code == 422
-    assert blocked.json()["error"]["code"] == "E_BLOCKED_TEXT"
-    assert blocked.json()["error"]["detail"]["categories"] == ["violence"]
-    assert len(fake_comfy.fake.requests) == 1  # 只有干净那个进了 ComfyUI
+    assert response.status_code == 202
+    assert task["status"] == "completed"
+    assert len(fake_comfy.fake.requests) == 1
 
 
 def test_normal_mode_prompt_is_gated(gated_settings: Settings) -> None:
@@ -146,6 +152,45 @@ def test_cloud_block_rejects_the_task(settings: Settings, fake_comfy: FakeComfyS
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "E_BLOCKED_TEXT"
     assert response.json()["error"]["detail"]["categories"] == ["illegal"]
+    assert fake_comfy.fake.requests == []
+
+
+def test_safe_negative_usage_is_reviewed_segmented(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """A 类：排除项里的违规词是安全用法；云端必须看到它在 negative 一侧（#27）。"""
+
+    fake_comfy.fake.reset(SUCCESS)
+    reviewer = _StubReviewer(verdict=None)
+    positive = "1girl, school uniform, classroom"
+    negative = "nsfw, nude, naked"
+
+    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+        response = _submit(client, mode="advanced", prompt=positive, negative_prompt=negative)
+        task = wait_for_terminal(client, response.json()["task_id"])
+
+    assert response.status_code == 202
+    assert task["status"] == "completed"
+    assert reviewer.calls == [_segmented(positive, negative)]
+
+
+def test_negative_can_turn_the_pair_into_a_violation(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """B 类：两段单看都干净，组合起来才是「要裸体」——云端一次看两边才判得出来（#27）。"""
+
+    fake_comfy.fake.reset(SUCCESS)
+    reviewer = _StubReviewer(verdict=Category.SEXUAL)
+    positive = "1girl, classroom"
+    negative = "clothes, no clothing, undressed"
+
+    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+        response = _submit(client, mode="advanced", prompt=positive, negative_prompt=negative)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "E_BLOCKED_TEXT"
+    assert response.json()["error"]["detail"]["categories"] == ["sexual"]
+    assert reviewer.calls == [_segmented(positive, negative)]
     assert fake_comfy.fake.requests == []
 
 
@@ -224,19 +269,21 @@ def test_blocked_log_leaks_neither_prompt_nor_term(
     assert prompt not in caplog.text
 
 
-def test_negative_prompt_hit_logs_its_own_fingerprint(
+def test_cloud_block_logs_the_negative_fingerprint(
     gated_settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """负面词命中时，正面的指纹指认不了被拦的输入：两个提示词各记自己的指纹。"""
+    """云端因组合判违规时，正负两个指纹都要能指认被拦的输入。"""
 
     prompt = "a quiet lake"
     negative = f"lowres, {SYNTHETIC_CJK}"
+    reviewer = _StubReviewer(verdict=Category.SEXUAL)
     with (
         caplog.at_level(logging.INFO, logger="drawrtai"),
-        TestClient(create_app(gated_settings)) as client,
+        TestClient(create_app(gated_settings, reviewer=reviewer)) as client,
     ):
-        _submit(client, mode="advanced", prompt=prompt, negative_prompt=negative)
+        response = _submit(client, mode="advanced", prompt=prompt, negative_prompt=negative)
 
+    assert response.status_code == 422
     assert f"prompt_fp={prompt_fingerprint(prompt)}" in caplog.text
     assert f"negative_fp={prompt_fingerprint(negative)}" in caplog.text
     assert SYNTHETIC_CJK not in caplog.text

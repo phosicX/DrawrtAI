@@ -225,10 +225,13 @@ class TaskService:
         被拦截时抛 `ApiError`，调用方不会建任务；`degraded` 由调用方落到任务上并写日志。
         """
 
-        decision = self._text_gate.review(request.prompt, request.negative_prompt or "")
+        # 本地规则只看 positive；negative 只作为云端复核的第二段一起送审（#27）。
+        decision = self._text_gate.review(
+            request.prompt, negative=request.negative_prompt or ""
+        )
         if decision.blocked:
             # 只记规则 id 与类别：命中的原文片段与词条本身永不进日志（AGENTS.md §5）。
-            # 两个提示词各记自己的指纹——负面词命中时，正面的指纹指认不了被拦的输入。
+            # 两个提示词各记自己的指纹——云端按正负组合判违规时，光有正面的指纹指认不了整段输入。
             logger.warning(
                 "l1 blocked rules=%s categories=%s prompt_fp=%s%s",
                 ",".join(decision.rules) or "-",

@@ -60,8 +60,8 @@ class ChatClient:
         payload = {
             "model": self._model,
             "temperature": 0,
-            # 云审与改写都只要一个可解析的答案：thinking 会把 reasoning 混进 message.content，
-            # 解析就飘（#27）。关闭它是请求体的一部分，不是提示词里的请求。
+            # 云审只要一个可解析的 JSON：thinking 会把 reasoning 混进 message.content，
+            # 解析就飘（#27）。裸 httpx 直接放顶层；OpenAI SDK 的 extra_body 就是这一层。
             "enable_thinking": False,
             "messages": [
                 {"role": "system", "content": system},

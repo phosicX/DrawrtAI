@@ -187,6 +187,33 @@ def test_estimated_wait_covers_the_running_task_and_the_queue(
         assert _task(client, first)["estimated_wait_s"] == 0
 
 
+def test_estimate_counts_the_running_tasks_images(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC（#9）：等待秒数把前方的图数算进去，而不是只按任务数算。
+
+    前面跑着一份 3 张的批次，后面的人要等的是「3 张出完」，不是「1 个任务出完」。
+    """
+
+    fast = replace(settings, wait_per_image_s=10)
+    fake_comfy.fake.hold()
+    with TestClient(create_app(fast)) as client:
+        try:
+            running = _submit_id(client, count=3)
+            wait_until(lambda: _task(client, running)["status"] == "generating")
+            queued = _submit_id(client, count=1)
+            payload = _task(client, queued)
+        finally:
+            fake_comfy.fake.release()
+
+        # 正在生成的不占"前方"名额，但占时间：3 张 × 10s 减去已经跑掉的一小段。
+        assert payload["queue_position"] == 0
+        assert 20 <= payload["estimated_wait_s"] <= 30
+
+        for task_id in (running, queued):
+            wait_for_terminal(client, task_id)
+
+
 def test_overrunning_generation_reports_zero_and_never_negative(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:

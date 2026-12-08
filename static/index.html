@@ -13,9 +13,10 @@
     form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
     input[type="text"] { flex: 1 1 20rem; padding: .35rem .5rem; }
     select { padding: .3rem .4rem; }
-    #results { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 1rem; }
+    /* 一次 batch 出 1–4 张：网格逐张排开，命中与未命中各占一格（#9）。 */
+    #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 1rem; margin-top: 1rem; }
     figure { margin: 0; }
-    figure img { max-width: 220px; height: auto; border-radius: .3rem; background: #f4f4f4; }
+    figure img { width: 100%; max-width: 220px; height: auto; border-radius: .3rem; background: #f4f4f4; }
     figcaption { font-size: .85rem; color: #444; }
     figure p { margin: .25rem 0 0; font-size: .85rem; color: #b02a37; }
     table { border-collapse: collapse; width: 100%; }
@@ -24,7 +25,7 @@
 </head>
 <body>
   <h1>DrawrtAI v0.1</h1>
-  <p>单页自检：提交一次生成 → 轮询任务 → 看图。采样参数面板与多图由 #5 / #9 接。</p>
+  <p>单页自检：提交一次生成 → 轮询任务 → 看图（1–4 张一次出完，网格逐张展示）。采样参数面板由 #5 接。</p>
 
   <h2>生成 <code>POST /api/generate</code></h2>
   <form id="generate-form">
@@ -35,6 +36,13 @@
     <label for="prompt">提示词</label>
     <input id="prompt" name="prompt" type="text" required maxlength="2000"
            placeholder="a cat reading a book in a library">
+    <label for="count">数量</label>
+    <select id="count" name="count">
+      <option value="1" selected>1 张</option>
+      <option value="2">2 张</option>
+      <option value="3">3 张</option>
+      <option value="4">4 张</option>
+    </select>
     <button id="submit" type="submit">生成</button>
   </form>
   <p id="model-defaults" class="muted"></p>
@@ -65,13 +73,15 @@
     const promptEl = document.getElementById('prompt');
     const modelEl = document.getElementById('model');
     const resolutionEl = document.getElementById('resolution');
+    const countEl = document.getElementById('count');
     const modelDefaultsEl = document.getElementById('model-defaults');
     const submitEl = document.getElementById('submit');
     const statusEl = document.getElementById('task-status');
     const errorEl = document.getElementById('task-error');
     const resultsEl = document.getElementById('results');
 
-    const BLOCKED_NOTE = '该图未通过图像审核，已替换为 CENSORED 占位图，且不提供下载。';
+    // 逐张判定：命中哪张就换哪张，同批次里没命中的照常可下载（#9）。
+    const BLOCKED_NOTE = '命中审核的图片已替换为 CENSORED 占位图，且不提供下载。';
     const POLL_MS = 500;
 
     // 全部用 textContent / setAttribute 构造，绝不把服务端文本塞进 innerHTML（detail 可能来自外部异常）。
@@ -199,6 +209,8 @@
         if (modelEl.value) {
           body.model = modelEl.value;
         }
+        // 一次请求一个任务，图数交给后端一次 batch 出完（#9）。
+        body.count = Number(countEl.value);
         const resolution = resolutionEl.value ? resolutionEl.value.split('x') : [];
         if (resolution.length === 2) {
           body.width = Number(resolution[0]);

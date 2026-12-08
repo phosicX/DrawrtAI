@@ -200,22 +200,47 @@ def test_failed_image_load_shows_a_notice_instead_of_a_broken_image(
 
 @requires_node
 def test_mixed_batch_keeps_each_image_on_its_own_url(tmp_path: Path) -> None:
-    """同批次逐张渲染：干净图与占位图各走各的 src，不许被整批覆盖。"""
+    """同批次逐张渲染（1–4 张）：干净图与占位图各走各的 src，不许被整批覆盖。"""
 
     cards = _render(
         _task(
             {
                 "index": 0,
                 "url": "/api/tasks/abc123/images/0",
-                "download_url": None,
+                "download_url": "/api/tasks/abc123/images/0/download",
                 "blocked": False,
             },
             {"index": 1, "url": "/censored.jpg", "download_url": None, "blocked": True},
+            {
+                "index": 2,
+                "url": "/api/tasks/abc123/images/2",
+                "download_url": "/api/tasks/abc123/images/2/download",
+                "blocked": False,
+            },
+            {"index": 3, "url": "/censored.jpg", "download_url": None, "blocked": True},
         ),
         tmp_path,
     )
 
-    assert [card["src"] for card in cards] == ["/api/tasks/abc123/images/0", "/censored.jpg"]
+    assert [card["src"] for card in cards] == [
+        "/api/tasks/abc123/images/0",
+        "/censored.jpg",
+        "/api/tasks/abc123/images/2",
+        "/censored.jpg",
+    ]
+    # 命中位没有下载入口，干净位保留各自的下载地址（AC：未命中的正常可下载）。
+    assert [card["href"] for card in cards] == [
+        "/api/tasks/abc123/images/0/download",
+        None,
+        "/api/tasks/abc123/images/2/download",
+        None,
+    ]
+    assert [card["caption"].split(" · ")[0] for card in cards] == [
+        "第 1 张",
+        "已拦截",
+        "第 3 张",
+        "已拦截",
+    ]
 
 
 def test_index_html_uses_the_renderer_module() -> None:

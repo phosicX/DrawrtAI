@@ -25,6 +25,7 @@ import threading
 import uuid
 import zlib
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -59,6 +60,11 @@ class FakeComfy:
         self._gate: threading.Event | None = None
         self._in_flight: set[str] = set()
         self._max_in_flight = 0
+        # #10：设置后，生成的 PNG 真的会落到这个目录（模拟 ComfyUI 的 --output-directory）。
+        self.output_dir: Path | None = None
+        # #10：POST /history 的返回码；非 200 用来验证"删 history 失败只降级为警告"。
+        self.history_delete_status: int | None = None
+        self._history_deletes: list[str] = []
 
     # ---- 测试侧控制 -------------------------------------------------------
     def reset(self, *scenarios: str) -> None:
@@ -76,6 +82,7 @@ class FakeComfy:
             self._gate = None
             self._in_flight.clear()
             self._max_in_flight = 0
+            self._history_deletes.clear()
 
     def hold(self) -> None:
         """按住 `/history`：在 `release()` 之前所有任务都停在"生成中"。
@@ -102,6 +109,20 @@ class FakeComfy:
     def requests(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._requests)
+
+    @property
+    def prompt_ids(self) -> list[str]:
+        """按提交顺序返回 ComfyUI 的 prompt_id（#10 的清理断言用）。"""
+
+        with self._lock:
+            return list(self._prompts)
+
+    @property
+    def history_deletes(self) -> list[str]:
+        """被 `POST /history {"delete": [...]}` 删掉的 prompt_id。"""
+
+        with self._lock:
+            return list(self._history_deletes)
 
     @property
     def views(self) -> list[str]:
@@ -144,9 +165,21 @@ class FakeComfy:
         with self._lock:
             self._files[filename] = data
 
+    def _write_output(self, filename: str, data: bytes) -> None:
+        """`output_dir` 配了就把字节真的写下去，模拟 ComfyUI 的输出目录（#10）。"""
+
+        if self.output_dir is None:
+            return
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        (self.output_dir / filename).write_bytes(data)
+
     def _record_view(self, filename: str) -> None:
         with self._lock:
             self._views.append(filename)
+
+    def _record_history_delete(self, prompt_ids: list[Any]) -> None:
+        with self._lock:
+            self._history_deletes.extend(str(prompt_id) for prompt_id in prompt_ids)
 
     def _file(self, filename: str) -> bytes | None:
         with self._lock:
@@ -167,12 +200,15 @@ class FakeComfy:
         count = _batch_size(workflow)
         blocked_indexes = _blocked_indexes(scenario, count)
         images = []
+        prefix = _filename_prefix(workflow, prompt_id)
         for index in range(count):
             blocked = index in blocked_indexes
             flavour = "censored" if blocked else "clean"
-            filename = f"drawrtai_{prompt_id[:8]}_{index:02d}_{flavour}.png"
+            filename = f"{prefix}_{index:02d}_{flavour}.png"
             color = _CENSORED_COLOR if blocked else _CLEAN_COLOR
-            self._store_file(filename, _png_bytes(color))
+            payload = _png_bytes(color)
+            self._store_file(filename, payload)
+            self._write_output(filename, payload)
             images.append({"filename": filename, "subfolder": "", "type": "output"})
 
         outputs: dict[str, Any] = {_save_node_id(workflow): {"images": images}}
@@ -234,6 +270,18 @@ class FakeComfy:
         @app.get("/system_stats")
         async def system_stats() -> dict[str, Any]:
             return {"system": {"os": "nt", "comfyui_version": "0.45.6"}}
+
+        @app.post("/history")
+        async def delete_history(request: Request) -> Response:
+            """ComfyUI 的 `POST /history {"delete": [...]}`（#10 清理 history 用）。"""
+
+            body = await request.json()
+            if fake.history_delete_status not in (None, 200):
+                return Response(status_code=fake.history_delete_status)
+            to_delete = body.get("delete") if isinstance(body, dict) else None
+            if isinstance(to_delete, list):
+                fake._record_history_delete(to_delete)
+            return Response(status_code=200)
 
         return app
 
@@ -309,6 +357,19 @@ def _save_node_id(workflow: dict[str, Any]) -> str:
         if isinstance(node, dict) and str(node.get("class_type", "")).startswith("SaveImage"):
             return node_id
     return "11"
+
+
+def _filename_prefix(workflow: dict[str, Any], prompt_id: str) -> str:
+    """保存节点写进 `filename_prefix` 的那串前缀（真机 `drawrtai_<task_id>`）。"""
+
+    for node in workflow.values():
+        if isinstance(node, dict) and str(node.get("class_type", "")).startswith("SaveImage"):
+            inputs = node.get("inputs")
+            if isinstance(inputs, dict):
+                prefix = inputs.get("filename_prefix")
+                if isinstance(prefix, str) and prefix:
+                    return prefix
+    return f"drawrtai_{prompt_id[:8]}"
 
 
 def _review_node_id(workflow: dict[str, Any]) -> str:

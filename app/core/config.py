@@ -18,9 +18,11 @@ DEFAULT_DATA_DIR = REPO_ROOT / "var"
 DEFAULT_WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 DEFAULT_MODEL_MANIFEST = REPO_ROOT / "docs" / "model.yaml"
 # 云端 LLM 的 OpenAI 兼容入口（千问 MaaS）。地址可在 .env 覆盖；密钥永远只从环境读。
-DEFAULT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-# 纯文本复核用的默认模型：要快、要便宜，判断力够用即可。
-DEFAULT_REVIEW_MODEL = "qwen-turbo"
+# 与 docs/API.yaml 必须一致（tests/test_docs_consistency.py 守着）：两边写不同的 host，
+# 按文档配的 key 就会打到另一台服务器，表现为莫名其妙的 401/超时。
+DEFAULT_LLM_BASE_URL = "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1"
+# 纯文本复核用的默认模型：要快、要便宜，判断力够用即可（docs/API.yaml 的 drawrtAI_review）。
+DEFAULT_REVIEW_MODEL = "deepseek-v4.1-flash"
 # 提示词改写用的默认模型（docs/API.yaml 的 drawrtAI_prompt）：只写文字，不碰图片。
 DEFAULT_PROMPT_MODEL = "deepseek-v4.1-flash"
 
@@ -63,6 +65,9 @@ class Settings:
     data_dir: Path = DEFAULT_DATA_DIR
     workflow_dir: Path = DEFAULT_WORKFLOW_DIR
     model_manifest_path: Path = DEFAULT_MODEL_MANIFEST
+    # ComfyUI 的 `--output-directory`（#10）。后端与 ComfyUI 同机时由它清理侧产物；
+    # 留空 = 只清 `/history`，输出文件不动（跨机跑后端时的默认行为）。
+    comfy_output_dir: Path | None = None
     comfy_request_timeout_s: float = 60.0
     comfy_poll_timeout_s: float = 300.0
     comfy_probe_timeout_s: float = 5.0
@@ -92,6 +97,7 @@ class Settings:
         base_url = (source.get("COMFY_BASE_URL") or "").strip().rstrip("/") or None
         data_dir = (source.get("DRAWRTAI_DATA_DIR") or "").strip()
         manifest = (source.get("DRAWRTAI_MODEL_MANIFEST") or "").strip()
+        comfy_output_dir = (source.get("COMFY_OUTPUT_DIR") or "").strip()
         llm_base_url = (source.get("DRAWRTAI_LLM_BASE_URL") or "").strip().rstrip("/")
         blocklist = (source.get("DRAWRTAI_MODERATION_BLOCKLIST") or "").strip()
         review_model = (source.get("DRAWRTAI_REVIEW_MODEL") or "").strip()
@@ -104,6 +110,7 @@ class Settings:
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,
+            comfy_output_dir=Path(comfy_output_dir) if comfy_output_dir else None,
             llm_base_url=llm_base_url or DEFAULT_LLM_BASE_URL,
             review_key=(source.get("DRAWRTAI_REVIEW_KEY") or "").strip() or None,
             review_model=review_model or DEFAULT_REVIEW_MODEL,

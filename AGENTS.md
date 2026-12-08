@@ -18,6 +18,7 @@
 | 本项目 Python | 仓库根 `.venv`（3.13）—— **不要用 ComfyUI 的 python 跑后端** |
 | 模型目录 | `E:\AI-Generation\stable-diffusion-webui-1.10.1\models\Stable-diffusion`（经 `extra_model_paths.yaml` 挂载） |
 | 超分模型 | `…\models\RealESRGAN\RealESRGAN_x4plus.pth` |
+| ComfyUI 输出目录 | `E:\Comfy-Desktop\ComfyUI-Shared\output`（`--output-directory`）；后端从 `.env` 的 `COMFY_OUTPUT_DIR` 读它来清产物，代码里不写死 |
 | ComfyUI 端口 | `8188`（监听全接口，局域网可访问） |
 | 后端端口 | `8000`（v0.1 目标） |
 | 显存 | 8 GB（RTX 4070 Laptop）；batch=4 SDXL 实测不 OOM |
@@ -61,6 +62,14 @@ MEMBER=<你的 git user.name>
 COMFY_BASE_URL=http://127.0.0.1:8188        # 宿主机自己
 COMFY_BASE_URL=http://phosicX:8188          # 其它机器：优先写主机名
 ```
+
+宿主机**额外一行**（只有它能清 ComfyUI 的输出文件，见 ADR-0005）：
+
+```
+COMFY_OUTPUT_DIR=E:\Comfy-Desktop\ComfyUI-Shared\output
+```
+
+不填也能跑：任务结束只清 `/history`，输出图片留在 ComfyUI 输出目录（跨机后端时的默认行为）。
 
 **地址只认 `.env` 里的 `COMFY_BASE_URL`。** 宿主机 IP 会随 Wi-Fi / DHCP 变化，所以：
 
@@ -239,11 +248,12 @@ app/
   main.py          FastAPI 入口
   api/             路由（thin）
   core/            config, errors, logging
-  services/        comfy.py / prompt.py / review.py / queue.py
+  services/        artifacts / comfy / images / llm / model_catalogue / prompt /
+                   queue / review / runtime / text_gate / warmup / workflow
   models/          pydantic schema
 static/            无构建链前端：index.html + js/*.js（由 FastAPI 挂载在 /）
 tests/
-scripts/           whoami.ps1 / start-comfy.ps1
+scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/
 docs/              agents/, adr/, api.md
 ```
 
@@ -278,7 +288,9 @@ PRD v1.0 写的是"传 LLM 检验图片是否不合规"，但事实是：**平�
 
 - 只有 `COMFY_BASE_URL` 可达时才跑真机测试；否则用 `tests/fake_comfy.py` 的假服务
 - 同一时刻**只允许一个 ticket 占用 ComfyUI**；开始前在群里说一句，跑完也说一句
-- 演示/联调前先"预热门"：跑一张图把 checkpoint 载入，避免现场冷启动
+- 演示/联调前先"预热门"：`.\scripts\demo.ps1` 按「起服务 → `warmup.py` 预热 → `pytest -m gpu` 冒烟」
+  顺序跑，任一步失败即停并打印原因；成功后后端保持运行，`-NoWait` 则跑完就停
+- 单独预热：`.\.venv\Scripts\python.exe scripts\warmup.py`（默认清单里的 `default_model`，可重复 `--model`）
 
 ---
 

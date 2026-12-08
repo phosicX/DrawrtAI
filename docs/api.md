@@ -56,6 +56,8 @@ queued ──→ generating ──→ completed
 ```
 
 同一批次逐张判定：只要有一张命中，任务就是 `blocked`，未命中的图仍照常交付。
+任务进入终态（`completed` / `failed` / `blocked`）后还会做一次 ComfyUI 侧清理（§4.1）；
+清理失败只进日志，**不改变**这里的状态，也不会让已交付的图变成错误。
 
 ### 2.1 队列语义（#8）
 
@@ -378,3 +380,23 @@ TTL 语义同 3.5。
   `/censored.jpg`，两个取图入口对它仍返回 `E_BLOCKED_IMG`。
 - 日志只记 `task_id + 序号 + max_score + 检出标签`，不记提示词、不记图片；命中图从未被取回，
   因此没有 sha256 可记。
+
+### 4.1 任务结束后的 ComfyUI 侧清理（#10）
+
+每个任务进入终态（`completed` / `failed` / `blocked` 三种结局都算）后，后端都会清掉它在
+ComfyUI 侧留下的东西：
+
+- **输出图片**：按 `/history` 给出的文件名精确删除，再用保存节点的 `filename_prefix`
+  （`drawrtai_<task_id>`）兜底；只在 `COMFY_OUTPUT_DIR` 指向 ComfyUI 的 `--output-directory`
+  时生效。命中的图在 ComfyUI 侧也被 CENSORED 卡替换过，同样是残渣，一样要清。
+- **`/history` 条目**：`POST /history {"delete": [prompt_id]}`。它带着提示词明文，必须删。
+- **best-effort**：清理排在任务终态之后，删不掉只记一条
+  `comfy cleanup degraded task=… files_failed=… history_failed=…` warning；
+  用户该拿的图早就在 `var/` 里了，取图不受影响（AC：清理失败不阻塞交付）。
+- 动手删文件而不是"指望 ComfyUI 自己清"，是因为 ComfyUI 没有删除输出文件的 HTTP 接口；
+  取舍与代价见 `docs/adr/0005-comfy-artifact-cleanup.md`。没配 `COMFY_OUTPUT_DIR` 时只清 history，
+  **不把"没配"记为失败**。
+
+清理的单元测试盯的是外部副作用：假 ComfyUI 真的往临时 output 目录写图，三种结局跑完后那里必须为空；
+删不掉时任务仍 `completed`、取图仍 `200`。真机冒烟（`@pytest.mark.gpu`）只断言 history 被删——
+输出文件能不能删取决于运行环境对该目录的写权限，那属于"清理降级"的合法分支（ADR-0005）。

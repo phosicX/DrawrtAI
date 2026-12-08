@@ -20,10 +20,8 @@
 from __future__ import annotations
 
 import json
-import socket
 import struct
 import threading
-import time
 import uuid
 import zlib
 from collections import deque
@@ -32,6 +30,8 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
+
+from tests.fake_server import FakeHttpServer
 
 SUCCESS = "success"
 HIT = "hit"
@@ -238,52 +238,14 @@ class FakeComfy:
         return app
 
 
-class FakeComfyServer:
+class FakeComfyServer(FakeHttpServer):
     """在后台线程里跑 uvicorn；`with FakeComfyServer() as server:` 即可用。"""
+
+    label = "假 ComfyUI"
 
     def __init__(self) -> None:
         self.fake = FakeComfy()
-        self._app = self.fake.build_app()
-        self._server: uvicorn.Server | None = None
-        self._thread: threading.Thread | None = None
-        self._port: int | None = None
-
-    @property
-    def base_url(self) -> str:
-        if self._port is None:
-            raise RuntimeError("FakeComfyServer 还没启动")
-        return f"http://127.0.0.1:{self._port}"
-
-    def __enter__(self) -> FakeComfyServer:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 0))
-        self._port = int(sock.getsockname()[1])
-
-        config = uvicorn.Config(self._app, log_level="error", access_log=False, lifespan="off")
-        server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-
-        deadline = time.monotonic() + 10
-        while not server.started:
-            if time.monotonic() > deadline:
-                raise RuntimeError("假 ComfyUI 没能在 10s 内启动")
-            if not thread.is_alive():
-                raise RuntimeError("假 ComfyUI 线程已退出，端口可能被占用")
-            time.sleep(0.01)
-
-        self._server = server
-        self._thread = thread
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        if self._server is not None:
-            self._server.should_exit = True
-        if self._thread is not None:
-            self._thread.join(timeout=10)
-        self._server = None
-        self._thread = None
+        super().__init__(self.fake.build_app())
 
 
 def _batch_size(workflow: dict[str, Any]) -> int:

@@ -97,7 +97,8 @@ def test_advanced_params_override_the_manifest_defaults(
         for node in workflow.values()
         if node.get("class_type") == "CLIPTextEncode"
     ]
-    assert "lowres, blurry" in texts
+    # #7：强制负向词固定在前，用户写的那一串原样保留在后半段。
+    assert any(text.endswith(", lowres, blurry") for text in texts), texts
 
 
 def test_same_seed_and_params_send_the_same_comfy_parameters(

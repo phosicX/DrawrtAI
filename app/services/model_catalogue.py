@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from app.core.config import DEFAULT_MODEL_MANIFEST
 from app.models.sampling import SAMPLER_SET, SCHEDULER_SET
+from app.services.prompt import PromptTemplateError, template_for
 
 SCHEMA_ID = "drawrtai.models/1"
 _MAX_REPORTED_ERRORS = 5
@@ -98,8 +99,20 @@ class ModelType(BaseModel):
 
     type: str = Field(min_length=1)
     workflow: WorkflowKind
+    #: 普通模式改写用哪套写法模板（#7）；只能取 `app/services/prompt.py` 里已存在的那几套。
+    prompt_template: str = Field(min_length=1)
     resolutions: list[Resolution] = Field(min_length=1)
     models: list[ModelSpec] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _prompt_template_exists(self) -> ModelType:
+        """模板名写错 = 普通模式整条路走不通，启动时就该拒绝，而不是等第一次提交。"""
+
+        try:
+            template_for(self.prompt_template)
+        except PromptTemplateError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
 
     @model_validator(mode="after")
     def _unet_models_need_aux_files(self) -> ModelType:

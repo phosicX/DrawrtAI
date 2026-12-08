@@ -10,6 +10,7 @@ from app.core.logging import setup_logging
 from app.services.comfy import ComfyClient
 from app.services.images import ImageStore
 from app.services.model_catalogue import ManifestError, load_catalogue
+from app.services.prompt import build_rewriter
 from app.services.queue import TaskService
 from app.services.text_gate import BlocklistError, TextReviewer, build_text_gate
 from app.services.workflow import (
@@ -37,7 +38,15 @@ class Runtime:
             probe_timeout_s=settings.comfy_probe_timeout_s,
         )
         self.images = ImageStore(settings)
-        self.tasks = TaskService(settings, self.comfy, self.images, self.models, self.text_gate)
+        self.tasks = TaskService(
+            settings,
+            self.comfy,
+            self.images,
+            self.models,
+            self.text_gate,
+            # 没配 DRAWRTAI_PROMPT_KEY 时是 None：普通模式会明确 504，而不是偷偷退回原文（#7）。
+            rewriter=build_rewriter(settings),
+        )
 
     def start(self) -> None:
         setup_logging()

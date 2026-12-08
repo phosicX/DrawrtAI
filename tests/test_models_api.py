@@ -189,6 +189,7 @@ schema: drawrtai.models/1
 model_directory: fictional
 types:
   - type: Fictional
+    prompt_template: anima
     workflow: merge
     resolutions:
       - width: 768

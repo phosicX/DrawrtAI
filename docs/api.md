@@ -92,7 +92,8 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
     "blocklist_entries": 0,
     "blocklist_loaded": false,
     "cloud_review_configured": false
-  }
+  },
+  "prompt": {"rewrite_configured": true, "model": "deepseek-v4.1-flash"}
 }
 ```
 
@@ -109,6 +110,13 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 
 词表存在却解析不出词条、格式非法时**服务直接拒绝启动**：健康检查里不会出现"词表坏了但还在跑"。
 词条内容、命中位置与命中原文一律不出现在本接口、日志或错误体里，详见 `docs/moderation.md`。
+
+`prompt` 是普通模式改写这一路的状态（#7）：
+
+| 字段 | 含义 |
+|---|---|
+| `rewrite_configured` | 是否配了 `DRAWRTAI_PROMPT_KEY`；`false` = 普通模式每次提交都会 `504`，高级模式不受影响 |
+| `model` | 改写用的模型名（不是密钥） |
 
 ### 3.2 `GET /api/errors` — 错误码表
 
@@ -128,9 +136,9 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `mode` | `"normal"` \| `"advanced"` | 否 | 默认 `normal`；改写逻辑在 #7 |
+| `mode` | `"normal"` \| `"advanced"` | 否 | 默认 `normal`；普通模式由云端改写提示词，高级模式原样使用用户提示词（#7） |
 | `prompt` | string(1–2000) | 是 | 正向提示词 / 自然语言描述 |
-| `negative_prompt` | string? | 否 | 用户负向词；两种模式都接受并过 L1，页面仅在高级模式提供输入；强制负向词由服务端追加（#7） |
+| `negative_prompt` | string? | 否 | 用户负向词；两种模式都接受（普通模式接在写法模板的负向基座之后、模型改写的排词之前），页面仅在高级模式提供输入；不参与本地规则匹配，只在云端复核时成对送审；强制负向词由服务端追加（#7） |
 | `model` | string(1–120)? | 否 | 模型名，取自 `GET /api/models`；空则用清单声明的 `default_model`（当前 Anima） |
 | `width` | int(64–1536)? | 否 | 与 `height` 必须同时给或同时空；空则用该模型类型分辨率白名单的第一项 |
 | `height` | int(64–1536)? | 否 | 同上 |
@@ -176,15 +184,51 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 命中的词条与命中的原文片段永不进响应与日志：日志只有 `prompt_fp`（提示词 sha256 前 12 位、
 `l1 blocked` / `l1 degraded` 标记）、类别与规则 id。
 
-响应 `202 Accepted`：
+**普通模式的提示词改写**（#7）在 L1 通过之后、入队之前同步跑一次：
+
+- 按所选模型**类型**的写法模板（`docs/model.yaml` 的 `prompt_template`）把用户那句话交给云端
+  LLM，拿回 `{positive, negative}`；四套模板见 `app/services/prompt.py`。Anima 是 Danbooru 风格：
+  服务端确定性地加 score 前缀，负向基座固定排斥 `realistic / photorealistic / 3d / cgi`。
+- 改写产物**不回填 `request`、不再进 L1**（`docs/moderation.md` §7）：L1 只对用户原文负责，
+  改写可能放大的部分由 L2 图像闸兜底。
+- 强制负向词 `nsfw, nude, naked, explicit, gore, blood, guro` 由服务端追加在负向词最前面，
+  **两种模式都追加**、**永不展示**、用户覆盖不掉（用户自己写一遍只会被去重）。
+- 失败（超时 / 不可达 / 拒答 / 返回看不懂）→ `504 E_LLM_TIMEOUT`，**任务不会创建**，
+  绝不静默退回原始输入；`error.detail.reason` 给出原因码
+  （`timeout` / `unreachable` / `http_error` / `bad_response` / `rejected` / `auth_error`）。
+  没配 `DRAWRTAI_PROMPT_KEY` 时普通模式同样 504，`reason` 为 `unconfigured`（高级模式不受影响）。
+- 改写调用被平台拦下（`400 data_inspection_failed`）算**改写失败** → `504`、`reason=rejected`，
+  不是 `422 E_BLOCKED_TEXT`：上面那条 422 规则说的是 **L1 复核调用**自己被平台拦下（那时平台
+  已经判过这段文本）；改写这一路的问题是"拿不出可用提示词"，任务同样不创建。
+  实际部署里这类文本通常先在 L1 就被 422 拦掉，这里只是不让它退化成"用原文出图"。
+- 日志只有 `rewrite ok task=… template=… prompt_fp=…` 与失败原因码，没有提示词原文。
+
+响应 `202 Accepted`（`rewritten` 是普通模式的改写结果，仅供页面只读展示；高级模式为 `null`）：
 
 ```json
-{"task_id": "5f0c...", "status": "queued", "queue_position": 2, "estimated_wait_s": 30}
+{
+  "task_id": "5f0c...",
+  "status": "queued",
+  "queue_position": 2,
+  "estimated_wait_s": 30,
+  "rewritten": {
+    "positive": "masterpiece, best quality, score_9, 1girl, reading, library",
+    "negative": "worst quality, low quality, realistic, photorealistic, 3d, cgi"
+  }
+}
 ```
+
+`rewritten.positive` 是**真正送进工作流**的正向提示词（已带写法模板的画质前缀）；
+`rewritten.negative` 是**展示用**的负向提示词（写法模板的负向基座 + 用户自己写的 +
+模型改写出来的），**不含**强制负向词：实际发给 ComfyUI 的是
+`compose_negative(rewritten.negative)`，那七个词永远拼在它前面。也就是说
+`rewritten.negative` 是"发送串去掉前缀"——别把它当成最终值直接拿去调用。
 
 `status` 是**提交时刻的实时状态**：worker 可能已经取走任务，此时会直接是 `generating`；
 客户端只需拿 `task_id` 去轮询，不要假定一定是 `queued`。
 排队位置与预计等待的语义见 §2.1；队列已满时不会走到这里，而是 `429 E_QUEUE_FULL`。
+队列判定排在改写**之前**（锁外一次只读探针 + 入队锁内再判一次）：满队列的提交既不会发起
+一次改写，也不会把原因错报成 `E_LLM_TIMEOUT`。
 
 ### 3.4 `GET /api/tasks/{task_id}` — 轮询状态
 
@@ -300,6 +344,8 @@ TTL 语义同 3.5。
 - 分辨率列表就是 `mode=normal` 的白名单；`defaults` 在提交时覆盖模板里的残留值，
   也是高级模式留空字段的默认值（步数/CFG/采样器/调度器/降噪）。
 - 清单路径可用 `DRAWRTAI_MODEL_MANIFEST` 覆盖（测试用虚构清单）；格式见 `docs/model.yaml` 顶部注释，YAML 非法即拒绝启动。
+- 每个类型还有一个 `prompt_template`（#7）：普通模式改写用哪套写法模板。它**不在本接口返回**
+  （前端不用管），但写错名字或漏写在启动时就拒绝启动——普通模式整条路会走不通。
 
 ## 4. 内部契约：ComfyUI 侧
 

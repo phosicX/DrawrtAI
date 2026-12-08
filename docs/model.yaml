@@ -6,6 +6,9 @@
 # - `resolutions` 是该类型的**唯一**分辨率白名单；前端只展示这些组合，
 #   `POST /api/generate` 也按它校验（空则默认用列表第一项）。
 # - `defaults` 在每次提交时覆盖工作流模板里的残留值。
+# - `prompt_template` 决定普通模式改写用哪套写法模板（#7）：只能取
+#   `app/services/prompt.py` 里已存在的 `anima` / `illustrious` / `sdxl` / `sd15`；
+#   写错名字服务直接拒绝启动（普通模式整条路都走不通，不该等第一次提交才报）。
 # - 模型名 / clip / vae 都是 ComfyUI 里的文件名**去掉 `.safetensors`**；代码统一补后缀。
 schema: drawrtai.models/1
 
@@ -19,6 +22,7 @@ notes: Anima 的模型走 UNet 工作流（专属 CLIP 与 VAE）；其余类型
 types:
   - type: Anima
     workflow: unet
+    prompt_template: anima
     resolutions:            # 白名单；Anima 仅实测过 1024×1024，其它待测
       - { width: 1024, height: 1024 }
     models:
@@ -36,6 +40,7 @@ types:
 
   - type: Illustrious (IL)
     workflow: merge
+    prompt_template: illustrious
     resolutions:
       - { width: 1024, height: 1024 }
       - { width: 832, height: 1216 }
@@ -53,6 +58,7 @@ types:
 
   - type: SDXL (XL)
     workflow: merge
+    prompt_template: sdxl
     resolutions:
       - { width: 1024, height: 1024 }
       - { width: 832, height: 1216 }
@@ -80,6 +86,7 @@ types:
 
   - type: SD1.5 (SD1)
     workflow: merge
+    prompt_template: sd15
     resolutions:            # SD1.5 原生分辨率，别拉到 1024
       - { width: 512, height: 512 }
       - { width: 512, height: 768 }

@@ -29,7 +29,7 @@
 3. **时机与失败语义**：清理在任务进入终态**之后**执行；`ComfyArtifacts.cleanup()` **永不向上抛**，
    失败只记 `comfy cleanup degraded task=… files_failed=… history_failed=…` warning。
    用户该拿的图已经在 `var/` 里，清理失败不会把成功交付变成 500/410。
-4. **没配 `COMFY_OUTPUT_DIR` 不算失败**：只清 history，`CleanupReport.files_skipped=true`。
+4. **没配 `COMFY_OUTPUT_DIR` 不算失败**：只清 history，`CleanupReport.output_dir_unset=true`。
    这是"后端在别的机器上跑"的默认形态，不是降级。
 
 配套：任务表新增 `prompt_id` 与 `comfy_files`；`ComfyClient.delete_history()`；预热（#10）也走

@@ -248,8 +248,8 @@ app/
   main.py          FastAPI 入口
   api/             路由（thin）
   core/            config, errors, logging
-  services/        comfy / workflow / review / prompt / text_gate / queue /
-                   images / artifacts / warmup / runtime
+  services/        artifacts / comfy / images / llm / model_catalogue / prompt /
+                   queue / review / runtime / text_gate / warmup / workflow
   models/          pydantic schema
 static/            无构建链前端：index.html + js/*.js（由 FastAPI 挂载在 /）
 tests/

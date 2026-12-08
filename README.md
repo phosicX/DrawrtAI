@@ -100,10 +100,11 @@ app/
   api/               thin 路由：health / errors / generate / tasks / images / queue
   core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
   models/            pydantic 请求/响应模型
-  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、review（L2 判定）、
-                     text_gate + llm（L1 文本闸与云端传输）、queue（任务与串行 worker）、
-                     images（落盘/转码/TTL）、artifacts（ComfyUI 侧产物清理）、
-                     warmup（演示预热门）、runtime
+  services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、
+                     prompt（改写模板与强制负向词）、review（L2 判定）、
+                     text_gate + llm（L1 文本闸与云端传输）、
+                     queue（任务与串行 worker）、images（落盘/转码/TTL）、
+                     artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
 static/              无构建链单页（提交 → 轮询 → 看图）+ CENSORED 占位图（FastAPI 挂载在 /）
 tests/
   fake_comfy.py      假 ComfyUI 服务（六种剧本）

@@ -86,6 +86,38 @@ def test_agents_script_list_points_at_files_that_exist() -> None:
     assert "start-comfy.ps1" not in agents
 
 
+def _code_block(relative: str, anchor: str) -> str:
+    """取文档里某个锚点之后的第一个代码块；用来逐项核对目录清单。"""
+
+    section = _read(relative).split(anchor, 1)[1]
+    return section.split("```", 2)[1]
+
+
+def test_directory_lists_cover_every_service_module() -> None:
+    """AGENTS §5 与 README 的目录清单必须覆盖 app/services 下的每个模块。
+
+    漏一个文件，下一个人就会以为"这里没有现成实现"，重复发明一次；新加的模块
+    （本票的 artifacts / warmup）正是这么被漏掉的。
+    """
+
+    modules = {
+        path.stem
+        for path in (REPO_ROOT / "app" / "services").glob("*.py")
+        if path.stem != "__init__"
+    }
+    assert modules, "app/services 下没有模块？路径错了"
+
+    blocks = {
+        "AGENTS.md": _code_block(
+            "AGENTS.md", "v0.1 目标结构（由 T1 / #11 建立，之后所有 ticket 遵守）："
+        ),
+        "README.md": _code_block("README.md", "## 目录结构"),
+    }
+    for relative, block in blocks.items():
+        missing = sorted(module for module in modules if module not in block)
+        assert missing == [], f"{relative} 的目录清单漏了：{missing}"
+
+
 def test_readme_starts_the_fake_service_by_module_name() -> None:
     """`python tests/fake_comfy.py` 在 editable install 下起不来（`tests` 包不在 sys.path）。"""
 

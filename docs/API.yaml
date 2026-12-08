@@ -1,3 +1,9 @@
+# 外部 API 配置（课程给定）。
+#
+# 与代码的一致性由 tests/test_docs_consistency.py 守着：
+#   base_url  == app/core/config.py 的 DEFAULT_LLM_BASE_URL
+#   model     == DEFAULT_PROMPT_MODEL / DEFAULT_REVIEW_MODEL
+# 改这里就必须同时改代码（或反过来），否则按文档配 key 会打到另一台 host。
 api:
   - id: "001"
     name: drawrtAI_prompt

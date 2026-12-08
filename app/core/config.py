@@ -18,9 +18,11 @@ DEFAULT_DATA_DIR = REPO_ROOT / "var"
 DEFAULT_WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 DEFAULT_MODEL_MANIFEST = REPO_ROOT / "docs" / "model.yaml"
 # 云端 LLM 的 OpenAI 兼容入口（千问 MaaS）。地址可在 .env 覆盖；密钥永远只从环境读。
-DEFAULT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-# 纯文本复核用的默认模型：要快、要便宜，判断力够用即可。
-DEFAULT_REVIEW_MODEL = "qwen-turbo"
+# 与 docs/API.yaml 必须一致（tests/test_docs_consistency.py 守着）：两边写不同的 host，
+# 按文档配的 key 就会打到另一台服务器，表现为莫名其妙的 401/超时。
+DEFAULT_LLM_BASE_URL = "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1"
+# 纯文本复核用的默认模型：要快、要便宜，判断力够用即可（docs/API.yaml 的 drawrtAI_review）。
+DEFAULT_REVIEW_MODEL = "deepseek-v4.1-flash"
 # 提示词改写用的默认模型（docs/API.yaml 的 drawrtAI_prompt）：只写文字，不碰图片。
 DEFAULT_PROMPT_MODEL = "deepseek-v4.1-flash"
 

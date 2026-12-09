@@ -108,9 +108,7 @@ def test_directory_lists_cover_every_service_module() -> None:
     assert modules, "app/services 下没有模块？路径错了"
 
     blocks = {
-        "AGENTS.md": _code_block(
-            "AGENTS.md", "v0.1 目标结构（由 T1 / #11 建立，之后所有 ticket 遵守）："
-        ),
+        "AGENTS.md": _code_block("AGENTS.md", "## 5. 代码规范"),
         "README.md": _code_block("README.md", "## 目录结构"),
     }
     for relative, block in blocks.items():

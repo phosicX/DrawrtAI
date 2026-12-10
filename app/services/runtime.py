@@ -8,6 +8,7 @@ from __future__ import annotations
 from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.db.engine import Database
+from app.services.accounts import Accounts
 from app.services.comfy import ComfyClient
 from app.services.images import ImageStore
 from app.services.model_catalogue import ManifestError, load_catalogue
@@ -40,6 +41,13 @@ class Runtime:
         )
         # v0.2：数据库句柄。构造不连接；`start()` 里才校验"连得上 + 表在"（ADR-0006 §1）。
         self.db = Database(settings)
+        # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程。
+        self.accounts = Accounts(
+            self.db,
+            settings.clock,
+            bcrypt_rounds=settings.bcrypt_rounds,
+            cleanup_interval_s=settings.session_cleanup_interval_s,
+        )
         self.images = ImageStore(settings)
         self.tasks = TaskService(
             settings,
@@ -55,6 +63,7 @@ class Runtime:
         setup_logging()
         # 数据库先于一切后台线程：缺库/缺表时立刻拒绝启动，不启动 worker 与清理线程。
         self.db.start()
+        self.accounts.start()
         self._validate_workflow_templates()
         self.tasks.start()
         self.images.start()
@@ -62,6 +71,7 @@ class Runtime:
     def stop(self) -> None:
         self.images.stop()
         self.tasks.stop()
+        self.accounts.stop()
         self.db.stop()
 
     def _validate_workflow_templates(self) -> None:

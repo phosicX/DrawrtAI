@@ -17,8 +17,14 @@ from fastapi.testclient import TestClient
 
 from tests.helpers import assert_javascript_content_type
 
-# 页面真正会去 fetch 的两个模块。
-JS_MODULES = ("/js/results.js", "/js/queue.js")
+# 页面真正会去 fetch 的模块；v0.2 的主页与用户空间都用 ESM，MIME 错了整页白屏（#26、#47）。
+JS_MODULES = (
+    "/js/results.js",
+    "/js/queue.js",
+    "/js/api.js",
+    "/js/auth.js",
+    "/js/nav.js",
+)
 
 
 @pytest.mark.parametrize("path", JS_MODULES)

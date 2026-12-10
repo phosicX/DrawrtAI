@@ -15,10 +15,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
-from app.main import create_app
 from app.models.sampling import SAMPLERS, SCHEDULERS
 from tests.fake_comfy import SUCCESS, FakeComfyServer
-from tests.helpers import wait_for_terminal
+from tests.helpers import make_client, wait_for_terminal
 
 MAX_SEED = 2**32 - 1
 
@@ -250,7 +249,7 @@ def test_advanced_positive_prompt_hits_the_local_gate(
     gated = replace(settings, moderation_blocklist_path=blocklist)
 
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(gated)) as client:
+    with make_client(gated) as client:
         positive = _submit(
             client,
             prompt="syntheticword",
@@ -274,7 +273,7 @@ def test_advanced_negative_prompt_does_not_hit_the_local_gate(
     gated = replace(settings, moderation_blocklist_path=blocklist)
 
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(gated)) as client:
+    with make_client(gated) as client:
         negative = _submit(
             client,
             prompt="a quiet lake",

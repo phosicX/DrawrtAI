@@ -97,7 +97,7 @@ class ImageInfo(BaseModel):
 class ErrorInfo(BaseModel):
     """任务级失败原因，错误码与 HTTP 错误体同源。"""
 
-    code: ErrorCode = Field(description="八个稳定错误码之一")
+    code: ErrorCode = Field(description="稳定错误码之一（v0.2 共十四个，见 docs/api.md §1）")
     message: str = Field(description="可直接展示给用户的中文文案")
 
 
@@ -244,6 +244,54 @@ class ModelInfo(BaseModel):
     )
     web_url: str | None = Field(default=None, description="模型主页，仅供展示")
     defaults: ModelDefaultsInfo
+
+
+class UserInfo(BaseModel):
+    """当前登录用户的公开字段。**永远不含**密码哈希与会话 token。"""
+
+    id: int
+    email: str
+    nickname: str = Field(description="展示用昵称；注册时留空则取邮箱 @ 前 50 字")
+    role: Literal["user", "admin"] = Field(description="user / admin（与库里的 CHECK 约束同值）")
+    status: Literal["active", "frozen"] = Field(description="active / frozen；frozen 只能只读")
+
+
+class RegisterRequest(BaseModel):
+    """注册。密码的字符/字节上限在服务层判（要给出具体的中文提示）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=1, max_length=254, description="登录标识，服务端转小写")
+    password: str = Field(min_length=1, max_length=256, description="8–64 字符且 UTF-8 ≤ 72 字节")
+    nickname: str | None = Field(
+        default=None, max_length=64, description="可空；为空取邮箱 @ 前的部分（最多 50 字）"
+    )
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AuthResponse(BaseModel):
+    """登录/注册成功的响应体；会话 token 只在 Set-Cookie 里，不进响应体。"""
+
+    user: UserInfo
+
+
+class NicknameUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    nickname: str = Field(min_length=1, max_length=64)
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
 
 
 class ModelTypeInfo(BaseModel):

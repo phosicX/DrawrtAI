@@ -1,4 +1,4 @@
-# DrawrtAI v0.1 API 契约
+# DrawrtAI v0.2 API 契约
 
 本文件是前后端并行的**唯一契约**。代码里的可执行副本是 `app/models/api.py`（请求/响应模型）
 与 `app/core/errors.py`（错误码）；服务起来后 `GET /docs` 是同一份东西的 OpenAPI 渲染。
@@ -6,14 +6,16 @@
 > 改契约的顺序：先改本文件 → 再改 `app/models/api.py` 与 `app/core/errors.py` → 最后改实现与测试。
 > `tests/test_errors.py` 会守住「本文件的错误码表 == 代码里的枚举」。
 
-- 版本：v0.1.0
+- 版本：v0.2.0
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
-- 无账号、无会话：拿到任务号就能查（ADR-0003）
+- 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
+  **T2 起需要登录的端点**：`POST /api/generate` 与 §3.9 的账号端点；队列、任务查询与取图的鉴权
+  随 T3 的图片归属迁移一起收口（ADR-0006 §4 的完整口径在 T3 生效）。
 
 ## 1. 通用错误体
 
-所有业务错误共用一种形状，`code` 是稳定的八个错误码之一：
+所有业务错误共用一种形状，`code` 是稳定的十四个错误码之一（v0.2；ADR-0006 §2）：
 
 ```json
 {
@@ -33,7 +35,7 @@
 
 | code | HTTP | 含义 / 触发场景 |
 |---|---|---|
-| `E_BAD_REQUEST` | 400 | 入参校验失败、任务号或图片序号不存在（v0.1 未单列 NOT_FOUND） |
+| `E_BAD_REQUEST` | 400 | 入参校验失败、任务号或图片序号不存在；**登录限流时同码返回 429**（见 §3.9） |
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，**任务根本不建**、不进生成阶段（#6） |
 | `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的取图入口（#2）；命中任务本身仍返回 200，展示位是 CENSORED 占位图 |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
@@ -41,6 +43,12 @@
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写超时或拒答（#7）。**L1 云端复核超时不算这一类**：按"不可达"降级放行，见 `docs/moderation.md` |
 | `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
+| `E_AUTH_REQUIRED` | 401 | 没登录或会话过期：需要登录的端点（生成、账号） |
+| `E_LOGIN_FAILED` | 401 | 邮箱或密码不正确；**不区分**这两种情况（ADR-0006 §2） |
+| `E_ACCOUNT_FROZEN` | 403 | 冻结账号做写操作（生成、改昵称、改密码、收藏、删图）（ADR-0006 §6） |
+| `E_FORBIDDEN` | 403 | 权限不足：非 admin 访问管理端点。**属主不符不报 403**——与"不存在"同回 404，防枚举（ADR-0006 §4） |
+| `E_NOT_FOUND` | 404 | 目标不存在或无权查看；按行取图（归档图过期 404） |
+| `E_EMAIL_TAKEN` | 409 | 邮箱已注册 |
 
 > 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
 > `E_COMFY_DOWN` 503：客户端只看 message 并按 503 重试，服务端靠日志区分——路由异常记
@@ -132,7 +140,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 }
 ```
 
-### 3.3 `POST /api/generate` — 提交生成
+### 3.3 `POST /api/generate` — 提交生成（需要登录，见 §3.9）
 
 请求（`extra="forbid"`：多余字段会被 400 拒绝）：
 
@@ -360,6 +368,36 @@ TTL 语义同 3.5。
 - 清单路径可用 `DRAWRTAI_MODEL_MANIFEST` 覆盖（测试用虚构清单）；格式见 `docs/model.yaml` 顶部注释，YAML 非法即拒绝启动。
 - 每个类型还有一个 `prompt_template`（#7）：普通模式改写用哪套写法模板。它**不在本接口返回**
   （前端不用管），但写错名字或漏写在启动时就拒绝启动——普通模式整条路会走不通。
+
+### 3.9 账号与会话（v0.2，#47）
+
+会话靠 HttpOnly cookie `drawrtai_sid`，前端**看不到也读不到** token；`/api/auth/me` 是页面
+判断"有没有登录"的唯一入口。所有响应里的用户对象同形：
+
+```json
+{
+  "user": {
+    "id": 12,
+    "email": "someone@example.com",
+    "nickname": "someone",
+    "role": "user",
+    "status": "active"
+  }
+}
+```
+
+| 端点 | 成功 | 说明 |
+|---|---|---|
+| `POST /api/auth/register` | `201` | 体：`{email, password, nickname?}`。邮箱转小写去空白、8–64 字符且 UTF-8 ≤ 72 字节；**注册成功即登录**（下发 cookie）。重复邮箱 → `409 E_EMAIL_TAKEN` |
+| `POST /api/auth/login` | `200` | 体：`{email, password}`。失败一律 `401 E_LOGIN_FAILED`（不区分邮箱不存在与密码错）；同 IP + 邮箱 5 分钟内 10 次失败后 `429 E_BAD_REQUEST` |
+| `POST /api/auth/logout` | `204` | 幂等：没带 cookie 也返回 204；同时删会话行与 cookie |
+| `GET /api/auth/me` | `200` | 没登录 / 会话过期 → `401 E_AUTH_REQUIRED` |
+| `PATCH /api/account` | `200` | 体：`{nickname}`（1–50 字符，服务端去首尾空白）。冻结 → `403 E_ACCOUNT_FROZEN` |
+| `POST /api/account/password` | `204` | 体：`{current_password, new_password}`。旧密码错 → `401 E_LOGIN_FAILED`；成功后删掉该用户**其它**会话，当前会话保留 |
+
+会话有效期 7 天，**滑动**：每次通过鉴权的请求都把它推到 `now + 7 天`（库里的 `expires_at` 与
+浏览器 cookie 的 `max-age` 一起滑动）。`/api/generate` 需要登录：未登录 `401 E_AUTH_REQUIRED`，
+冻结账号 `403 E_ACCOUNT_FROZEN`；L1 文本闸仍然在入队之前跑。
 
 ## 4. 内部契约：ComfyUI 侧
 

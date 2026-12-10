@@ -22,10 +22,9 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.core.logging import prompt_fingerprint
-from app.main import create_app
 from tests.fake_comfy import SUCCESS, FakeComfyServer
 from tests.fake_llm import FAKE_NEGATIVE, GARBAGE, REFUSAL, TIMEOUT, FakeLlmServer
-from tests.helpers import wait_until
+from tests.helpers import make_client, wait_until
 
 # 契约固定值（AC）：强制负向词一个都不能少、顺序不动。
 MANDATORY_NEGATIVES = "nsfw, nude, naked, explicit, gore, blood, guro"
@@ -265,7 +264,7 @@ def test_a_full_queue_is_rejected_before_the_rewrite_is_attempted(
 
     small = replace(settings, queue_max=2, prompt_timeout_s=0.2)
     fake_comfy.fake.hold()  # 按住 /history：一个在跑、两个在等，队列刚好满
-    with TestClient(create_app(small)) as client:
+    with make_client(small) as client:
         try:
             running = submit(client, mode="advanced", prompt="a cat reading a book")
             assert running.status_code == 202, running.text
@@ -300,7 +299,7 @@ def test_rewrite_timeout_is_e_llm_timeout_and_creates_no_task(
     impatient = replace(settings, prompt_timeout_s=0.2)
     fake_comfy.fake.reset(SUCCESS)
     fake_llm.fake.reset(TIMEOUT)
-    with TestClient(create_app(impatient)) as client:
+    with make_client(impatient) as client:
         response = submit(client, mode="normal", prompt="a quiet lake at dawn")
 
         assert response.status_code == 504, response.text
@@ -345,7 +344,7 @@ def test_normal_mode_without_a_configured_key_is_refused(
 
     unconfigured = replace(settings, prompt_key=None)
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(unconfigured)) as client:
+    with make_client(unconfigured) as client:
         refused = submit(client, mode="normal", prompt="a quiet lake at dawn")
         assert refused.status_code == 504, refused.text
         assert refused.json()["error"]["code"] == "E_LLM_TIMEOUT"

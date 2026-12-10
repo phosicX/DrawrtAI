@@ -24,7 +24,6 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageChops, ImageStat
 
 from app.core.config import REPO_ROOT, Settings
-from app.main import create_app
 from app.services.artifacts import ComfyArtifacts
 from app.services.comfy import ComfyClient, wait_for_result
 from app.services.model_catalogue import (
@@ -35,7 +34,7 @@ from app.services.model_catalogue import (
 )
 from app.services.review import parse_verdicts
 from app.services.workflow import TEMPLATE_NAMES, build_workflow
-from tests.helpers import wait_for_terminal
+from tests.helpers import make_client, wait_for_terminal
 
 pytestmark = pytest.mark.gpu
 
@@ -119,7 +118,7 @@ def test_both_workflows_run_and_return_a_parsable_verdict(
         data_dir=tmp_path / f"var-{label}",
         comfy_poll_timeout_s=TIMEOUT_S,
     )
-    with TestClient(create_app(settings)) as client:
+    with make_client(settings) as client:
         submitted = _submit_advanced(client, choice)
         task = wait_for_terminal(client, submitted["task_id"], timeout=TIMEOUT_S)
 

@@ -68,6 +68,11 @@ class Settings:
     wait_per_image_s: int = 15  # #8 消费：粗估每张图的生成秒数（SDXL 1024/25 步实测 15s）
     img_ttl_min: int = 60  # #4 消费
     image_cleanup_interval_s: float = 60.0  # #4 后台清理的扫描间隔；测试调小它，不进 .env
+    # ---- v0.2 账号与会话（#47，ADR-0006 §2/§3）----
+    # bcrypt cost：生产 12。测试注入 4，否则每个用例一次哈希就要几百毫秒。
+    bcrypt_rounds: int = 12
+    # 会话有效期固定 7 天（滑动），见 ADR-0006 §3——不开放成环境变量。
+    session_cleanup_interval_s: float = 300.0  # 过期会话行的清理间隔
     data_dir: Path = DEFAULT_DATA_DIR
     workflow_dir: Path = DEFAULT_WORKFLOW_DIR
     model_manifest_path: Path = DEFAULT_MODEL_MANIFEST
@@ -115,6 +120,7 @@ class Settings:
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             wait_per_image_s=_env_int(source, "WAIT_PER_IMAGE_S", 15),
             img_ttl_min=_env_int(source, "IMG_TTL_MIN", 60),
+            bcrypt_rounds=_env_int(source, "DRAWRTAI_BCRYPT_ROUNDS", 12),
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,

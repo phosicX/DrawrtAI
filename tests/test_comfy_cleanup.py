@@ -17,9 +17,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
-from app.main import create_app
 from tests.fake_comfy import HIT, SUCCESS, VERDICT_MISSING, FakeComfyServer
-from tests.helpers import wait_for_terminal, wait_until
+from tests.helpers import make_client, wait_for_terminal, wait_until
 
 
 def _submit(client: TestClient) -> str:
@@ -45,7 +44,7 @@ def cleanup_env(
     output_dir.mkdir()
     fake_comfy.fake.output_dir = output_dir
     configured = replace(settings, comfy_output_dir=output_dir)
-    with TestClient(create_app(configured)) as client:
+    with make_client(configured) as client:
         yield client, fake_comfy, output_dir
 
 
@@ -151,7 +150,7 @@ def test_missing_output_dir_is_a_warning_not_a_failed_task(
     configured = replace(settings, comfy_output_dir=tmp_path / "does-not-exist")
     with (
         caplog.at_level(logging.WARNING, logger="drawrtai"),
-        TestClient(create_app(configured)) as client,
+        make_client(configured) as client,
     ):
         fake_comfy.fake.reset(SUCCESS)
         task = wait_for_terminal(client, _submit(client))

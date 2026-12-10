@@ -12,10 +12,9 @@ from fastapi.testclient import TestClient
 from app.core.config import REPO_ROOT, Settings
 from app.db.engine import build_engine
 from app.db.models import Base
-from app.main import create_app
 from tests.fake_comfy import FakeComfyServer
 from tests.fake_llm import FakeLlmServer
-from tests.helpers import sqlite_database_url
+from tests.helpers import make_client, sqlite_database_url
 
 WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 
@@ -49,6 +48,9 @@ def settings(
         llm_base_url=fake_llm.base_url,
         prompt_key="test-prompt-key",
         prompt_timeout_s=5.0,
+        # bcrypt cost 4：测试里只关心"对/不对"，不关心抗暴力破解的强度（ADR-0006 §2）。
+        bcrypt_rounds=4,
+        session_cleanup_interval_s=3600.0,
     )
     # 应用本身不建表（应用账号没有 DDL 权限）；测试里模拟"运维已经跑过 db/schema.sql"。
     # 放在 settings 里而不是 client 里：不少用例直接用 create_app(settings) 起应用，
@@ -61,7 +63,17 @@ def settings(
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
-    with TestClient(create_app(settings)) as test_client:
+    """默认已登录的客户端（ADR-0006 后果：v0.1 用例要带会话）。"""
+
+    with make_client(settings) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def anon_client(settings: Settings) -> Iterator[TestClient]:
+    """游客视角：没有会话 cookie。"""
+
+    with make_client(settings, login=False) as test_client:
         yield test_client
 
 

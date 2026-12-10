@@ -18,7 +18,7 @@ from app.core.logging import prompt_fingerprint
 from app.main import create_app
 from app.services.text_gate import Category, CloudReviewerUnavailable
 from tests.fake_comfy import SUCCESS, FakeComfyServer
-from tests.helpers import wait_for_terminal
+from tests.helpers import make_client, wait_for_terminal
 
 SYNTHETIC_ASCII = "syntheticword"
 SYNTHETIC_CJK = "合成禁用词"
@@ -74,7 +74,7 @@ def test_local_hit_is_rejected_before_generation(
     gated_settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(gated_settings)) as client:
+    with make_client(gated_settings) as client:
         response = _submit(client, prompt=f"please draw {SYNTHETIC_ASCII}")
 
     assert response.status_code == 422
@@ -94,7 +94,7 @@ def test_negative_prompt_is_not_scanned_locally(
     """negative 里的词是「排除」：写 nsfw 或本地词条都是安全用法，不能误伤（#27 A 类）。"""
 
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(gated_settings)) as client:
+    with make_client(gated_settings) as client:
         response = _submit(
             client,
             mode="advanced",
@@ -109,7 +109,7 @@ def test_negative_prompt_is_not_scanned_locally(
 
 
 def test_normal_mode_prompt_is_gated(gated_settings: Settings) -> None:
-    with TestClient(create_app(gated_settings)) as client:
+    with make_client(gated_settings) as client:
         response = _submit(client, mode="normal", prompt=f"a {SYNTHETIC_CJK} scene")
 
     assert response.status_code == 422
@@ -118,7 +118,7 @@ def test_normal_mode_prompt_is_gated(gated_settings: Settings) -> None:
 def test_blocked_prompt_wins_over_invalid_model(gated_settings: Settings) -> None:
     """闸门在模型/分辨率校验之前跑：换个模型名或尺寸也改不了"被拦"这个结论。"""
 
-    with TestClient(create_app(gated_settings)) as client:
+    with make_client(gated_settings) as client:
         blocked = _submit(
             client, prompt=f"draw {SYNTHETIC_ASCII}", model="no-such-model", width=64, height=64
         )
@@ -131,7 +131,7 @@ def test_clean_prompt_still_generates(
     gated_settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(gated_settings)) as client:
+    with make_client(gated_settings) as client:
         response = _submit(client)
         task = wait_for_terminal(client, response.json()["task_id"])
 
@@ -146,7 +146,7 @@ def test_clean_prompt_still_generates(
 def test_cloud_block_rejects_the_task(settings: Settings, fake_comfy: FakeComfyServer) -> None:
     fake_comfy.fake.reset(SUCCESS)
     reviewer = _StubReviewer(verdict=Category.ILLEGAL)
-    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+    with make_client(settings, reviewer=reviewer) as client:
         response = _submit(client)
 
     assert response.status_code == 422
@@ -165,7 +165,7 @@ def test_safe_negative_usage_is_reviewed_segmented(
     positive = "1girl, school uniform, classroom"
     negative = "nsfw, nude, naked"
 
-    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+    with make_client(settings, reviewer=reviewer) as client:
         response = _submit(client, mode="advanced", prompt=positive, negative_prompt=negative)
         task = wait_for_terminal(client, response.json()["task_id"])
 
@@ -184,7 +184,7 @@ def test_negative_can_turn_the_pair_into_a_violation(
     positive = "1girl, classroom"
     negative = "clothes, no clothing, undressed"
 
-    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+    with make_client(settings, reviewer=reviewer) as client:
         response = _submit(client, mode="advanced", prompt=positive, negative_prompt=negative)
 
     assert response.status_code == 422
@@ -201,7 +201,7 @@ def test_platform_rejection_blocks_the_task(
 
     fake_comfy.fake.reset(SUCCESS)
     reviewer = _StubReviewer(error="rejected")
-    with TestClient(create_app(settings, reviewer=reviewer)) as client:
+    with make_client(settings, reviewer=reviewer) as client:
         response = _submit(client)
 
     assert response.status_code == 422
@@ -221,7 +221,7 @@ def test_cloud_unavailable_degrades_and_still_generates(
 
     with (
         caplog.at_level(logging.INFO, logger="drawrtai"),
-        TestClient(create_app(settings, reviewer=reviewer)) as client,
+        make_client(settings, reviewer=reviewer) as client,
     ):
         response = _submit(client, prompt=prompt)
         task = wait_for_terminal(client, response.json()["task_id"])
@@ -241,7 +241,7 @@ def test_unconfigured_cloud_review_is_not_degraded(
     """没配 key 只是"没启用"，不是降级；否则演示时每个任务都挂着 degraded，标记就没意义了。"""
 
     fake_comfy.fake.reset(SUCCESS)
-    with TestClient(create_app(settings)) as client:
+    with make_client(settings) as client:
         response = _submit(client)
         task = wait_for_terminal(client, response.json()["task_id"])
 
@@ -258,7 +258,7 @@ def test_blocked_log_leaks_neither_prompt_nor_term(
     prompt = f"please draw {SYNTHETIC_ASCII} in a library"
     with (
         caplog.at_level(logging.INFO, logger="drawrtai"),
-        TestClient(create_app(gated_settings)) as client,
+        make_client(gated_settings) as client,
     ):
         _submit(client, prompt=prompt)
 
@@ -279,7 +279,7 @@ def test_cloud_block_logs_the_negative_fingerprint(
     reviewer = _StubReviewer(verdict=Category.SEXUAL)
     with (
         caplog.at_level(logging.INFO, logger="drawrtai"),
-        TestClient(create_app(gated_settings, reviewer=reviewer)) as client,
+        make_client(gated_settings, reviewer=reviewer) as client,
     ):
         response = _submit(client, mode="advanced", prompt=prompt, negative_prompt=negative)
 
@@ -311,7 +311,7 @@ def test_malformed_blocklist_refuses_to_start(settings: Settings, tmp_path: Path
 def test_missing_blocklist_is_fine(settings: Settings) -> None:
     """没填外部词表仍能启动：内置最小集在，degraded 语义才成立。"""
 
-    with TestClient(create_app(settings)) as client:
+    with make_client(settings) as client:
         assert client.get("/api/health").status_code == 200
 
 
@@ -331,7 +331,7 @@ def test_configured_but_missing_blocklist_refuses_to_start(
 def test_health_reports_the_moderation_gate(
     gated_settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
-    with TestClient(create_app(gated_settings, reviewer=_StubReviewer())) as client:
+    with make_client(gated_settings, reviewer=_StubReviewer()) as client:
         moderation = client.get("/api/health").json()["moderation"]
 
     assert moderation["blocklist_loaded"] is True
@@ -342,7 +342,7 @@ def test_health_reports_the_moderation_gate(
 
 
 def test_health_reports_an_unloaded_blocklist(settings: Settings) -> None:
-    with TestClient(create_app(settings)) as client:
+    with make_client(settings) as client:
         moderation = client.get("/api/health").json()["moderation"]
 
     assert moderation["blocklist_loaded"] is False
@@ -351,5 +351,5 @@ def test_health_reports_an_unloaded_blocklist(settings: Settings) -> None:
 
 
 def test_health_block_is_documented(settings: Settings) -> None:
-    with TestClient(create_app(settings)) as client:
+    with make_client(settings) as client:
         assert client.get("/api/health").json()["moderation"]["builtin_entries"] > 0

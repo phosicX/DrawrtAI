@@ -42,6 +42,15 @@ v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 
 应用账号只有 DML 权限，**应用永不建表**：`DATABASE_URL` 缺失 / 连不上 / 缺表时服务会打印原因并
 拒绝启动，不会出现"页面能开、但每个动作都 500"的半可用状态。
 
+本机没有 MySQL 时，可以造一份 SQLite 开发库来点页面（**只给开发用**，真机验收与演示仍走 MySQL）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\init_dev_db.py     # 造 tmp/dev.db 并打印要填的那行
+# 然后把打印出的 DATABASE_URL=sqlite+pysqlite:///./tmp/dev.db 写进本机 .env
+```
+
+`pytest` 不需要 MySQL，也不需要这一步——测试自己会造临时的 SQLite 文件库。
+
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
@@ -128,6 +137,7 @@ scripts/
   warmup.py          演示前预热：1 步最小图把 checkpoint 载入 ComfyUI
   demo.ps1           起服务 → 预热 → 冒烟，失败即停
   gen_schema.py      从模型生成 db/schema.sql 的建表段（v0.2）
+  init_dev_db.py     造一份本地 SQLite 开发库，让没有 MySQL 的机器也能起服务（v0.2）
   create_admin.py    建管理员账号（v0.2）
   verify/            四个 ComfyUI-Nudenet 验证脚本
 assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）

@@ -102,7 +102,8 @@ COMFY_OUTPUT_DIR=E:\Comfy-Desktop\ComfyUI-Shared\output
 ### 4.1 分支规范
 
 - 一张票一条短分支，命名 **`ticket/<issue号>-<短名>`**；分支生命周期 = 这张票的生命周期，合并后删除
-- **ID 用 issue 号，不要用 T 号**：T1 = `#11`、T2 = `#2`……照 T 号切会切到错误的票上
+- **ID 一律用 issue 号**：v0.1 曾用 T 号（T1 = `#11`、T2 = `#2`），**v0.2 起彻底不用**；
+  照 T 号切分支会切到一张已关闭的旧票上
 - **分支由实现者自己切**，不要别人代切（分支 + `git config user.name` 共同构成归属证据）
 - 切之前必须 `git pull --ff-only`：`main` 一直在动，切在旧基线上必冲突
 - 禁止直接往 `main` 提交；`main` 只接受 `gh pr merge --merge` 的合并提交
@@ -281,7 +282,7 @@ static/            无构建链前端：index.html（主页）+ space.html（用
                    （由 FastAPI 挂载在 /）
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /
-                   gen_schema.py / create_admin.py（v0.2）
+                   gen_schema.py / init_dev_db.py / create_admin.py（v0.2）
 docs/              agents/, adr/, api.md
 db/                schema.sql（建库建表，人工执行）+ migrations/NNN-*.sql（ADR-0006）
 ```

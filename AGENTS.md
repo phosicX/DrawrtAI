@@ -152,6 +152,9 @@ git push -u origin "ticket/$N-<slug>" --force-with-lease
 & $gh pr merge <PR号> --merge --delete-branch
 ```
 
+- **作者是人也一样：不自合**。这条按"角色"论，不按"账号"论——作者只能往自己的分支追加 commit，
+  合并这一步永远落在别人身上，哪怕 PR 只改了一行。文档类的例外只有 §4.3.3 的契约档（作者自审后可自合）。
+
 - **合并前两道门**：① `gh pr view <PR> --json mergeable` 必须是 `MERGEABLE`（是 `CONFLICTING` 就退回作者 rebase，别自己解）；② 在自己机器上 `gh pr checkout <PR>` 跑一遍 `pytest`。两道都过才能 merge
 - **CI 是硬门禁**：PR 上 `.github/workflows/pr.yml` 必须全绿（ruff / mypy / pytest 的非 GPU 部分）；红的不许合，也不许“先合了再修”
 

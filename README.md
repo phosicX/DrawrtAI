@@ -105,7 +105,9 @@ app/
                      text_gate + llm（L1 文本闸与云端传输）、
                      queue（任务与串行 worker）、images（落盘/转码/TTL）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
-static/              无构建链单页（提交 → 轮询 → 看图）+ CENSORED 占位图（FastAPI 挂载在 /）
+  db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
+static/              无构建链前端：index.html（主页，提交 → 轮询 → 看图）、space.html（用户页，v0.2）、
+                     admin.html（管理页，v0.2）+ CENSORED 占位图（FastAPI 挂载在 /）
 tests/
   fake_comfy.py      假 ComfyUI 服务（六种剧本）
   test_*.py          契约 / 健康 / 假服务 / 工作流 / L1 文本闸 / 端到端
@@ -114,9 +116,12 @@ scripts/
   whoami.ps1         打印本机身份与 ComfyUI 可达性
   warmup.py          演示前预热：1 步最小图把 checkpoint 载入 ComfyUI
   demo.ps1           起服务 → 预热 → 冒烟，失败即停
+  gen_schema.py      从模型生成 db/schema.sql 的建表段（v0.2）
+  create_admin.py    建管理员账号（v0.2）
   verify/            四个 ComfyUI-Nudenet 验证脚本
 assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）
 docs/                api.md / moderation.md / adr/ / agents/ / model.yaml / PRD
+db/                  schema.sql（建库建表，人工执行）+ migrations/NNN-*.sql（v0.2，ADR-0006）
 ```
 
 校验脚本的参数化说明见 [`scripts/verify/README.md`](scripts/verify/README.md)。

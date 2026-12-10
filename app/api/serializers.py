@@ -1,10 +1,23 @@
-"""把内部 Task 翻译成对外 TaskResponse，保证 URL 只在一处拼。"""
+"""把内部对象翻译成对外响应模型：URL、用户字段只在一处拼。"""
 
 from __future__ import annotations
 
-from app.models.api import ErrorInfo, ImageInfo, RewrittenPromptsInfo, TaskResponse
+from typing import Literal, cast
+
+from app.models.api import (
+    ErrorInfo,
+    ImageInfo,
+    RewrittenPromptsInfo,
+    TaskResponse,
+    UserInfo,
+)
+from app.services.accounts import Account
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
+
+#: 与 `app/db/models.py` 的 CHECK 约束同值；cast 只是告诉类型检查器"库已经校验过"。
+Role = Literal["user", "admin"]
+Status = Literal["active", "frozen"]
 
 # 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。
 CENSORED_IMAGE_URL = "/censored.jpg"
@@ -31,6 +44,19 @@ def image_info(task_id: str, image: ImageRecord) -> ImageInfo:
         index=image.index,
         url=base,
         download_url=f"{base}/download",
+    )
+
+
+def user_info(account: Account) -> UserInfo:
+    """账号快照 → 对外字段。路由层不直接摸 ORM/服务对象。"""
+
+    return UserInfo(
+        id=account.id,
+        email=account.email,
+        nickname=account.nickname,
+        # 两个值都受库里的 CHECK 约束，cast 只是把"已经校验过"告诉类型检查器。
+        role=cast(Role, account.role),
+        status=cast(Status, account.status),
     )
 
 

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrawrtAI 用户空间</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 60rem; line-height: 1.6; }
+    code, pre { background: #f4f4f4; padding: .1rem .3rem; border-radius: .2rem; }
+    .ok { color: #157347; }
+    .bad { color: #b02a37; }
+    .muted { color: #666; }
+    #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+    form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .75rem 0; }
+    form input { flex: 1 1 14rem; padding: .35rem .5rem; }
+    [role="tablist"] { display: flex; gap: .5rem; border-bottom: 1px solid #ddd; margin: 1rem 0; }
+    [role="tab"] { background: none; border: none; padding: .4rem .8rem; cursor: pointer; font: inherit; }
+    [role="tab"][aria-selected="true"] { border-bottom: 2px solid #444; font-weight: 600; }
+    section[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <header id="site-nav"></header>
+  <h1>用户空间</h1>
+  <p id="space-status" class="muted">加载中…</p>
+
+  <div role="tablist" aria-label="用户空间分区">
+    <button role="tab" type="button" id="tab-history" aria-controls="panel-history" aria-selected="true">历史</button>
+    <button role="tab" type="button" id="tab-favorites" aria-controls="panel-favorites" aria-selected="false">收藏</button>
+    <button role="tab" type="button" id="tab-messages" aria-controls="panel-messages" aria-selected="false">消息</button>
+    <button role="tab" type="button" id="tab-account" aria-controls="panel-account" aria-selected="false">账号</button>
+  </div>
+
+  <section id="panel-history">
+    <h2>生成历史</h2>
+    <p class="muted">历史列表在图片归属迁移（#49）之后接上；现在只保证这一格存在、地址栏可直达。</p>
+  </section>
+  <section id="panel-favorites" hidden>
+    <h2>收藏</h2>
+    <p class="muted">收藏列表随图片归属一起接（#49）。</p>
+  </section>
+  <section id="panel-messages" hidden>
+    <h2>消息</h2>
+    <p class="muted">冻结/解冻通知在消息表接上后出现在这里（#53）。</p>
+  </section>
+  <section id="panel-account" hidden>
+    <h2>账号</h2>
+    <p>邮箱：<span id="account-email" class="muted">…</span> · 角色：<span id="account-role" class="muted">…</span></p>
+    <form id="nickname-form">
+      <label for="nickname-input">昵称</label>
+      <input id="nickname-input" name="nickname" type="text" maxlength="50" required>
+      <button type="submit">保存昵称</button>
+    </form>
+    <form id="password-form">
+      <label for="current-password">当前密码</label>
+      <input id="current-password" name="current-password" type="password" autocomplete="current-password" required>
+      <label for="new-password">新密码</label>
+      <input id="new-password" name="new-password" type="password" autocomplete="new-password" required>
+      <button type="submit">改密码</button>
+    </form>
+    <p id="account-msg" role="status"></p>
+    <p class="muted">冻结账号只能查看：改昵称、改密码、生成都会被拒绝（消息里会说明原因）。</p>
+  </section>
+
+  <script type="module">
+    import { currentUser, changeNickname, changePassword, logout } from '/js/api.js';
+    import { renderNav } from '/js/nav.js';
+    import { nicknameProblem, passwordProblem } from '/js/auth.js';
+
+    const navEl = document.getElementById('site-nav');
+    const statusEl = document.getElementById('space-status');
+    const emailEl = document.getElementById('account-email');
+    const roleEl = document.getElementById('account-role');
+    const nicknameInputEl = document.getElementById('nickname-input');
+    const currentPasswordEl = document.getElementById('current-password');
+    const newPasswordEl = document.getElementById('new-password');
+    const msgEl = document.getElementById('account-msg');
+
+    const TABS = ['history', 'favorites', 'messages', 'account'];
+
+    function showTab(name) {
+      TABS.forEach(function (tab) {
+        const panel = document.getElementById('panel-' + tab);
+        const button = document.getElementById('tab-' + tab);
+        const selected = tab === name;
+        panel.hidden = !selected;
+        button.setAttribute('aria-selected', selected ? 'true' : 'false');
+      });
+    }
+
+    TABS.forEach(function (tab) {
+      document.getElementById('tab-' + tab).addEventListener('click', function () {
+        showTab(tab);
+      });
+    });
+
+    let account = null;
+
+    function fill(account) {
+      emailEl.textContent = account.email;
+      roleEl.textContent = account.role;
+      nicknameInputEl.value = account.nickname || '';
+      if (account.status === 'frozen') {
+        statusEl.textContent = '账号已冻结：可以查看，不能生成或修改。';
+        statusEl.className = 'bad';
+      } else {
+        statusEl.textContent = '已登录。';
+        statusEl.className = 'ok';
+      }
+    }
+
+    function showMsg(text, bad) {
+      msgEl.textContent = text;
+      msgEl.className = bad ? 'bad' : 'ok';
+    }
+
+    async function refresh() {
+      try {
+        account = await currentUser();
+      } catch (err) {
+        account = null;
+      }
+      renderNav(navEl, {
+        user: account,
+        onLogin: function () { location.href = '/'; },
+        onLogout: async function () {
+          await logout();
+          location.href = '/';
+        }
+      });
+      if (!account) {
+        statusEl.textContent = '还没有登录：请回主页登录后再来。';
+        statusEl.className = 'bad';
+        return;
+      }
+      fill(account);
+    }
+
+    document.getElementById('nickname-form').addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const problem = nicknameProblem(nicknameInputEl.value);
+      if (problem) {
+        showMsg(problem, true);
+        return;
+      }
+      try {
+        account = await changeNickname(nicknameInputEl.value.trim());
+        fill(account);
+        showMsg('昵称已更新。', false);
+      } catch (err) {
+        showMsg(err.message || ('保存失败：' + err), true);
+      }
+    });
+
+    document.getElementById('password-form').addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const problem = passwordProblem(newPasswordEl.value);
+      if (problem) {
+        showMsg(problem, true);
+        return;
+      }
+      try {
+        await changePassword(currentPasswordEl.value, newPasswordEl.value);
+        currentPasswordEl.value = '';
+        newPasswordEl.value = '';
+        showMsg('密码已更新；其它设备上的登录已退出。', false);
+      } catch (err) {
+        showMsg(err.message || ('改密码失败：' + err), true);
+      }
+    });
+
+    refresh();
+  </script>
+</body>
+</html>

@@ -16,10 +16,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.core.config import Settings
-from app.main import create_app
 from app.services import images as images_module
 from tests.fake_comfy import SUCCESS, FakeComfyServer
-from tests.helpers import wait_for_terminal
+from tests.helpers import make_client, wait_for_terminal
 
 
 def _run_task(
@@ -238,7 +237,7 @@ def test_background_sweeper_deletes_expired_files_on_its_own(
     """AC 要的是「后台清理」：不调 sweep()，等线程自己动手。"""
 
     fast_gc = replace(settings, image_cleanup_interval_s=0.05)
-    with TestClient(create_app(fast_gc)) as client:
+    with make_client(fast_gc) as client:
         task = _run_task(client, fake_comfy)
         original = _original(fast_gc, task)
         _age(original, fast_gc.img_ttl_min + 1)

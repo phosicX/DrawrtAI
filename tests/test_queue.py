@@ -16,9 +16,8 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
-from app.main import create_app
 from tests.fake_comfy import FakeComfyServer
-from tests.helpers import wait_for_terminal, wait_until
+from tests.helpers import make_client, wait_for_terminal, wait_until
 
 
 def _submit_id(client: TestClient, **payload: Any) -> str:
@@ -44,7 +43,7 @@ def test_queue_full_is_rejected_with_e_queue_full(
 
     small = replace(settings, queue_max=2)
     fake_comfy.fake.hold()
-    with TestClient(create_app(small)) as client:
+    with make_client(small) as client:
         try:
             running = _submit_id(client)
             wait_until(lambda: _task(client, running)["status"] == "generating")
@@ -158,7 +157,7 @@ def test_estimated_wait_covers_the_running_task_and_the_queue(
 
     fast = replace(settings, wait_per_image_s=10)
     fake_comfy.fake.hold()
-    with TestClient(create_app(fast)) as client:
+    with make_client(fast) as client:
         try:
             first = _submit_id(client, count=1)
             wait_until(lambda: _task(client, first)["status"] == "generating")
@@ -197,7 +196,7 @@ def test_estimate_counts_the_running_tasks_images(
 
     fast = replace(settings, wait_per_image_s=10)
     fake_comfy.fake.hold()
-    with TestClient(create_app(fast)) as client:
+    with make_client(fast) as client:
         try:
             running = _submit_id(client, count=3)
             wait_until(lambda: _task(client, running)["status"] == "generating")
@@ -225,7 +224,7 @@ def test_overrunning_generation_reports_zero_and_never_negative(
 
     fast = replace(settings, wait_per_image_s=1)
     fake_comfy.fake.hold()
-    with TestClient(create_app(fast)) as client:
+    with make_client(fast) as client:
         try:
             task_id = _submit_id(client, count=1)
             wait_until(lambda: _task(client, task_id)["status"] == "generating")
@@ -249,7 +248,7 @@ def test_queued_task_behind_an_overrun_gets_zero_and_no_fake_seconds(
 
     fast = replace(settings, wait_per_image_s=1)
     fake_comfy.fake.hold()
-    with TestClient(create_app(fast)) as client:
+    with make_client(fast) as client:
         try:
             running = _submit_id(client, count=1)
             wait_until(lambda: _task(client, running)["status"] == "generating")

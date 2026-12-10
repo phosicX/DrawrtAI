@@ -13,7 +13,11 @@ from typing import Any
 
 
 class ErrorCode(StrEnum):
-    """v0.1 的八个错误码。语义见 `docs/api.md` 与 `GLOSSARY.md`。"""
+    """v0.2 的十四个错误码（v0.1 八码 + 账号/会话六码，ADR-0006 §2）。
+
+    语义见 `docs/api.md` 与 `GLOSSARY.md`。`E_BLOCKED_IMG` 在 T3 删旧取图路由后退役（14 → 13），
+    那一步与本节无关，只改 `AGENTS.md §6`、`docs/api.md` 与 `tests/test_images.py`。
+    """
 
     E_BAD_REQUEST = "E_BAD_REQUEST"
     E_BLOCKED_TEXT = "E_BLOCKED_TEXT"
@@ -23,6 +27,13 @@ class ErrorCode(StrEnum):
     E_REVIEW_DOWN = "E_REVIEW_DOWN"
     E_LLM_TIMEOUT = "E_LLM_TIMEOUT"
     E_IMAGE_GONE = "E_IMAGE_GONE"
+    # ---- v0.2 账号与会话（#47，ADR-0006 §2）----
+    E_AUTH_REQUIRED = "E_AUTH_REQUIRED"
+    E_LOGIN_FAILED = "E_LOGIN_FAILED"
+    E_ACCOUNT_FROZEN = "E_ACCOUNT_FROZEN"
+    E_FORBIDDEN = "E_FORBIDDEN"
+    E_NOT_FOUND = "E_NOT_FOUND"
+    E_EMAIL_TAKEN = "E_EMAIL_TAKEN"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +53,12 @@ ERROR_SPECS: dict[ErrorCode, ErrorSpec] = {
     ErrorCode.E_REVIEW_DOWN: ErrorSpec(503, "审核服务不可用，已拒绝放行"),
     ErrorCode.E_LLM_TIMEOUT: ErrorSpec(504, "提示词服务超时"),
     ErrorCode.E_IMAGE_GONE: ErrorSpec(410, "图片不存在或已过期"),
+    ErrorCode.E_AUTH_REQUIRED: ErrorSpec(401, "请先登录"),
+    ErrorCode.E_LOGIN_FAILED: ErrorSpec(401, "邮箱或密码不正确"),
+    ErrorCode.E_ACCOUNT_FROZEN: ErrorSpec(403, "账号已被冻结，只能查看，不能操作"),
+    ErrorCode.E_FORBIDDEN: ErrorSpec(403, "没有权限执行该操作"),
+    ErrorCode.E_NOT_FOUND: ErrorSpec(404, "不存在或无权查看"),
+    ErrorCode.E_EMAIL_TAKEN: ErrorSpec(409, "这个邮箱已经注册过了"),
 }
 
 

@@ -4,9 +4,10 @@
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 
-同一套做法覆盖五个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
+同一套做法覆盖八个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
 （排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）、
-`prompt.js`（普通模式的改写结果只读展示，#7）与 `task_link.js`（刷新后按任务号恢复，#35）。
+`prompt.js`（普通模式的改写结果只读展示，#7）、`task_link.js`（刷新后按任务号恢复，#35）
+与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项）、`api.js`（错误体映射，#47）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -26,7 +27,11 @@ QUEUE_JS = STATIC_DIR / "js" / "queue.js"
 FORM_JS = STATIC_DIR / "js" / "form.js"
 PROMPT_JS = STATIC_DIR / "js" / "prompt.js"
 TASK_LINK_JS = STATIC_DIR / "js" / "task_link.js"
+API_JS = STATIC_DIR / "js" / "api.js"
+AUTH_JS = STATIC_DIR / "js" / "auth.js"
+NAV_JS = STATIC_DIR / "js" / "nav.js"
 INDEX_HTML = STATIC_DIR / "index.html"
+SPACE_HTML = STATIC_DIR / "space.html"
 NODE = shutil.which("node")
 
 # 只有真正要执行 JS 的用例依赖 node；页面接线那条用纯 Python 断言，不该被一起跳过。
@@ -745,3 +750,139 @@ def test_task_id_round_trips_through_the_url(tmp_path: Path) -> None:
         "/?other=1&task=abc123",
         "/index.html?task=new",
     ]
+
+
+AUTH_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { emailProblem, passwordProblem, nicknameProblem } = await import(moduleUrl);
+process.stdout.write(JSON.stringify({
+  email: [
+    emailProblem(''),
+    emailProblem('no-at-sign'),
+    emailProblem('a@b.c'),
+    emailProblem('x'.repeat(255) + '@a.b'),
+  ],
+  password: [
+    passwordProblem('short'),
+    passwordProblem('x'.repeat(8)),
+    passwordProblem('x'.repeat(64)),
+    passwordProblem('x'.repeat(65)),
+    passwordProblem('密'.repeat(24)),
+    passwordProblem('密'.repeat(25)),
+  ],
+  nickname: [nicknameProblem(''), nicknameProblem('  '), nicknameProblem('x'.repeat(51))],
+}));
+"""
+
+
+@requires_node
+def test_auth_js_uses_the_same_password_rules_as_the_backend(tmp_path: Path) -> None:
+    """#47：密码 8–64 字符且 UTF-8 ≤ 72 字节（bcrypt 上限）；页面先拦一次，不静默截断。"""
+
+    if not AUTH_JS.is_file():
+        pytest.fail("账号表单的校验逻辑应当在可测模块 static/js/auth.js 里（#47）")
+
+    rendered = _run_harness(AUTH_HARNESS, AUTH_JS, tmp_path)
+    email = rendered["email"]
+    assert email[0] != ""
+    assert email[1] != ""
+    assert email[2] == ""
+    assert email[3] != ""
+
+    password = rendered["password"]
+    assert password[0] != ""
+    assert password[1] == ""
+    assert password[2] == ""
+    assert password[3] != ""
+    assert password[4] == ""  # 24 个汉字正好 72 字节，是上限内的最后一个合法值
+    assert password[5] != ""  # 25 个汉字 = 75 字节，必须被拦住而不是截断
+    assert [item != "" for item in rendered["nickname"]] == [True, True, True]
+
+
+NAV_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { navItems } = await import(moduleUrl);
+process.stdout.write(JSON.stringify({
+  guest: navItems(null),
+  user: navItems({ nickname: '小明', email: 'a@b.c', status: 'active' }),
+  frozen: navItems({ nickname: '小明', email: 'a@b.c', status: 'frozen' }),
+}));
+"""
+
+
+@requires_node
+def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path) -> None:
+    """#47：游客看到登录入口；登录后看到昵称、用户空间与登出；冻结账号标出来。"""
+
+    if not NAV_JS.is_file():
+        pytest.fail("导航条应当在可测模块 static/js/nav.js 里（#47）")
+
+    rendered = _run_harness(NAV_HARNESS, NAV_JS, tmp_path)
+    guest = rendered["guest"]
+    assert [item["action"] for item in guest] == ["login"]
+
+    user = rendered["user"]
+    assert [item["kind"] for item in user] == ["text", "link", "button"]
+    assert user[0]["label"] == "你好，小明"
+    assert user[1]["href"] == "/space.html"
+    assert user[2]["action"] == "logout"
+
+    labels = [item["label"] for item in rendered["frozen"]]
+    assert any("冻结" in label for label in labels)
+
+
+API_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { ApiError } = await import(moduleUrl);
+const err = new ApiError('E_AUTH_REQUIRED', '请先登录', 401);
+process.stdout.write(JSON.stringify({
+  name: err.name,
+  code: err.code,
+  message: err.message,
+  status: err.status,
+  instanceofError: err instanceof Error,
+}));
+"""
+
+
+@requires_node
+def test_api_js_exposes_the_stable_error_code(tmp_path: Path) -> None:
+    """#47：页面按 `err.code` 分支（401 → 弹登录框），不解析文案。"""
+
+    if not API_JS.is_file():
+        pytest.fail("账号相关的 HTTP 封装应当在可测模块 static/js/api.js 里（#47）")
+
+    rendered = _run_harness(API_HARNESS, API_JS, tmp_path)
+    assert rendered == {
+        "name": "ApiError",
+        "code": "E_AUTH_REQUIRED",
+        "message": "请先登录",
+        "status": 401,
+        "instanceofError": True,
+    }
+
+
+def test_space_page_has_the_four_tabs_and_no_delete_account_button() -> None:
+    """#47 的落点（2）：用户空间先搭骨架，T2 **不做注销**。"""
+
+    assert SPACE_HTML.is_file(), "用户空间页面 static/space.html 应当在 #47 建出来"
+    text = SPACE_HTML.read_text(encoding="utf-8")
+    for tab in ("history", "favorites", "messages", "account"):
+        assert f'id="tab-{tab}"' in text
+        assert f'id="panel-{tab}"' in text
+    assert "注销" not in text
+    # 与主页同一条红线：页面不构造 img.src，也不引用图片端点（#47 不碰图片归属）。
+    assert "img.src" not in text
+    assert "/images/" not in text
+
+
+def test_index_page_wires_the_login_dialog_and_gated_submit() -> None:
+    """主页：导航条、登录/注册框、未登录时拦截提交并在登录后重放（#47）。"""
+
+    text = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="site-nav"' in text
+    assert 'id="auth-dialog"' in text
+    for field in ("login-email", "login-password", "register-email", "register-password"):
+        assert f'id="{field}"' in text
+    assert "pendingSubmit" in text
+    assert "refreshNav()" in text

@@ -64,7 +64,8 @@ v0.1 的产品形态是"无账号、无会话、拿到任务号就能取图"（A
 - 过期行由现有后台线程按 `expires_at` 清理（启动 + 周期），不是"从不清扫"；
   `user_session` 因此需要 `ix_user_session_expires (expires_at)`，复合索引
   `(user_id, expires_at)` 支撑不了全表 `DELETE … WHERE expires_at < ?`。
-- 不引入 CSRF token：内网 + SameSite=Lax + 写操作全 POST + 无第三方嵌入。风险记录在此；
+- 不引入 CSRF token：内网 + SameSite=Lax + 写操作全 POST（T2 的 `PATCH /api/account` 是例外，
+  与 POST 同受 SameSite=Lax 与全站同源约束）+ 无第三方嵌入。风险记录在此；
   上公网前必须重做，而 ADR-0003 已禁止公网暴露。
 - 不需要 `SECRET_KEY`：token 随机、服务端查表，不做签名。
 
@@ -73,6 +74,8 @@ v0.1 的产品形态是"无账号、无会话、拿到任务号就能取图"（A
 - 生成、队列、历史、收藏、消息、账号端点一律要求登录；**游客仍能打开页面**（`/`、`/space.html`），
   只有**动作**（生图、收藏、看历史…）才要求登录。公开端点：`/health`、`/api/models`、
   `/censored.jpg`。
+- 落地分两步：**T2** 只把 `POST /api/generate` 与 §3.9 的账号端点收进登录校验，队列/任务查询/
+  取图仍匿名（见 `docs/api.md` §0）；**T3** 随图片归属迁移把其余端点一并收口。
 - 图片只能属主取回：`GET /api/images/{id}`（WEBP 展示图）与 `/api/images/{id}/download`
   （PNG 原件）。别人的图与不存在的图**统一 404**（防枚举）；自己的图过期 410（见 §5）。
 - v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**删除**。

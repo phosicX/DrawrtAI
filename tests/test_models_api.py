@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.models.sampling import SAMPLERS, SCHEDULERS
 from tests.fake_comfy import SUCCESS, FakeComfyServer
+from tests.helpers import make_client
 from tests.helpers import wait_for_terminal as _wait_for_terminal
 
 
@@ -86,7 +87,7 @@ def test_models_endpoint_exposes_the_advanced_enums(client: TestClient) -> None:
 
 
 def test_submit_unknown_model_is_rejected_before_queueing(settings: Settings) -> None:
-    with TestClient(create_app(settings)) as client:
+    with make_client(settings) as client:
         response = client.post(
             "/api/generate", json={"prompt": "x", "model": "not-in-the-manifest"}
         )
@@ -216,7 +217,7 @@ def test_a_fictional_manifest_entry_is_listed_and_generated(
     path = tmp_path / "fictional.yaml"
     path.write_text(FICTIONAL_MANIFEST, encoding="utf-8")
 
-    with TestClient(create_app(replace(settings, model_manifest_path=path))) as client:
+    with make_client(replace(settings, model_manifest_path=path)) as client:
         listing = client.get("/api/models").json()["types"]
         assert [entry["type"] for entry in listing] == ["Fictional"]
         assert listing[0]["models"][0]["name"] == "Fictional_v9.safetensors"

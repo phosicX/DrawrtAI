@@ -116,14 +116,15 @@ document 真跑这些模块，断言产出的 `<img src>` 与状态文案——�
 ```
 app/
   main.py            FastAPI 入口（应用工厂 create_app）
-  api/               thin 路由：health / errors / generate / tasks / images / queue
-  core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）、
+  api/               thin 路由：health / errors / auth / account / generate / tasks / images / queue
+  core/              config（只读环境变量）、errors（十四码单一来源，v0.2）、logging（只记指纹）、
                      clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、
                      prompt（改写模板与强制负向词）、review（L2 判定）、
                      text_gate + llm（L1 文本闸与云端传输）、
                      queue（任务与串行 worker）、images（落盘/转码/TTL）、
+                     accounts（注册/登录/会话，v0.2）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
 static/              无构建链前端：index.html（主页，提交 → 轮询 → 看图）、space.html（用户页，v0.2）、

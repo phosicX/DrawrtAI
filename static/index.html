@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DrawrtAI v0.1</title>
+  <title>DrawrtAI v0.2</title>
   <style>
     body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 60rem; line-height: 1.6; }
     code, pre { background: #f4f4f4; padding: .1rem .3rem; border-radius: .2rem; }
@@ -28,11 +28,18 @@
     figure p { margin: .25rem 0 0; font-size: .85rem; color: #b02a37; }
     table { border-collapse: collapse; width: 100%; }
     td, th { border-bottom: 1px solid #ddd; padding: .25rem .5rem; text-align: left; }
+    #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+    #site-nav span { color: #444; }
+    dialog { max-width: 34rem; }
+    dialog form { margin-bottom: .75rem; }
+    dialog label { min-width: 5rem; }
+    dialog input[type="email"], dialog input[type="password"], dialog input[type="text"] { flex: 1 1 14rem; padding: .3rem .4rem; }
   </style>
 </head>
 <body>
-  <h1>DrawrtAI v0.1</h1>
-<p>单页自检：提交一次生成 → 轮询任务 → 看图。普通模式走 LLM 改写（#7），高级模式直接填采样参数（#5）；一次可出 1–4 张，网格逐张展示（#9）。</p>
+  <header id="site-nav"></header>
+  <h1>DrawrtAI v0.2</h1>
+<p>单页自检：提交一次生成 → 轮询任务 → 看图。普通模式走 LLM 改写（#7），高级模式直接填采样参数（#5）；一次可出 1–4 张，网格逐张展示（#9）。生成需要登录（#47）：没登录时提交会先弹登录框，登录后继续提交。</p>
 
   <h2>生成 <code>POST /api/generate</code></h2>
   <form id="generate-form">
@@ -116,12 +123,39 @@
   <h2>接口文档</h2>
   <p><a href="/docs">/docs</a> · <a href="/openapi.json">/openapi.json</a> · 契约说明见 <code>docs/api.md</code></p>
 
+  <!-- 登录/注册框（#47）：没登录时点「生成」或导航里的「登录」都会打开它。 -->
+  <dialog id="auth-dialog">
+    <h2>登录</h2>
+    <form id="login-form">
+      <label for="login-email">邮箱</label>
+      <input id="login-email" name="email" type="email" autocomplete="username" maxlength="254" required>
+      <label for="login-password">密码</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">登录</button>
+    </form>
+    <h2>注册</h2>
+    <form id="register-form">
+      <label for="register-email">邮箱</label>
+      <input id="register-email" name="email" type="email" autocomplete="username" maxlength="254" required>
+      <label for="register-password">密码</label>
+      <input id="register-password" name="password" type="password" autocomplete="new-password" required>
+      <label for="register-nickname">昵称</label>
+      <input id="register-nickname" name="nickname" type="text" maxlength="50" placeholder="可留空，默认用邮箱前缀">
+      <button type="submit">注册并登录</button>
+    </form>
+    <p id="auth-error" class="bad" role="alert"></p>
+    <button id="auth-cancel" type="button">取消</button>
+  </dialog>
+
   <script type="module">
     import { renderImages } from '/js/results.js';
     import { formatTaskStatus, isTerminal } from '/js/queue.js';
     import { buildGeneratePayload, MODE_ADVANCED } from '/js/form.js';
     import { renderRewrite } from '/js/prompt.js';
     import { hrefWithTask, taskIdFromSearch } from '/js/task_link.js';
+    import { ApiError, currentUser, logout, submitGeneration } from '/js/api.js';
+    import { renderNav } from '/js/nav.js';
+    import { mountAuthPanel } from '/js/auth.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -351,8 +385,60 @@
       }
     }
 
+    // ---- 账号（#47）：导航条 + 登录面板；提交被拦下时把提交动作记在 pendingSubmit 里 ----
+    const navEl = document.getElementById('site-nav');
+    let account = null;
+    let pendingSubmit = null;
+
+    const authPanel = mountAuthPanel({
+      dialog: document.getElementById('auth-dialog'),
+      onLoggedIn: function (user) {
+        account = user;
+        renderNav(navEl, { user: account, onLogin: openAuth, onLogout: doLogout });
+        const resume = pendingSubmit;
+        pendingSubmit = null;
+        if (resume) {
+          resume();
+        }
+      },
+      onCancel: function () {
+        pendingSubmit = null;
+      }
+    });
+
+    async function refreshNav() {
+      try {
+        account = await currentUser();
+      } catch (err) {
+        account = null;
+      }
+      renderNav(navEl, { user: account, onLogin: openAuth, onLogout: doLogout });
+    }
+
+    function openAuth() {
+      authPanel.open();
+    }
+
+    async function doLogout() {
+      try {
+        await logout();
+      } catch (err) {
+        // 登出失败也按已登出处理：cookie 的删除在服务端完成，页面刷新后仍是游客态。
+      }
+      account = null;
+      pendingSubmit = null;
+      renderNav(navEl, { user: account, onLogin: openAuth, onLogout: doLogout });
+      statusEl.textContent = '已登出。';
+    }
+
     formEl.addEventListener('submit', async function (event) {
       event.preventDefault();
+      // 生成需要登录（#47）：先弹登录框，登录成功后自动重放这次提交，表单值不丢。
+      if (!account) {
+        pendingSubmit = function () { formEl.requestSubmit(); };
+        openAuth();
+        return;
+      }
       const built = buildGeneratePayload({
         mode: modeEl.value,
         prompt: promptEl.value,
@@ -383,20 +469,24 @@
       statusEl.textContent = '提交中…';
       submitEl.disabled = true;
       try {
-        const response = await fetch('/api/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(built.payload)
-        });
-        const submitted = await readJson(response);
-        if (!response.ok || !submitted) {
-          // L1 命中时后端给的是可直接展示的原因（例如"输入内容未通过文本审核（色情）"）。
-          const error = submitted && submitted.error ? submitted.error : {};
-          const code = error.code || ('HTTP ' + response.status);
-          const reason = error.message ? ' — ' + error.message : '';
-          showError('提交失败：' + code + reason);
-          statusEl.textContent = '';
-          return;
+        let submitted;
+        try {
+          submitted = await submitGeneration(built.payload);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            // 会话过期：弹登录框，登录后重放这次提交（表单值还在）。
+            pendingSubmit = function () { formEl.requestSubmit(); };
+            openAuth();
+            statusEl.textContent = '';
+            return;
+          }
+          if (err instanceof ApiError) {
+            // L1 命中时后端给的是可直接展示的原因（例如"输入内容未通过文本审核（色情）"）。
+            showError('提交失败：' + err.code + (err.message ? ' — ' + err.message : ''));
+            statusEl.textContent = '';
+            return;
+          }
+          throw err;
         }
         renderStatus(submitted);
         // 任务号写进地址栏：刷新后按它重新查任务，改写结果随之恢复（#35）。
@@ -463,6 +553,7 @@
     loadHealth();
     loadErrors();
     loadModels();
+    refreshNav();
 
     const rememberedTaskId = taskIdFromSearch(location.search);
     if (rememberedTaskId) {

@@ -1,4 +1,4 @@
-"""八码单一来源：枚举、规格表、HTTP 端点与契约文档必须完全一致。"""
+"""错误码单一来源：枚举、规格表、HTTP 端点与契约文档必须完全一致（v0.2 共 14 码）。"""
 
 from __future__ import annotations
 
@@ -12,10 +12,9 @@ from fastapi.testclient import TestClient
 
 from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ERROR_SPECS, ApiError, ErrorCode, catalogue
-from app.main import create_app
 from app.models.api import GenerateRequest
 from app.services.workflow import WorkflowTemplateError
-from tests.helpers import wait_for_terminal
+from tests.helpers import make_client, wait_for_terminal
 
 # 期望值来自 issue #1 的 Implementation Decisions，不来自实现本身。
 EXPECTED_HTTP_STATUS: dict[str, int] = {
@@ -27,12 +26,20 @@ EXPECTED_HTTP_STATUS: dict[str, int] = {
     "E_REVIEW_DOWN": 503,
     "E_LLM_TIMEOUT": 504,
     "E_IMAGE_GONE": 410,
+    # v0.2（#47，ADR-0006 §2）：账号与会话
+    "E_AUTH_REQUIRED": 401,
+    "E_LOGIN_FAILED": 401,
+    "E_ACCOUNT_FROZEN": 403,
+    "E_FORBIDDEN": 403,
+    "E_NOT_FOUND": 404,
+    "E_EMAIL_TAKEN": 409,
 }
 
 
-def test_exactly_the_eight_codes_exist() -> None:
+def test_exactly_the_fourteen_codes_exist() -> None:
+    """v0.2：八码 + 账号六码（ADR-0006 §2）；T3 退役 E_BLOCKED_IMG 后回到十三码。"""
     assert sorted(code.value for code in ErrorCode) == sorted(EXPECTED_HTTP_STATUS)
-    assert len(ERROR_SPECS) == 8
+    assert len(ERROR_SPECS) == 14
 
 
 def test_every_code_has_specs() -> None:
@@ -79,7 +86,10 @@ def test_contract_document_lists_the_same_codes() -> None:
 
 
 def test_contract_document_points_internal_errors_to_adr_0004() -> None:
-    """ADR-0004：维持八码，内部错误由 E_COMFY_DOWN 兜底；契约表必须指向这篇 ADR。"""
+    """ADR-0004：v0.1 的八个业务码不变（v0.2 新增 6 个），内部错误由 E_COMFY_DOWN 兜底。
+
+    契约表必须指向这篇 ADR。
+    """
 
     doc = (REPO_ROOT / "docs" / "api.md").read_text(encoding="utf-8")
     comfy_row = next(
@@ -104,16 +114,14 @@ def _generate_and_wait(client: TestClient, *, timeout: float = 10.0) -> tuple[di
 def test_unexpected_service_error_returns_stable_json(
     settings: Settings, monkeypatch, caplog
 ) -> None:
-    """ADR-0004：未预期异常落成八码之一（E_COMFY_DOWN），堆栈只进日志、不进响应体。"""
-
-    app = create_app(settings)
+    """ADR-0004：未预期异常落成 E_COMFY_DOWN，堆栈只进日志、不进响应体。"""
 
     def boom(_request: GenerateRequest) -> None:
         raise RuntimeError("boom")
 
     with (
         caplog.at_level(logging.ERROR, logger="drawrtai"),
-        TestClient(app, raise_server_exceptions=False) as client,
+        make_client(settings, raise_server_exceptions=False) as client,
     ):
         monkeypatch.setattr(client.app.state.runtime.tasks, "submit", boom)
         response = client.post("/api/generate", json={"prompt": "x"})
@@ -137,10 +145,9 @@ def test_unexpected_worker_error_fails_task_as_comfy_down(
 
     monkeypatch.setattr("app.services.queue.build_workflow", boom)
 
-    app = create_app(settings)
     with (
         caplog.at_level(logging.ERROR, logger="drawrtai"),
-        TestClient(app) as client,
+        make_client(settings) as client,
     ):
         task, task_id = _generate_and_wait(client)
 
@@ -159,8 +166,7 @@ def test_disk_failure_fails_task_as_comfy_down(settings: Settings, tmp_path: Pat
     occupied_path = tmp_path / "not-a-directory"
     occupied_path.write_text("occupied", encoding="utf-8")
 
-    app = create_app(replace(settings, data_dir=occupied_path))
-    with TestClient(app) as client:
+    with make_client(replace(settings, data_dir=occupied_path)) as client:
         task, _ = _generate_and_wait(client)
 
     assert task["status"] == "failed"
@@ -176,8 +182,7 @@ def test_template_error_fails_task_as_comfy_down(settings: Settings, monkeypatch
 
     monkeypatch.setattr("app.services.queue.build_workflow", boom)
 
-    app = create_app(settings)
-    with TestClient(app) as client:
+    with make_client(settings) as client:
         task, _ = _generate_and_wait(client)
 
     assert task["status"] == "failed"

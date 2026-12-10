@@ -11,7 +11,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
-from app.main import create_app
 from tests.fake_comfy import (
     HIT,
     HIT_PARTIAL,
@@ -21,6 +20,7 @@ from tests.fake_comfy import (
     VERDICT_MISSING,
     FakeComfyServer,
 )
+from tests.helpers import make_client
 from tests.helpers import wait_for_terminal as _wait_for_terminal
 
 
@@ -128,7 +128,7 @@ def test_comfy_timeout_fails_the_task(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
     fast_timeout = replace(settings, comfy_poll_timeout_s=1.0, poll_interval_s=0.02)
-    with TestClient(create_app(fast_timeout)) as client:
+    with make_client(fast_timeout) as client:
         fake_comfy.fake.reset(TIMEOUT)
         submitted = _submit(client, prompt="slow one")
         # AC：状态能从 queued → generating 被轮询到（timeout 剧本会一直停在 generating）。
@@ -308,7 +308,7 @@ def test_unreachable_comfy_fails_the_task_with_comfy_down(
         comfy_base_url=f"http://127.0.0.1:{unused_port}",
         comfy_request_timeout_s=2.0,
     )
-    with TestClient(create_app(unreachable)) as client:
+    with make_client(unreachable) as client:
         submitted = _submit(client, prompt="a quiet lake at dawn")
         task = _wait_for_terminal(client, submitted["task_id"])
 
@@ -336,7 +336,7 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     assert 'id="resolution"' in page.text  # 分辨率随模型类型切换
     assert "fetch('/api/models'" in page.text
     assert 'id="results"' in page.text
-    assert "fetch('/api/generate'" in page.text
+    assert "submitGeneration" in page.text  # 提交统一走 api.js（#47），页面不自己拼 fetch
     assert "fetch('/api/tasks/'" in page.text
     assert "/js/results.js" in page.text  # 渲染逻辑在可测模块里
     assert 'type="module"' in page.text  # 少了它 import 就是 SyntaxError，整页 JS 全死
@@ -374,7 +374,12 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
     assert "count: countEl.value" in page.text
     assert "body.count =" not in page.text
     # 一次请求一个任务：页面只有一个提交点，不许自己循环提交（AC：一次 batch 出完）。
-    assert page.text.count("fetch('/api/generate'") == 1
+    # 提交本身走 api.js 的 submitGeneration（#47），页面里只允许一处调用。
+    assert page.text.count("await submitGeneration(") == 1
+    api_js = (
+        Path(__file__).resolve().parents[1] / "static" / "js" / "api.js"
+    ).read_text(encoding="utf-8")
+    assert api_js.count("'/api/generate'") == 1
     # 结果区是网格：1–4 张逐格排开，而不是挤在一条不换行的横条里。
     assert "display: grid" in page.text
     assert "grid-template-columns" in page.text

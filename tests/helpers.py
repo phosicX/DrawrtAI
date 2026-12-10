@@ -1,15 +1,24 @@
-"""测试共用的小工具：轮询任务到终态、等某个条件成立、断言静态模块的 MIME。"""
+"""测试共用的小工具：轮询任务到终态、等某个条件成立、断言静态模块的 MIME、
+以及 v0.2 起"带登录态"的 TestClient 工厂。"""
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
 
+from app.core.config import Settings
+from app.main import create_app
+
 TERMINAL = {"completed", "failed", "blocked"}
+
+#: 默认测试账号：同一个 `settings` 上的多个 client 共用它（重复注册时自动退回登录）。
+TEST_EMAIL = "tester@example.com"
+TEST_PASSWORD = "test-password-123"
 
 
 def sqlite_database_url(directory: Path, *, filename: str = "drawrtai-test.sqlite3") -> str:
@@ -59,3 +68,42 @@ def wait_until(probe: Callable[[], bool], timeout: float = 10.0) -> None:
             return
         time.sleep(0.01)
     raise AssertionError("条件在超时前没有成立")
+
+
+def authenticate(
+    client: TestClient, *, email: str = TEST_EMAIL, password: str = TEST_PASSWORD
+) -> dict[str, Any]:
+    """注册（或登录）一个测试账号，返回用户快照；cookie 落在 client 里。"""
+
+    response = client.post(
+        "/api/auth/register", json={"email": email, "password": password}
+    )
+    if response.status_code == 409:
+        response = client.post(
+            "/api/auth/login", json={"email": email, "password": password}
+        )
+    assert response.status_code in (200, 201), response.text
+    return dict(response.json()["user"])
+
+
+@contextmanager
+def make_client(
+    settings: Settings,
+    *,
+    reviewer: Any = None,
+    login: bool = True,
+    email: str = TEST_EMAIL,
+    password: str = TEST_PASSWORD,
+    **client_kwargs: Any,
+) -> Iterator[TestClient]:
+    """起一个 TestClient；默认先登录（ADR-0006 后果：v0.1 用例不再匿名）。
+
+    `login=False` 给"游客视角"用（401 文案、登录框行为）。启动就失败的用例
+    （坏 DATABASE_URL / 坏模板）不要用它：`__enter__` 会先抛 RuntimeError。
+    """
+
+    app = create_app(settings, reviewer=reviewer)
+    with TestClient(app, **client_kwargs) as client:
+        if login:
+            authenticate(client, email=email, password=password)
+        yield client

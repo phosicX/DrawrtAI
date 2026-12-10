@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.core.config import DEFAULT_WORKFLOW_DIR, Settings
 from app.main import create_app
 from app.services.workflow import MERGE_TEMPLATE_NAME, UNET_TEMPLATE_NAME
+from tests.helpers import make_client
 
 
 def test_health_reports_reachable_fake_comfy(client) -> None:
@@ -32,7 +33,7 @@ def test_health_says_whether_the_rewrite_is_configured(client, settings) -> None
     assert prompt == {"rewrite_configured": True, "model": settings.prompt_model}
 
     without_key = replace(settings, prompt_key=None)
-    with TestClient(create_app(without_key)) as bare:
+    with make_client(without_key) as bare:
         assert bare.get("/api/health").json()["prompt"]["rewrite_configured"] is False
 
 
@@ -40,7 +41,7 @@ def test_health_never_exposes_the_key(settings) -> None:
     """健康检查只说"配没配"，密钥本身不进任何响应。"""
 
     both_keys = replace(settings, review_key="test-review-key")
-    with TestClient(create_app(both_keys)) as client:
+    with make_client(both_keys) as client:
         body = client.get("/api/health").text
     assert "test-prompt-key" not in body
     assert "test-review-key" not in body
@@ -48,7 +49,7 @@ def test_health_never_exposes_the_key(settings) -> None:
 
 def test_health_starts_without_comfy_configured(tmp_path: Path, settings: Settings) -> None:
     without_comfy = replace(settings, comfy_base_url=None, data_dir=tmp_path / "var")
-    with TestClient(create_app(without_comfy)) as client:
+    with make_client(without_comfy) as client:
         response = client.get("/api/health")
     assert response.status_code == 200
     comfy = response.json()["comfy"]
@@ -66,7 +67,7 @@ def test_health_reports_unreachable_comfy(
         data_dir=tmp_path / "var",
         comfy_probe_timeout_s=1.0,
     )
-    with TestClient(create_app(unreachable)) as client:
+    with make_client(unreachable) as client:
         response = client.get("/api/health")
     assert response.status_code == 200
     comfy = response.json()["comfy"]

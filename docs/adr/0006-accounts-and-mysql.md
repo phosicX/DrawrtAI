@@ -31,7 +31,9 @@ v0.1 的产品形态是"无账号、无会话、拿到任务号就能取图"（A
   原稿「跑过一次就冻结本文件」与「CI 必须相等」自相矛盾，作废。
 - 访问层 SQLAlchemy 2.0 ORM（`app/db/`），驱动 PyMySQL + cryptography（MySQL 8.4 默认
   `caching_sha2_password`，PyMySQL 做完整认证需要 cryptography）。
-- 测试跑 **SQLite 内存库**（`create_all`），不依赖 MySQL，CI 因此不需要 service 容器。
+- 测试跑 **SQLite 文件库**（每个测试一个临时文件，`create_all`），不依赖 MySQL，CI 因此不需要
+  service 容器；测试连接必须开 `PRAGMA foreign_keys=ON`——SQLite 默认关闭外键，否则"注销级联删干净"
+  在测试里会静默不级联，变成"测试绿、MySQL 上行为不同"。
   代价：MySQL 专有行为不在 CI 覆盖，靠真机手工验证一次兜底。
 - 不做 Alembic。数据不跨机共享：各人本机库，演示机用 `phosicX`。
 

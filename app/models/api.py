@@ -264,7 +264,7 @@ class RegisterRequest(BaseModel):
     email: str = Field(min_length=1, max_length=254, description="登录标识，服务端转小写")
     password: str = Field(min_length=1, max_length=256, description="8–64 字符且 UTF-8 ≤ 72 字节")
     nickname: str | None = Field(
-        default=None, max_length=64, description="可空；为空取邮箱 @ 前的部分（最多 50 字）"
+        default=None, max_length=50, description="可空；为空取邮箱 @ 前的部分（最多 50 字）"
     )
 
 
@@ -284,7 +284,7 @@ class AuthResponse(BaseModel):
 class NicknameUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    nickname: str = Field(min_length=1, max_length=64)
+    nickname: str = Field(min_length=1, max_length=50)
 
 
 class PasswordChange(BaseModel):

@@ -288,7 +288,8 @@ class Accounts:
         now = self._clock.now()
         with self._db.session_factory() as session:
             stored = session.get(AppUser, user.id)
-            assert stored is not None
+            if stored is None:  # 并发删除（注销/后台清理）后会话已无归属
+                raise ApiError(ErrorCode.E_AUTH_REQUIRED)
             stored.last_login_at = now
             stored.updated_at = now
             token = self._create_session(session, stored.id, now)

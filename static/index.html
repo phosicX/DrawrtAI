@@ -140,7 +140,7 @@
       <label for="register-password">密码</label>
       <input id="register-password" name="password" type="password" autocomplete="new-password" required>
       <label for="register-nickname">昵称</label>
-      <input id="register-nickname" name="nickname" type="text" maxlength="64" placeholder="可留空，默认用邮箱前缀">
+      <input id="register-nickname" name="nickname" type="text" maxlength="50" placeholder="可留空，默认用邮箱前缀">
       <button type="submit">注册并登录</button>
     </form>
     <p id="auth-error" class="bad" role="alert"></p>
@@ -385,7 +385,6 @@
       }
     }
 
-    // ---- 账号（#47）：导航条 + 登录/注册框；提交被拦下时把提交动作记在 pendingSubmit 里 ----
     // ---- 账号（#47）：导航条 + 登录面板；提交被拦下时把提交动作记在 pendingSubmit 里 ----
     const navEl = document.getElementById('site-nav');
     let account = null;

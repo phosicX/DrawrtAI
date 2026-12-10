@@ -79,6 +79,21 @@ def test_duplicate_email_is_409_after_normalisation(anon_client: TestClient) -> 
     assert _error_code(again) == "E_EMAIL_TAKEN"
 
 
+def test_nickname_limit_is_50_everywhere(anon_client: TestClient) -> None:
+    """#57 B1：OpenAPI、api.md、服务层与库列同值 50，页面不再宣传 64。"""
+
+    spec = anon_client.get("/openapi.json").json()
+    nickname = spec["components"]["schemas"]["NicknameUpdate"]["properties"]["nickname"]
+    assert nickname["maxLength"] == 50
+
+    body = {
+        "email": "long-nick@example.com",
+        "password": TEST_PASSWORD,
+        "nickname": "x" * 60,
+    }
+    assert anon_client.post("/api/auth/register", json=body).status_code == 400
+
+
 @pytest.mark.parametrize(
     ("password", "expected"),
     [
@@ -180,6 +195,8 @@ def test_nickname_can_be_updated_and_is_trimmed(client: TestClient) -> None:
     assert updated.status_code == 200, updated.text
     assert updated.json()["user"]["nickname"] == "新昵称"
     assert client.patch("/api/account", json={"nickname": "  "}).status_code == 400
+    # 上限 50 与 api.md、服务层、库列 String(50) 同值：50 收、51 拒（#57 B1）
+    assert client.patch("/api/account", json={"nickname": "x" * 50}).status_code == 200
     assert client.patch("/api/account", json={"nickname": "x" * 51}).status_code == 400
 
 

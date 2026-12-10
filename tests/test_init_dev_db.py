@@ -74,17 +74,23 @@ def test_force_rebuilds_from_scratch(tmp_path: Path) -> None:
 
 
 def test_locked_file_is_reported_instead_of_a_traceback(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """后端开着 `--force` 是这脚本最常见的用法：要一句可读提示，不能漏 WinError 32。"""
+    """后端开着 `--force` 是最常见的用法：要一句可读提示，不能漏 WinError 32。
+
+    真锁只有 Windows 才有（POSIX 允许 unlink 打开中的文件），所以这里直接让 `unlink` 抛
+    `PermissionError`——这样 Linux 上的 CI 也覆盖到这条分支，而不是把用例 skip 掉。
+    """
 
     target = tmp_path / "dev.sqlite3"
     assert init_dev_db.main(["--path", str(target)]) == 0
-    holder = sqlite3.connect(target)  # 不关：模拟"后端还连着这个库"
-    try:
-        assert init_dev_db.main(["--path", str(target), "--force"]) == 1
-    finally:
-        holder.close()
+
+    def _locked(_self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(32, "另一个程序正在使用此文件，进程无法访问。")
+
+    monkeypatch.setattr(Path, "unlink", _locked)
+
+    assert init_dev_db.main(["--path", str(target), "--force"]) == 1
 
     err = capsys.readouterr().err
     assert "占用" in err

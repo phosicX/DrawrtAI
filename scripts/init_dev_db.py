@@ -8,7 +8,7 @@ r"""给"没有 MySQL 的开发机"造一份本地 SQLite 开发库（开发工�
 
 造完把打印出来的那一行写进**本机** `.env`（`.env` 已 gitignore，别提交）：
 
-    DATABASE_URL=sqlite:///./tmp/dev.db
+    DATABASE_URL=sqlite+pysqlite:///./tmp/dev.db
 
 边界说清楚，免得下一个人误用：
 
@@ -17,7 +17,7 @@ r"""给"没有 MySQL 的开发机"造一份本地 SQLite 开发库（开发工�
   MySQL 专有行为（唯一键大小写不敏感、CHECK、级联）仍以宿主机为准。
 - 默认拒绝覆盖已存在的文件；`--force` 才重建，防止手滑清掉本地数据。
 
-退出码：0 = 建好；1 = 拒绝（文件已存在且没给 `--force`）或建表失败。
+退出码：0 = 建好；1 = 拒绝（文件已存在且没给 `--force`）、文件被占用、或建表失败。
 """
 
 from __future__ import annotations
@@ -79,8 +79,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if target.exists():
         # WAL 模式会留 -wal / -shm 两个伴随文件；一起删掉才算真的重建。
-        for path in (target, Path(f"{target}-wal"), Path(f"{target}-shm")):
-            path.unlink(missing_ok=True)
+        # 后端还开着时 Windows 会锁住文件，unlink 抛 PermissionError——这恰是"重建 dev.db"
+        # 最常发生的时刻，要给可读提示，不能让原始 traceback 漏出去。
+        try:
+            for path in (target, Path(f"{target}-wal"), Path(f"{target}-shm")):
+                path.unlink(missing_ok=True)
+        except OSError:
+            print(
+                f"failed: {target} 被其它进程占用（后端还开着？）；先停服务再 --force",
+                file=sys.stderr,
+            )
+            return 1
 
     target.parent.mkdir(parents=True, exist_ok=True)
     settings = Settings(database_url=_resolve_url(target))

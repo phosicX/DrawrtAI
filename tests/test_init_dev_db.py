@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from scripts import init_dev_db
 
 EXPECTED_TABLES = {"app_user", "user_session", "image", "message"}
@@ -69,3 +71,21 @@ def test_force_rebuilds_from_scratch(tmp_path: Path) -> None:
 
     assert _tables(target) == EXPECTED_TABLES
     assert _user_count(target) == 0, "--force 要真的重建，而不是在旧库上补表"
+
+
+def test_locked_file_is_reported_instead_of_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """后端开着 `--force` 是这脚本最常见的用法：要一句可读提示，不能漏 WinError 32。"""
+
+    target = tmp_path / "dev.sqlite3"
+    assert init_dev_db.main(["--path", str(target)]) == 0
+    holder = sqlite3.connect(target)  # 不关：模拟"后端还连着这个库"
+    try:
+        assert init_dev_db.main(["--path", str(target), "--force"]) == 1
+    finally:
+        holder.close()
+
+    err = capsys.readouterr().err
+    assert "占用" in err
+    assert _tables(target) == EXPECTED_TABLES, "删不掉时不能把半截库留下"

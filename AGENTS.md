@@ -102,7 +102,8 @@ COMFY_OUTPUT_DIR=E:\Comfy-Desktop\ComfyUI-Shared\output
 ### 4.1 分支规范
 
 - 一张票一条短分支，命名 **`ticket/<issue号>-<短名>`**；分支生命周期 = 这张票的生命周期，合并后删除
-- **ID 用 issue 号，不要用 T 号**：T1 = `#11`、T2 = `#2`……照 T 号切会切到错误的票上
+- **ID 一律用 issue 号**：v0.1 曾用 T 号（T1 = `#11`、T2 = `#2`），**v0.2 起彻底不用**；
+  照 T 号切分支会切到一张已关闭的旧票上
 - **分支由实现者自己切**，不要别人代切（分支 + `git config user.name` 共同构成归属证据）
 - 切之前必须 `git pull --ff-only`：`main` 一直在动，切在旧基线上必冲突
 - 禁止直接往 `main` 提交；`main` 只接受 `gh pr merge --merge` 的合并提交
@@ -150,6 +151,9 @@ git push -u origin "ticket/$N-<slug>" --force-with-lease
 ```powershell
 & $gh pr merge <PR号> --merge --delete-branch
 ```
+
+- **作者是人也一样：不自合**。这条按"角色"论，不按"账号"论——作者只能往自己的分支追加 commit，
+  合并这一步永远落在别人身上，哪怕 PR 只改了一行。文档类的例外只有 §4.3.3 的契约档（作者自审后可自合）。
 
 - **合并前两道门**：① `gh pr view <PR> --json mergeable` 必须是 `MERGEABLE`（是 `CONFLICTING` 就退回作者 rebase，别自己解）；② 在自己机器上 `gh pr checkout <PR>` 跑一遍 `pytest`。两道都过才能 merge
 - **CI 是硬门禁**：PR 上 `.github/workflows/pr.yml` 必须全绿（ruff / mypy / pytest 的非 GPU 部分）；红的不许合，也不许“先合了再修”
@@ -281,7 +285,7 @@ static/            无构建链前端：index.html（主页）+ space.html（用
                    （由 FastAPI 挂载在 /）
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /
-                   gen_schema.py / create_admin.py（v0.2）
+                   gen_schema.py / init_dev_db.py / create_admin.py（v0.2）
 docs/              agents/, adr/, api.md
 db/                schema.sql（建库建表，人工执行）+ migrations/NNN-*.sql（ADR-0006）
 ```

@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS user_session (
   PRIMARY KEY (id),
   UNIQUE KEY uk_user_session_token (token_hash),
   KEY ix_user_session_user (user_id, expires_at),
+  KEY ix_user_session_expires (expires_at),
   CONSTRAINT fk_user_session_user FOREIGN KEY (user_id)
     REFERENCES app_user (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS image (
   id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   owner_id        BIGINT UNSIGNED NOT NULL,
   task_id         CHAR(32) NOT NULL COMMENT '生成它的任务号（uuid4().hex，非外键；任务本身不落库）',
+  ordinal         SMALLINT UNSIGNED NOT NULL COMMENT '该任务内的原始序号（0 起）；被拦截的序号缺席',
   model           VARCHAR(64)  NOT NULL COMMENT '模型 id',
   model_name      VARCHAR(120) NOT NULL COMMENT '显示名',
   positive_prompt TEXT NOT NULL,
@@ -76,8 +78,9 @@ CREATE TABLE IF NOT EXISTS image (
   width           SMALLINT UNSIGNED NOT NULL,
   height          SMALLINT UNSIGNED NOT NULL,
   mode            VARCHAR(16) NOT NULL,
-  favorited_at    DATETIME(6) NULL COMMENT '非空 = 已收藏，免于 7 天保留期',
-  created_at      DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  favorited_at    DATETIME(6) NULL COMMENT '非空 = 已收藏，免于保留期',
+  created_at      DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+                  COMMENT '过期规则见 ADR-0006 §5：未收藏且 7 天后接口恒 410，14 天后整行硬删',
   PRIMARY KEY (id),
   KEY ix_image_owner_created (owner_id, created_at),
   KEY ix_image_owner_fav     (owner_id, favorited_at),

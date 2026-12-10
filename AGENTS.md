@@ -96,6 +96,9 @@ COMFY_OUTPUT_DIR=E:\Comfy-Desktop\ComfyUI-Shared\output
 `main` 永远可运行。任何改动都走「票 → 分支 → PR → 他人合并」，**包括只有一个人做的前置票**。
 唯一的例外是**文档类**的两档规则（见 §4.3.3）：叙述档可直接推 `main`，契约档可免交叉审自合并。
 
+**这一节对人和 agent 同样适用**。区别只在能力，不在权利：agent 没有绕过的办法，人能直接推 `main`——
+但没有分支保护（私有仓免费版没有），所以"能不能"靠约定，不靠技术。人跳过流程时，流程对下一个人就不成立了。
+
 ### 4.1 分支规范
 
 - 一张票一条短分支，命名 **`ticket/<issue号>-<短名>`**；分支生命周期 = 这张票的生命周期，合并后删除
@@ -208,7 +211,7 @@ review（交叉审或轻验）做完，**不允许只给一段总结就结束**�
 | 档 | 文件 | 流程 |
 |---|---|---|
 | **契约档** | `AGENTS.md`、`docs/adr/*`、`docs/api.md`、`docs/API.yaml`、`GLOSSARY.md` | 照旧：票 → 分支 → PR；**免交叉审**，作者自审后自己 `gh pr merge --merge --delete-branch`；合并后 **24h 内**另一人抽查一次 diff（有问题开 follow-up） |
-| **叙述档** | `docs/*.md` 的其余文件、`README.md`、`docs/agents/*` | 直接 push `main`，commit 前缀 `docs(chore):`；push 后 CI 必须绿 |
+| **叙述档** | `docs/*.md` 的其余文件、`README.md`、`docs/agents/*`、**根目录元数据**（`LICENSE`、`NOTICE`、`.gitignore`、`.gitattributes`、`.editorconfig`、`CHANGELOG.md`、`CONTRIBUTING.md`） | 直接 push `main`，commit 前缀 `docs(chore):`；push 后 CI 必须绿 |
 
 三条硬边（写在规则里比记在脑子里可靠）：
 

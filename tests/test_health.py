@@ -46,9 +46,9 @@ def test_health_never_exposes_the_key(settings) -> None:
     assert "test-review-key" not in body
 
 
-def test_health_starts_without_comfy_configured(tmp_path: Path) -> None:
-    settings = Settings(comfy_base_url=None, data_dir=tmp_path / "var")
-    with TestClient(create_app(settings)) as client:
+def test_health_starts_without_comfy_configured(tmp_path: Path, settings: Settings) -> None:
+    without_comfy = replace(settings, comfy_base_url=None, data_dir=tmp_path / "var")
+    with TestClient(create_app(without_comfy)) as client:
         response = client.get("/api/health")
     assert response.status_code == 200
     comfy = response.json()["comfy"]
@@ -57,13 +57,16 @@ def test_health_starts_without_comfy_configured(tmp_path: Path) -> None:
     assert "未配置" in (comfy["detail"] or "")
 
 
-def test_health_reports_unreachable_comfy(tmp_path: Path, unused_port: int) -> None:
-    settings = Settings(
+def test_health_reports_unreachable_comfy(
+    tmp_path: Path, unused_port: int, settings: Settings
+) -> None:
+    unreachable = replace(
+        settings,
         comfy_base_url=f"http://127.0.0.1:{unused_port}",
         data_dir=tmp_path / "var",
         comfy_probe_timeout_s=1.0,
     )
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(unreachable)) as client:
         response = client.get("/api/health")
     assert response.status_code == 200
     comfy = response.json()["comfy"]
@@ -78,30 +81,35 @@ def test_static_skeleton_page_is_served(client) -> None:
     assert "DrawrtAI" in response.text
 
 
-def _startup_refusal(tmp_path: Path, workflow_dir: Path) -> str:
+def _startup_refusal(settings: Settings, tmp_path: Path, workflow_dir: Path) -> str:
     """以给定模板目录启动应用，返回"拒绝启动"的完整原因（启动必须抛错）。"""
 
-    settings = Settings(
+    broken = replace(
+        settings,
         comfy_base_url=None,
         data_dir=tmp_path / "var",
         workflow_dir=workflow_dir,
     )
     with pytest.raises(RuntimeError, match="工作流模板不可用") as exc_info, TestClient(
-        create_app(settings)
+        create_app(broken)
     ):
         pass
     return str(exc_info.value)
 
 
-def test_missing_workflow_template_refuses_to_start(tmp_path: Path) -> None:
+def test_missing_workflow_template_refuses_to_start(
+    tmp_path: Path, settings: Settings
+) -> None:
     """模板缺失是部署配置错误：启动时拒绝（可读原因），而不是等第一次生成才报。"""
 
-    message = _startup_refusal(tmp_path, tmp_path / "no-such-dir")
+    message = _startup_refusal(settings, tmp_path, tmp_path / "no-such-dir")
 
     assert "找不到工作流模板" in message
 
 
-def test_structurally_broken_workflow_template_refuses_to_start(tmp_path: Path) -> None:
+def test_structurally_broken_workflow_template_refuses_to_start(
+    tmp_path: Path, settings: Settings
+) -> None:
     """合法 JSON 但结构不对（缺 KSampler）同样是部署配置错误：启动即失败，不留到第一次生成。"""
 
     workflow = json.loads((DEFAULT_WORKFLOW_DIR / MERGE_TEMPLATE_NAME).read_text(encoding="utf-8"))
@@ -117,6 +125,6 @@ def test_structurally_broken_workflow_template_refuses_to_start(tmp_path: Path) 
     )
     (template_dir / MERGE_TEMPLATE_NAME).write_text(json.dumps(broken), encoding="utf-8")
 
-    message = _startup_refusal(tmp_path, template_dir)
+    message = _startup_refusal(settings, tmp_path, template_dir)
 
     assert "KSampler" in message

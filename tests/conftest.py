@@ -10,9 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import REPO_ROOT, Settings
+from app.db.engine import build_engine
+from app.db.models import Base
 from app.main import create_app
 from tests.fake_comfy import FakeComfyServer
 from tests.fake_llm import FakeLlmServer
+from tests.helpers import sqlite_database_url
 
 WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
 
@@ -33,8 +36,9 @@ def fake_llm() -> Iterator[FakeLlmServer]:
 def settings(
     tmp_path: Path, fake_comfy: FakeComfyServer, fake_llm: FakeLlmServer
 ) -> Settings:
-    return Settings(
+    resolved = Settings(
         comfy_base_url=fake_comfy.base_url,
+        database_url=sqlite_database_url(tmp_path),
         data_dir=tmp_path / "var",
         workflow_dir=WORKFLOW_DIR,
         comfy_request_timeout_s=5.0,
@@ -46,6 +50,13 @@ def settings(
         prompt_key="test-prompt-key",
         prompt_timeout_s=5.0,
     )
+    # 应用本身不建表（应用账号没有 DDL 权限）；测试里模拟"运维已经跑过 db/schema.sql"。
+    # 放在 settings 里而不是 client 里：不少用例直接用 create_app(settings) 起应用，
+    # 它们同样需要表在。
+    engine = build_engine(resolved)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    return resolved
 
 
 @pytest.fixture

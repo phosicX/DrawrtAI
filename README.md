@@ -37,6 +37,11 @@ Copy-Item .env.example .env
 
 ## 起服务
 
+v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 `db/schema.sql`（建库、建应用账号、
+四张表），再在 `.env` 填 `DATABASE_URL`（模板与格式见 [`.env.example`](.env.example)）。
+应用账号只有 DML 权限，**应用永不建表**：`DATABASE_URL` 缺失 / 连不上 / 缺表时服务会打印原因并
+拒绝启动，不会出现"页面能开、但每个动作都 500"的半可用状态。
+
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
@@ -73,7 +78,12 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-`pytest` **不依赖真机**：`tests/fake_comfy.py` 会在后台线程里起一个真的 HTTP 假服务
+`pytest` **不依赖真机、也不依赖 MySQL**：数据库用例跑在 `tmp_path` 下的 SQLite 临时文件库
+（每个测试一个文件，连接开 `PRAGMA foreign_keys=ON` + WAL）。建库脚本与模型的一致性由
+`tests/test_db.py` 调用 `scripts/gen_schema.py --check` 守住——改了 `app/db/models.py` 却忘了
+重新生成 `db/schema.sql`，CI 会直接红。
+
+`pytest` 的 ComfyUI 部分同样只用假服务：`tests/fake_comfy.py` 会在后台线程里起一个真的 HTTP 假服务
 （uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats`，并支持六种剧本：
 `success` / `hit` / `hit_partial` / `timeout` / `http_500` / `verdict_missing`。
 
@@ -98,7 +108,8 @@ document 真跑这些模块，断言产出的 `<img src>` 与状态文案——�
 app/
   main.py            FastAPI 入口（应用工厂 create_app）
   api/               thin 路由：health / errors / generate / tasks / images / queue
-  core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）
+  core/              config（只读环境变量）、errors（八码单一来源）、logging（只记指纹）、
+                     clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、
                      prompt（改写模板与强制负向词）、review（L2 判定）、

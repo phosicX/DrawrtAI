@@ -14,8 +14,13 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.9",
     "python-dotenv>=1.0",
-"Pillow>=10",
+    "Pillow>=10",
     "PyYAML>=6.0",
+    # v0.2 账号/会话持久化（ADR-0006）：MySQL 走 PyMySQL；8.4 默认 caching_sha2_password
+    # 需要 cryptography 才能完成认证。
+    "SQLAlchemy>=2.0",
+    "PyMySQL>=1.1",
+    "cryptography>=42",
 ]
 
 [project.optional-dependencies]

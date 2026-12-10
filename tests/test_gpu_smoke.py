@@ -65,6 +65,19 @@ def live_settings() -> Settings:
     return settings
 
 
+def _require_live_database(settings: Settings) -> None:
+    """应用层真机用例需要真 MySQL（T1 后由运维跑过 db/schema.sql）。
+
+    不给 SQLite 兜底：测试自己不建表（应用账号没有 DDL 权限），也不能用 SQLite 代替
+    ADR-0006 §1 要验证的 MySQL 口径。
+    """
+
+    if settings.database_url is None:
+        pytest.skip("没有 DATABASE_URL：应用层真机冒烟跳过（建表是运维的事）")
+    if not settings.database_url.startswith("mysql"):
+        pytest.skip("应用层真机冒烟要求 MySQL；SQLite 只是 CI 测试口径")
+
+
 @pytest.fixture
 def catalogue(live_settings: Settings) -> ModelCatalogue:
     return load_catalogue(live_settings.model_manifest_path)
@@ -100,6 +113,7 @@ def test_both_workflows_run_and_return_a_parsable_verdict(
     tmp_path: Path,
 ) -> None:
     choice = _choice_for(catalogue, kind)
+    _require_live_database(live_settings)
     settings = replace(
         live_settings,
         data_dir=tmp_path / f"var-{label}",

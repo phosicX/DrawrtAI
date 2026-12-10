@@ -272,7 +272,7 @@ review 一定会发现问题，但**不是每个发现都配得上一张票**。
 app/
   main.py          FastAPI 入口
   api/             路由（thin）
-  core/            config, errors, logging
+  core/            config, errors, logging, clock（可注入时钟）
   services/        artifacts / comfy / images / llm / model_catalogue / prompt /
                    queue / review / runtime / text_gate / warmup / workflow
   models/          pydantic schema

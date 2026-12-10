@@ -16,7 +16,11 @@ from pathlib import Path
 
 import pytest
 
+from app.core.config import Settings
+from app.db.engine import build_engine
+from app.db.models import Base
 from tests.fake_comfy import SUCCESS, FakeComfyServer
+from tests.helpers import sqlite_database_url
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # 演示脚本是 Windows PowerShell 5.1 兼容的：有 pwsh 用 pwsh，没有就用系统自带的 powershell。
@@ -26,6 +30,22 @@ pytestmark = pytest.mark.skipif(
     os.name != "nt" or POWERSHELL is None,
     reason="demo.ps1 只在 Windows + PowerShell 上运行",
 )
+
+
+@pytest.fixture(autouse=True)
+def demo_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """demo.ps1 真起后端；v0.2 起后端启动要数据库。
+
+    测试里模拟"运维跑过 db/schema.sql"：用 tmp_path 下 SQLite 文件库建好表，再把
+    `DATABASE_URL` 放进子进程环境（`_run_demo` 会继承 os.environ）。这样没有 MySQL 的
+    机器也能跑，且不依赖各人 `.env`。
+    """
+
+    database_url = sqlite_database_url(tmp_path, filename="demo.sqlite3")
+    engine = build_engine(Settings(database_url=database_url))
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    monkeypatch.setenv("DATABASE_URL", database_url)
 
 
 def _free_port() -> int:

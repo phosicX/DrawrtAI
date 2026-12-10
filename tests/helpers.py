@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
 
 TERMINAL = {"completed", "failed", "blocked"}
+
+
+def sqlite_database_url(directory: Path, *, filename: str = "drawrtai-test.sqlite3") -> str:
+    """测试库 URL：`directory` 下的 SQLite **文件**库（ADR-0006 §1，内存库跨线程不可用）。"""
+
+    return f"sqlite+pysqlite:///{(directory / filename).as_posix()}"
 
 # RFC 9239 推荐 `text/javascript`；`application/javascript` 是历史遗留值，浏览器同样接受。
 # Starlette 的 FileResponse 用 `mimetypes.guess_type()` 决定 MIME，而它**在 Windows 上读注册表**，

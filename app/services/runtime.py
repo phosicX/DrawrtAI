@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from app.core.config import Settings
 from app.core.logging import setup_logging
+from app.db.engine import Database
 from app.services.comfy import ComfyClient
 from app.services.images import ImageStore
 from app.services.model_catalogue import ManifestError, load_catalogue
@@ -37,6 +38,8 @@ class Runtime:
             request_timeout_s=settings.comfy_request_timeout_s,
             probe_timeout_s=settings.comfy_probe_timeout_s,
         )
+        # v0.2：数据库句柄。构造不连接；`start()` 里才校验"连得上 + 表在"（ADR-0006 §1）。
+        self.db = Database(settings)
         self.images = ImageStore(settings)
         self.tasks = TaskService(
             settings,
@@ -50,6 +53,8 @@ class Runtime:
 
     def start(self) -> None:
         setup_logging()
+        # 数据库先于一切后台线程：缺库/缺表时立刻拒绝启动，不启动 worker 与清理线程。
+        self.db.start()
         self._validate_workflow_templates()
         self.tasks.start()
         self.images.start()
@@ -57,6 +62,7 @@ class Runtime:
     def stop(self) -> None:
         self.images.stop()
         self.tasks.stop()
+        self.db.stop()
 
     def _validate_workflow_templates(self) -> None:
         """模板缺失/损坏/结构不符都是部署配置错误：启动时拒绝，而不是等第一次生成才报。

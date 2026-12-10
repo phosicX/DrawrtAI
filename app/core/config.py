@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from app.core.clock import Clock, SystemClock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = REPO_ROOT / "var"
@@ -58,6 +60,10 @@ class Settings:
     """一份不可变的运行期配置；测试直接构造它来指向假服务。"""
 
     comfy_base_url: str | None = None
+    # v0.2：MySQL 运行库（ADR-0006）。为空 / 非法时启动即拒绝，不出现"半可用"状态。
+    database_url: str | None = None
+    # 测试可注入；默认系统时钟。后续会话过期、图片保留期都从这里取 now（#46）。
+    clock: Clock = field(default_factory=SystemClock, compare=False, repr=False)
     queue_max: int = 10  # #8 消费：最多允许多少个任务同时排队（正在生成的不算）
     wait_per_image_s: int = 15  # #8 消费：粗估每张图的生成秒数（SDXL 1024/25 步实测 15s）
     img_ttl_min: int = 60  # #4 消费
@@ -95,6 +101,7 @@ class Settings:
             source = env
 
         base_url = (source.get("COMFY_BASE_URL") or "").strip().rstrip("/") or None
+        database_url = (source.get("DATABASE_URL") or "").strip() or None
         data_dir = (source.get("DRAWRTAI_DATA_DIR") or "").strip()
         manifest = (source.get("DRAWRTAI_MODEL_MANIFEST") or "").strip()
         comfy_output_dir = (source.get("COMFY_OUTPUT_DIR") or "").strip()
@@ -104,6 +111,7 @@ class Settings:
         prompt_model = (source.get("DRAWRTAI_PROMPT_MODEL") or "").strip()
         return cls(
             comfy_base_url=base_url,
+            database_url=database_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             wait_per_image_s=_env_int(source, "WAIT_PER_IMAGE_S", 15),
             img_ttl_min=_env_int(source, "IMG_TTL_MIN", 60),

@@ -37,8 +37,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        runtime.start()
         try:
+            # 启动失败（数据库不可用 / 缺表 / 模板损坏）必须抛出：服务拒绝启动，
+            # 而不是留下"页面能开、动作全 500"的半可用状态。
+            runtime.start()
             yield
         finally:
             runtime.stop()

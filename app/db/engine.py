@@ -2,8 +2,9 @@
 
 三条硬约束，都在这里落地：
 
-1. **应用不建表**：`Database.start()` 只做"连得上 + 四张表都在"校验，缺表就抛出可读错误，
-   由 `Runtime.start()` 让服务拒绝启动。建表是运维执行 `db/schema.sql` 的事（应用账号没有 DDL）。
+1. **应用不建表**：`Database.start()` 只做"连得上 + 四张表在 + 结构与模型一致（列 / 索引）"校验，
+   缺表或旧库结构不全就抛出可读错误，由 `Runtime.start()` 让服务拒绝启动。建表是运维执行
+   `db/schema.sql` 的事（应用账号没有 DDL）。
 2. **连接口径**：MySQL 每个连接 `SET time_zone = '+00:00'`（本机 MySQL 默认是 SYSTEM/+08:00，
    不设会把默认时间写成北京时间）；SQLite 每个连接 `PRAGMA foreign_keys=ON`（默认关闭，
    不设的话级联删除在测试里静默失效）、`busy_timeout` 与 WAL（worker 与图片清理线程会
@@ -24,6 +25,7 @@ from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
+from app.db.models import Base
 
 #: 启动校验的"表在"清单；四张表缺一不可（ADR-0006 §1）。
 REQUIRED_TABLES: tuple[str, ...] = ("app_user", "user_session", "image", "message")
@@ -121,22 +123,50 @@ def apply_connection_defaults(backend: str, cursor: Any) -> None:
         cursor.close()
 
 
+def _schema_gaps(connection: Any) -> tuple[list[str], list[str]]:
+    """对照模型检查四张表的结构，返回 (缺表, 缺列/索引的可读描述)。
+
+    光看"表在"不够：`CREATE TABLE IF NOT EXISTS` 不会给旧库补列 / 补索引，
+    缺 `image.ordinal` 的库能正常启动，直到 T3 第一次 INSERT 才 1054。启动时就拒绝。
+    """
+
+    inspector = inspect(connection)
+    existing_tables = set(inspector.get_table_names())
+    missing_tables = [name for name in REQUIRED_TABLES if name not in existing_tables]
+
+    drift: list[str] = []
+    for name in REQUIRED_TABLES:
+        if name in missing_tables:
+            continue
+        table = Base.metadata.tables[name]
+        actual_columns = {column["name"] for column in inspector.get_columns(name)}
+        actual_indexes = {str(index["name"]) for index in inspector.get_indexes(name)}
+        missing_columns = sorted({column.name for column in table.columns} - actual_columns)
+        missing_indexes = sorted(
+            {index.name for index in table.indexes if index.name} - actual_indexes
+        )
+        if missing_columns:
+            drift.append(f"{name} 缺列 {'、'.join(missing_columns)}")
+        if missing_indexes:
+            drift.append(f"{name} 缺索引 {'、'.join(missing_indexes)}")
+    return missing_tables, drift
+
+
 @dataclass(slots=True)
 class Database:
-    """进程级数据库句柄：启动时校验、给后续票提供 `engine` / `session`。"""
+    """进程级数据库句柄：启动时校验、给后续票提供 `engine` / `session_factory`。"""
 
     settings: Settings
     _engine: Engine | None = field(default=None, init=False, repr=False)
     _session_factory: sessionmaker[Session] | None = field(default=None, init=False, repr=False)
 
     def start(self) -> None:
-        """建引擎并确认"连得上 + 四张表都在"，否则抛 `DatabaseStartupError`。"""
+        """建引擎并确认"连得上 + 四张表在 + 结构与模型一致"，否则抛 `DatabaseStartupError`。"""
 
         engine = build_engine(self.settings)
         try:
             with engine.connect() as connection:
-                inspector = inspect(connection)
-                missing = [name for name in REQUIRED_TABLES if not inspector.has_table(name)]
+                missing_tables, drift = _schema_gaps(connection)
         except SQLAlchemyError as exc:
             engine.dispose()
             # 只报异常类型与驱动给出的原因；不拼接 URL（可能含密码）。
@@ -144,12 +174,20 @@ class Database:
                 f"数据库不可用（{type(exc).__name__}）：{exc}。"
                 "请确认数据库服务已启动、DATABASE_URL 正确；服务拒绝启动。"
             ) from exc
-        if missing:
+        if missing_tables:
             engine.dispose()
-            names = "、".join(missing)
+            names = "、".join(missing_tables)
             raise DatabaseStartupError(
                 f"数据库缺表：{names}。请先以 root 执行 db/schema.sql，然后重启服务"
                 "（应用账号只有 DML 权限，应用永不建表）；服务拒绝启动。"
+            )
+        if drift:
+            engine.dispose()
+            problems = "；".join(drift)
+            raise DatabaseStartupError(
+                f"数据库结构与模型不一致：{problems}。"
+                "请按 db/schema.sql 的说明重建（v0.2 开发期：DROP DATABASE drawrtai; 后重跑；"
+                "发布后执行 db/migrations/ 下对应脚本）；服务拒绝启动。"
             )
         self._engine = engine
         self._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -161,7 +199,7 @@ class Database:
         return self._engine
 
     @property
-    def session(self) -> sessionmaker[Session]:
+    def session_factory(self) -> sessionmaker[Session]:
         if self._session_factory is None:
             raise RuntimeError("数据库尚未启动：先调用 Database.start()")
         return self._session_factory

@@ -1,21 +1,22 @@
 -- DrawrtAI v0.2 schema —— MySQL 8.4
 --
--- 谁执行：本项目由 phosicX 以 root 执行一次（幂等，可重复跑）。
+-- 谁执行：本项目由 phosicX 以 root 执行（可重复执行，但见下面的"升级旧库"）。
 --          执行时带上 `--default-character-set=utf8mb4`（COMMENT 里有中文）。
--- 谁不执行：应用。应用账号只有 DML 权限，启动时只校验"连得上 + 表在"，缺表就拒绝启动。
--- 详见 docs/adr/0006-accounts-and-mysql.md。
+-- 谁不执行：应用。应用账号只有 DML 权限；启动时只校验"连得上 + 四张表在 + 结构与模型一致"，
+--          缺表 / 缺列 / 缺索引都拒绝启动。详见 docs/adr/0006-accounts-and-mysql.md。
 --
 -- 时间：所有 DATETIME(6) 均为 UTC。应用连接后执行 SET time_zone = '+00:00'，
 --       因此下面的 DEFAULT CURRENT_TIMESTAMP(6) 也是 UTC；手工插入请自己写 UTC 值。
 --
--- 改表：v0.2 是首次建库，直接改本文件即可（仅限尚无实例时）。
---       一旦有人跑过，后续变更写 db/migrations/NNN-*.sql 手写 ALTER，不改本文件的历史语义。
---       改表**先改 app/db/models.py**，再跑 `scripts/gen_schema.py` 重新生成下面的生成段；
---       不要手改生成段（CI 会逐字比对并变红）。
---
--- 本文件分两段：
+-- 本文件代表"最新一次全新安装"（ADR-0006 §1），分两段：
 --   手工段（本段到起始标记）：建库、应用账号、授权、USE、运维注释——人工维护；
 --   生成段（两个标记之间）：四张 CREATE TABLE，由 scripts/gen_schema.py 从 SQLAlchemy 模型生成。
+--   改表先改 app/db/models.py，再跑生成器；不要手改生成段（CI 会逐字比对并变红）。
+--
+-- 升级旧库：本文件可以重复执行，但 `CREATE TABLE IF NOT EXISTS` **不会**给已存在的表补列 / 补索引。
+--   * v0.2 开发期（库内无业务数据）：DROP DATABASE drawrtai; 后重跑本文件；
+--   * v0.2 发布后：变更新增 db/migrations/NNN-*.sql，再重生成生成段（新装拿最新，已装跑 migration）。
+--   启动校验会对照模型检查列 / 索引，旧库结构不全会明确拒绝启动。
 
 CREATE DATABASE IF NOT EXISTS drawrtai
   CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;

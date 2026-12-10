@@ -325,12 +325,33 @@ def test_foreign_keys_cascade_in_the_test_database(settings: Settings) -> None:
         engine.dispose()
 
 
+def test_schema_drift_refuses_startup(settings: Settings) -> None:
+    """旧库缺列 / 缺索引时必须拒绝启动，而不是等到第一次写才 1054。"""
+
+    engine = build_engine(settings)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE image DROP COLUMN ordinal"))
+            connection.execute(text("DROP INDEX ix_user_session_expires"))
+    finally:
+        engine.dispose()
+
+    with pytest.raises(DatabaseStartupError) as exc_info:
+        Database(settings).start()
+
+    message = str(exc_info.value)
+    assert "image 缺列 ordinal" in message
+    assert "user_session 缺索引 ix_user_session_expires" in message
+    assert "db/schema.sql" in message
+    assert "拒绝启动" in message
+
+
 def test_database_start_exposes_engine_and_sessions(settings: Settings) -> None:
     database = Database(settings)
     database.start()
     try:
         assert database.engine.dialect.name == "sqlite"
-        with database.session() as session:
+        with database.session_factory() as session:
             assert session.execute(text("SELECT 1")).scalar_one() == 1
     finally:
         database.stop()

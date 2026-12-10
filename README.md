@@ -80,8 +80,8 @@ v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 
 
 `pytest` **不依赖真机、也不依赖 MySQL**：数据库用例跑在 `tmp_path` 下的 SQLite 临时文件库
 （每个测试一个文件，连接开 `PRAGMA foreign_keys=ON` + WAL）。建库脚本与模型的一致性由
-`tests/test_db.py` 调用 `scripts/gen_schema.py --check` 守住——改了 `app/db/models.py` 却忘了
-重新生成 `db/schema.sql`，CI 会直接红。
+`tests/test_db.py` 调用生成器的 `check()` 守住（CLI 的 `--check` 同源）——改了 `app/db/models.py`
+却忘了重新生成 `db/schema.sql`，CI 会直接红。
 
 `pytest` 的 ComfyUI 部分同样只用假服务：`tests/fake_comfy.py` 会在后台线程里起一个真的 HTTP 假服务
 （uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats`，并支持六种剧本：

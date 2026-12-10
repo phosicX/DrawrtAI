@@ -90,8 +90,9 @@ class AppUser(Base):
         Timestamp,
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"),
-        # MySQL 的 ON UPDATE 保护手工 SQL；SQLite 测试库不认它，所以 ORM 侧也设一份，
-        # 让两边的行为一致（值相同，不是两个真相）。
+        # MySQL 的 ON UPDATE 保护不经过 ORM 的 UPDATE；SQLite 测试库不认它，所以 ORM 侧
+        # onupdate 让 ORM 发出的 UPDATE 也推进这一列（MySQL 上这条是秒精度）。
+        # 需要微秒级 updated_at 时由应用显式赋值，不依赖这两个默认值。
         onupdate=func.current_timestamp(),
     )
 

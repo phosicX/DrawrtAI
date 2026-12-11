@@ -155,7 +155,7 @@
     import { hrefWithTask, taskIdFromSearch } from '/js/task_link.js';
     import { ApiError, currentUser, logout, submitGeneration } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
-    import { mountAuthPanel } from '/js/auth.js';
+    import { landingPath, mountAuthPanel } from '/js/auth.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -394,6 +394,13 @@
       dialog: document.getElementById('auth-dialog'),
       onLoggedIn: function (user) {
         account = user;
+        // 管理员登录后直接进管理页（#51）：先清掉待重放的提交，避免跳到管理页后又出图。
+        const landing = landingPath(user);
+        if (landing) {
+          pendingSubmit = null;
+          window.location.href = landing;
+          return;
+        }
         renderNav(navEl, { user: account, onLogin: openAuth, onLogout: doLogout });
         const resume = pendingSubmit;
         pendingSubmit = null;

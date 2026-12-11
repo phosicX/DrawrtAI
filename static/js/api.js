@@ -104,3 +104,39 @@ export async function changePassword(currentPassword, newPassword) {
     throw parseError(result.status, result.data);
   }
 }
+
+// ---- 管理端（#51）：只有 admin 能调；非 admin / 冻结的 admin 一律 403 ----
+
+/** 分页用户列表。返回 `{users, total, page, page_size}`。 */
+export async function listUsers(page, pageSize) {
+  const query = '?page=' + encodeURIComponent(page || 1) +
+    '&page_size=' + encodeURIComponent(pageSize || 20);
+  const result = await requestJson('/api/admin/users' + query);
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
+/** 冻结必须带原因；原因会写进用户的消息里。返回更新后的账号。 */
+export async function freezeUser(id, reason) {
+  const result = await requestJson(
+    '/api/admin/users/' + encodeURIComponent(id) + '/freeze',
+    jsonBody({ reason: reason })
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.user;
+}
+
+export async function unfreezeUser(id) {
+  const result = await requestJson(
+    '/api/admin/users/' + encodeURIComponent(id) + '/unfreeze',
+    { method: 'POST' }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.user;
+}

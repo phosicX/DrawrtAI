@@ -51,6 +51,15 @@ v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 
 
 `pytest` 不需要 MySQL，也不需要这一步——测试自己会造临时的 SQLite 文件库。
 
+需要一个管理员账号时（v0.2，#51；没有注册管理员的 HTTP 入口）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\create_admin.py   # 交互输入邮箱与密码（不回显）
+```
+
+已有邮箱会被拒绝，不会把普通用户静默提权。管理员在主页登录后直接进入 `/admin.html`：
+能看用户列表、按原因冻结/解冻；**看不到**用户的图片与提示词。
+
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrawrtAI 管理</title>
+  <style>
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 72rem; line-height: 1.6; }
+    .ok { color: #157347; }
+    .bad { color: #b02a37; }
+    .muted { color: #666; }
+    #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+    table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+    th, td { border-bottom: 1px solid #ddd; padding: .4rem .5rem; text-align: left; vertical-align: top; }
+    th { background: #f6f6f6; white-space: nowrap; }
+    td { font-size: .95rem; }
+    .pager { display: flex; gap: .75rem; align-items: center; margin: 1rem 0; }
+    dialog { max-width: 32rem; }
+    dialog textarea { width: 100%; box-sizing: border-box; }
+    dialog .actions { display: flex; gap: .75rem; margin-top: .75rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header id="site-nav"></header>
+  <h1>管理</h1>
+  <p id="admin-status" class="muted" role="status">加载中…</p>
+
+  <main id="admin-main" hidden>
+    <p class="muted">
+      这里只看得到账号状态：看不到用户的图片，也看不到任何提示词。
+      冻结必须写原因，原因会通过消息告诉用户；冻结会立刻撤销该用户的全部会话。
+    </p>
+    <table aria-label="用户列表">
+      <thead>
+        <tr>
+          <th>邮箱</th>
+          <th>昵称</th>
+          <th>角色</th>
+          <th>状态</th>
+          <th>冻结原因</th>
+          <th>注册时间</th>
+          <th>最近登录</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="admin-users"></tbody>
+    </table>
+    <div class="pager">
+      <button type="button" id="admin-prev">上一页</button>
+      <span id="admin-page" class="muted">—</span>
+      <button type="button" id="admin-next">下一页</button>
+    </div>
+  </main>
+
+  <dialog id="freeze-dialog">
+    <h2>冻结账号</h2>
+    <p id="freeze-target" class="muted"></p>
+    <label for="freeze-reason">原因（1–200 字，会写进用户的消息）</label>
+    <textarea id="freeze-reason" rows="3" maxlength="200" required></textarea>
+    <p id="freeze-error" class="bad" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="freeze-confirm">确认冻结</button>
+      <button type="button" id="freeze-cancel">取消</button>
+    </div>
+  </dialog>
+
+  <script type="module">
+    import {
+      currentUser,
+      freezeUser,
+      listUsers,
+      logout,
+      unfreezeUser
+    } from '/js/api.js';
+    import { renderNav } from '/js/nav.js';
+    import { freezeReasonProblem, renderUserRows } from '/js/admin.js';
+
+    const navEl = document.getElementById('site-nav');
+    const statusEl = document.getElementById('admin-status');
+    const mainEl = document.getElementById('admin-main');
+    const tbodyEl = document.getElementById('admin-users');
+    const pageEl = document.getElementById('admin-page');
+    const prevEl = document.getElementById('admin-prev');
+    const nextEl = document.getElementById('admin-next');
+    const dialogEl = document.getElementById('freeze-dialog');
+    const targetEl = document.getElementById('freeze-target');
+    const reasonEl = document.getElementById('freeze-reason');
+    const freezeErrorEl = document.getElementById('freeze-error');
+    const freezeConfirmEl = document.getElementById('freeze-confirm');
+    const freezeCancelEl = document.getElementById('freeze-cancel');
+
+    let account = null;
+    let page = 1;
+    let total = 0;
+    let target = null;
+
+    function setStatus(text, bad) {
+      statusEl.textContent = text;
+      statusEl.className = bad ? 'bad' : 'muted';
+    }
+
+    function showGate(text) {
+      mainEl.hidden = true;
+      setStatus(text, true);
+    }
+
+    function describeError(err) {
+      if (err && err.status === 401) {
+        return '登录已过期，请回主页重新登录。';
+      }
+      if (err && err.status === 403) {
+        return err.message || '没有权限（需要管理员账号，且未被冻结）。';
+      }
+      return (err && err.message) || ('请求失败：' + err);
+    }
+
+    async function load(nextPage) {
+      const result = await listUsers(nextPage);
+      page = result.page;
+      total = result.total;
+      renderUserRows(tbodyEl, result.users, {
+        selfId: account.id,
+        onFreeze: openFreezeDialog,
+        onUnfreeze: unfreeze
+      });
+      const pages = Math.max(1, Math.ceil(total / result.page_size));
+      pageEl.textContent = '第 ' + page + ' / ' + pages + ' 页 · 共 ' + total + ' 个账号';
+      prevEl.disabled = page <= 1;
+      nextEl.disabled = page >= pages;
+    }
+
+    async function refresh() {
+      try {
+        await load(page);
+      } catch (err) {
+        showGate(describeError(err));
+      }
+    }
+
+    function openFreezeDialog(user) {
+      target = user;
+      targetEl.textContent = '目标：' + user.email + '（' + (user.nickname || '无昵称') + '）';
+      reasonEl.value = '';
+      freezeErrorEl.textContent = '';
+      dialogEl.showModal();
+      reasonEl.focus();
+    }
+
+    async function confirmFreeze() {
+      if (!target) {
+        return;
+      }
+      const problem = freezeReasonProblem(reasonEl.value);
+      if (problem) {
+        freezeErrorEl.textContent = problem;
+        return;
+      }
+      freezeConfirmEl.disabled = true;
+      freezeErrorEl.textContent = '';
+      try {
+        const updated = await freezeUser(target.id, reasonEl.value);
+        dialogEl.close();
+        setStatus('已冻结 ' + updated.email + '。', false);
+        await refresh();
+      } catch (err) {
+        freezeErrorEl.textContent = describeError(err);
+      } finally {
+        freezeConfirmEl.disabled = false;
+      }
+    }
+
+    async function unfreeze(user) {
+      if (!window.confirm('解冻 ' + user.email + '？解冻后该用户可以继续生成。')) {
+        return;
+      }
+      try {
+        const updated = await unfreezeUser(user.id);
+        setStatus('已解冻 ' + updated.email + '。', false);
+        await refresh();
+      } catch (err) {
+        setStatus(describeError(err), true);
+      }
+    }
+
+    async function doLogout() {
+      try {
+        await logout();
+      } catch (err) {
+        // 登出失败也按已登出处理：cookie 由服务端删除。
+      }
+      window.location.href = '/';
+    }
+
+    freezeCancelEl.addEventListener('click', function () {
+      dialogEl.close();
+      target = null;
+    });
+
+    freezeConfirmEl.addEventListener('click', confirmFreeze);
+
+    prevEl.addEventListener('click', function () {
+      if (page > 1) {
+        load(page - 1).catch(function (err) { setStatus(describeError(err), true); });
+      }
+    });
+
+    nextEl.addEventListener('click', function () {
+      load(page + 1).catch(function (err) { setStatus(describeError(err), true); });
+    });
+
+    async function init() {
+      try {
+        account = await currentUser();
+      } catch (err) {
+        account = null;
+      }
+      renderNav(navEl, {
+        user: account,
+        onLogin: function () { window.location.href = '/'; },
+        onLogout: doLogout
+      });
+      if (!account) {
+        showGate('请先回主页登录管理员账号。');
+        return;
+      }
+      if (account.role !== 'admin') {
+        showGate('这个页面只有管理员能看。');
+        return;
+      }
+      if (account.status === 'frozen') {
+        showGate('账号已冻结，不能管理用户。');
+        return;
+      }
+      mainEl.hidden = false;
+      setStatus('已登录：' + account.email);
+      await refresh();
+    }
+
+    init();
+  </script>
+</body>
+</html>

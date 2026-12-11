@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.db.engine import Database
 from app.services.accounts import Accounts
+from app.services.admin import AdminDirectory
 from app.services.comfy import ComfyClient
 from app.services.images import ImageLibrary, ImageStore
 from app.services.model_catalogue import ManifestError, load_catalogue
@@ -61,6 +62,8 @@ class Runtime:
             cleanup_interval_s=settings.session_cleanup_interval_s,
             images=self.image_library,
         )
+        # v0.2 管理端（#51）：用户列表与冻结/解冻。和 accounts 共用 db 与时钟。
+        self.admin = AdminDirectory(self.db, settings.clock)
         self.tasks = TaskService(
             settings,
             self.comfy,

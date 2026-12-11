@@ -406,7 +406,7 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 ### 3.9 账号与会话（v0.2，#47）
 
 会话靠 HttpOnly cookie `drawrtai_sid`，前端**看不到也读不到** token；`/api/auth/me` 是页面
-判断"有没有登录"的唯一入口。所有响应里的用户对象同形：
+判断"有没有登录"的唯一入口。§3.9 各端点响应里的用户对象同形（管理端的账号对象字段更多，见 §3.10）：
 
 ```json
 {
@@ -415,10 +415,13 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
     "email": "someone@example.com",
     "nickname": "someone",
     "role": "user",
-    "status": "active"
+    "status": "active",
+    "frozen_reason": null
   }
 }
 ```
+
+`frozen_reason` 只对**本人**返回：冻结后用户页顶部直接显示这句话（#51），解冻后恢复 `null`。
 
 | 端点 | 成功 | 说明 |
 |---|---|---|
@@ -433,6 +436,66 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 会话有效期 7 天，**滑动**：每次通过鉴权的请求都把它推到 `now + 7 天`（库里的 `expires_at` 与
 浏览器 cookie 的 `max-age` 一起滑动）。`/api/generate` 需要登录：未登录 `401 E_AUTH_REQUIRED`，
 冻结账号 `403 E_ACCOUNT_FROZEN`；L1 文本闸仍然在入队之前跑。
+
+管理员登录后前端直接落到 `/admin.html`（普通用户留在主页）；这是页面行为，不是接口契约。
+
+### 3.10 管理端（v0.2，#51）
+
+所有 `/api/admin/*` 都要求 `role=admin` **且**账号未被冻结：
+
+| 情况 | 响应 |
+|---|---|
+| 未登录 / 会话过期 | `401 E_AUTH_REQUIRED` |
+| 已登录但不是管理员 | `403 E_FORBIDDEN` |
+| 是管理员但账号被冻结 | `403 E_ACCOUNT_FROZEN` |
+
+管理端响应**只有账号字段**：没有密码哈希、没有会话 token、没有图片、没有提示词（ADR-0006 §6）。
+管理页的唯一入口是 `/admin.html`：管理员登录时由主页直接跳转；导航条与用户页**不出现**管理入口。
+一个用户对象同形：
+
+```json
+{
+  "user": {
+    "id": 8,
+    "email": "bad@example.com",
+    "nickname": "坏",
+    "role": "user",
+    "status": "frozen",
+    "frozen_reason": "发布违规内容",
+    "frozen_at": "2026-12-10T09:05:00",
+    "created_at": "2026-12-09T01:02:03",
+    "last_login_at": "2026-12-10T08:00:00"
+  }
+}
+```
+
+| 端点 | 成功 | 说明 |
+|---|---|---|
+| `GET /api/admin/users` | `200` | 查询参数 `page`（≥1，默认 1）、`page_size`（1–100，默认 20）；返回 `{users, total, page, page_size}`，按注册时间倒序。参数越界 → `400 E_BAD_REQUEST` |
+| `POST /api/admin/users/{id}/freeze` | `200` | 体：`{reason}`（1–200 字，服务端去首尾空白）。成功返回 `{user}`，`status=frozen`。冻结会**立即撤销该用户的全部会话**，并写一条消息（`kind=frozen`，正文含原因） |
+| `POST /api/admin/users/{id}/unfreeze` | `200` | 无请求体。成功返回 `{user}`，`status=active`，`frozen_reason` / `frozen_at` 清空；写一条消息（`kind=unfrozen`）。被撤销的会话不会复活，用户需重新登录 |
+
+冻结/解冻的拒绝口径：
+
+| 情况 | 响应 |
+|---|---|
+| 目标不存在 | `404 E_NOT_FOUND` |
+| 冻结原因为空 / 只有空白 / 超过 200 字 | `400 E_BAD_REQUEST` |
+| 冻结或解冻**自己** | `400 E_BAD_REQUEST` |
+| 目标已经是冻结状态（再次冻结） | `400 E_BAD_REQUEST` |
+| 目标没有被冻结（解冻） | `400 E_BAD_REQUEST` |
+
+冻结只拦**写**：读、登出、**注销**仍可用。注销走 §3.9 的 `POST /api/account/delete`（#49 已落地），
+它依赖 `AccountDep`（而不是 `ActiveAccountDep`），所以冻结用户不会被 `E_ACCOUNT_FROZEN` 误拦；
+`tests/test_admin_api.py` 里有「冻结账号仍能注销」的集成测试。
+
+管理员账号只能由运维在服务器上建（没有注册管理员的 HTTP 入口）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\create_admin.py
+```
+
+脚本交互输入邮箱与密码（不回显、要输两次）；已有邮箱一律拒绝，**不会**静默把普通用户提权。
 
 ## 4. 内部契约：ComfyUI 侧
 

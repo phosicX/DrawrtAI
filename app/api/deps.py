@@ -62,5 +62,20 @@ def require_active_account(request: Request, response: Response) -> Account:
     return account
 
 
+def require_admin(request: Request, response: Response) -> Account:
+    """管理端依赖：必须是 admin，且账号没有被冻结（ADR-0006 §6）。
+
+    冻结的 admin 也过不去：冻结是账号状态，和角色是两件事。
+    """
+
+    account = require_account(request, response)
+    if account.role != "admin":
+        raise ApiError(ErrorCode.E_FORBIDDEN)
+    if account.frozen:
+        raise ApiError(ErrorCode.E_ACCOUNT_FROZEN)
+    return account
+
+
 AccountDep = Annotated[Account, Depends(require_account)]
 ActiveAccountDep = Annotated[Account, Depends(require_active_account)]
+AdminDep = Annotated[Account, Depends(require_admin)]

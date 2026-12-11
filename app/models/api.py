@@ -261,6 +261,9 @@ class UserInfo(BaseModel):
     nickname: str = Field(description="展示用昵称；注册时留空则取邮箱 @ 前 50 字")
     role: Literal["user", "admin"] = Field(description="user / admin（与库里的 CHECK 约束同值）")
     status: Literal["active", "frozen"] = Field(description="active / frozen；frozen 只能只读")
+    frozen_reason: str | None = Field(
+        default=None, description="冻结原因，用户页顶部展示；解冻后清空；正常账号为 null"
+    )
 
 
 class RegisterRequest(BaseModel):
@@ -309,6 +312,46 @@ class AccountDeletion(BaseModel):
     password: str = Field(min_length=1, max_length=256, description="重输当前密码")
     confirmation: str = Field(
         min_length=1, max_length=16, description="确认词，必须原样输入「删除」"
+    )
+
+
+class AdminUserInfo(BaseModel):
+    """管理列表里的一行：**只有账号状态**，没有图片、提示词、密码哈希或会话。
+
+    冻结原因与时间只对 `status=frozen` 有意义，其余时候为 null。
+    """
+
+    id: int
+    email: str
+    nickname: str
+    role: Literal["user", "admin"]
+    status: Literal["active", "frozen"]
+    frozen_reason: str | None = Field(default=None, description="冻结原因；解冻后清空")
+    frozen_at: datetime | None = Field(default=None, description="冻结时间；解冻后清空")
+    created_at: datetime
+    last_login_at: datetime | None = None
+
+
+class AdminUserResponse(BaseModel):
+    user: AdminUserInfo
+
+
+class AdminUserListResponse(BaseModel):
+    users: list[AdminUserInfo]
+    total: int = Field(description="全部账号数（与分页无关）")
+    page: int
+    page_size: int
+
+
+class FreezeRequest(BaseModel):
+    """冻结必须带原因（ADR-0006 §6）：原因会写进 `message` 交给用户看。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="去掉首尾空白后 1–200 字（上限由服务层判，原始值上限 1000）",
     )
 
 

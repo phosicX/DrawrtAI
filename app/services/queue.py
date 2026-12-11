@@ -686,6 +686,8 @@ def _image_metadata(task: Task, ordinal: int) -> ImageMetadata:
     """一张通过审核的图的完整生成参数（`image` 表的列）。"""
 
     positive, negative = _visible_prompts(task)
+    # `model` 是 VARCHAR(64)、`model_name` 是 VARCHAR(120)；清单目前只有一个 name 字段，
+    # 当前最长 22 字符。清单将来放宽名字长度时要同时处理列宽（#52 做详情时一起看）。
     return ImageMetadata(
         owner_id=task.owner_id,
         task_id=task.id,

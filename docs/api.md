@@ -11,7 +11,8 @@
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
   **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图（§3.5 / §3.6），
-  以及 §3.9 的账号端点。公开端点只有 `/api/health`、`/api/errors`、`/api/models` 与静态页
+  以及 §3.9 里除注册 / 登录 / 登出之外的账号端点。**匿名可用的端点**：`/api/health`、
+  `/api/errors`、`/api/models`、`POST /api/auth/register` / `login` / `logout`，以及静态页
   （含 `/censored.jpg`）。取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
 
 ## 1. 通用错误体
@@ -293,7 +294,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 
 ### 3.5 `GET /api/images/{id}` — 展示图（需要登录）
 
-`200`，`image/webp`。只认**属主**；首次请求时从 PNG 原件懒转码并缓存，之后直接命中缓存。
+`200`，`image/webp`。只认**属主**；展示图在落库时预热，缓存缺失 / 损坏时按需从原件重建。
 
 - 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；
 - 没有这个 id、或者这张图不是你的 → `404 E_NOT_FOUND`（两种情形同形，防枚举，ADR-0006 §4）；

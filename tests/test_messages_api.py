@@ -227,6 +227,14 @@ def test_messages_are_private_to_the_owner(settings: Settings, client: TestClien
         assert owner.get("/api/messages").json()["unread"] == 1
 
 
+def test_read_rejects_more_than_a_thousand_ids(client: TestClient) -> None:
+    """契约边界：`ids` 最多 1000 个（docs/api.md §3.11），超过是 400 而不是 500。"""
+
+    response = client.post("/api/messages/read", json={"ids": list(range(1001))})
+    assert response.status_code == 400
+    assert error_code(response) == "E_BAD_REQUEST"
+
+
 @pytest.mark.parametrize(
     "path",
     ["/api/messages", "/api/messages/read", "/api/messages/1"],

@@ -350,7 +350,7 @@ class AccountDeletion(BaseModel):
 class MessageInfo(BaseModel):
     """一条账号通知（ADR-0006 §7）。只有冻结 / 解冻两种，用户不能创建也不能删除。
 
-    `read_at` 非空 = 已读；打开消息页会把该用户全部未读一次标掉。
+    `read_at` 非空 = 已读；打开消息页会把**这次看到的消息**按 id 标已读（ADR-0006 §7）。
     """
 
     id: int
@@ -372,7 +372,10 @@ class MessageReadRequest(BaseModel):
 
     ids: list[int] = Field(
         max_length=1000,
-        description="要标已读的消息 id；不属于当前用户的 id 不生效，已读的 id 是 no-op",
+        description=(
+            "要标已读的消息 id，最多 1000 个；"
+            "不属于当前用户的 id 不生效，已读的 id 是 no-op"
+        ),
     )
 
 
@@ -384,7 +387,10 @@ class MessageListResponse(BaseModel):
 
 
 class UnreadResponse(BaseModel):
-    """未读数。导航角标用它；`POST /api/messages/read` 成功也返回 `{unread: 0}`。"""
+    """未读数。导航角标用它；`POST /api/messages/read` 返回**标完之后剩余**的未读数。
+
+    只有全部标完才是 0；列表之后新到的消息仍会计入。
+    """
 
     unread: int
 

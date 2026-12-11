@@ -153,12 +153,9 @@ export async function listMessages() {
   return result.data;
 }
 
-/** 未读数；没登录返回 0（导航角标在游客态不报错，也不该弹登录框）。 */
+/** 未读数；失败抛 ApiError（导航用 `unreadForNav` 兜底成 0，不弹登录框）。 */
 export async function unreadMessages() {
   const result = await requestJson('/api/messages/unread');
-  if (result.status === 401) {
-    return 0;
-  }
   if (!result.ok || !result.data) {
     throw parseError(result.status, result.data);
   }

@@ -46,7 +46,7 @@ export function renderNav(container, options, doc) {
       link.href = item.href;
       link.textContent = item.label;
       if (item.badge) {
-        // 未读数单独一个 span：样式与文案（title）都在这里，页面不用各自拼。
+        // 未读数单独一个 span：结构与文案（title）在这里；角标外观由各页的 #site-nav 规则提供。
         const badge = documentRef.createElement('span');
         badge.className = 'nav-badge';
         badge.textContent = item.badge;

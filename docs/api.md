@@ -561,7 +561,7 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 |---|---|---|
 | `GET /api/messages` | `200` | 返回 `{messages, unread}`；`messages` **最新在前**、不分页（消息只由账号状态变化产生）。每条是 `{id, kind, body, created_at, read_at}`：`kind` 为 `frozen` / `unfrozen`，`read_at` 为 `null` 表示未读 |
 | `GET /api/messages/unread` | `200` | 返回 `{unread}`；导航角标用它，口径与列表响应里的 `unread` 相同。角标只要一个数字，不该为了数字把消息正文（含冻结原因）拉到每个页面 |
-| `POST /api/messages/read` | `200` | 体：`{ids: [int]}`，把**这些 id 里属于当前用户且尚未读**的消息标成已读，返回**剩余**未读数（`{unread}`）。页面传列表里刚渲染过的 id，因此列表之后新到的消息不会被吞掉；别人的 id 不生效，已读的 id 是 no-op，空数组也返回 200 |
+| `POST /api/messages/read` | `200` | 体：`{ids: [int]}`，`ids` 最多 1000 个（1001 个 → `400 E_BAD_REQUEST`）。把**这些 id 里属于当前用户且尚未读**的消息标成已读，返回**剩余**未读数（`{unread}`）。页面传列表里刚渲染过的 id，因此列表之后新到的消息不会被吞掉；别人的 id 不生效，已读的 id 是 no-op，空数组也返回 200 |
 
 冻结消息的正文包含管理员填写的原因；解冻消息的正文带**原冻结原因**（解冻接口没有 reason 参数，
 原因取自被清掉的 `frozen_reason`）。时间与其它端点一样是 naive UTC（ADR-0006 §5），页面按浏览器时区展示。

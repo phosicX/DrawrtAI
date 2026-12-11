@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from app.core.clock import FrozenClock
 from app.core.config import Settings
@@ -126,10 +126,13 @@ def test_background_cleanup_tombstones_expired_images_without_being_asked(
         image = task["images"][0]
         _travel(client, clock, 8 * DAY)
 
-        wait_until(lambda: not image_original_path(settings, image["id"]).exists())
+        # 墓碑分两步提交：先删文件、再清提示词。等"提示词已清空"而不是等文件消失——
+        # 文件消失那一刻提示词可能还没清，CI 上会随机踩到中间态（#60 复审）。
+        wait_until(lambda: image_rows(client)[0]["positive_prompt"] == "")
         row = image_rows(client)[0]
-        assert row["positive_prompt"] == ""
         assert row["negative_prompt"] == ""
+        assert not image_original_path(settings, image["id"]).exists()
+        assert not image_display_path(settings, image["id"]).exists()
         assert client.get(image["url"]).status_code == 410
 
 
@@ -253,6 +256,29 @@ def test_delete_removes_row_and_files_immediately_and_then_404(
         assert client.delete(image["url"]).status_code == 404
         # 同批的另一张不受影响。
         assert client.get(kept["url"]).status_code == 200
+
+
+def test_delete_of_a_row_already_hard_deleted_is_404_not_503(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """清理线程抢先硬删同一行（墓碑期满）后，DELETE 仍是 404，不是 503。
+
+    行在事务里被删掉、文件可能还在：`delete` 用 `DELETE ... WHERE id AND owner_id`
+    按 rowcount 判断，不会因为 `session.delete` 撞上已消失的行抛 `StaleDataError`（#60 复审）。
+    """
+
+    with make_client(settings) as client:
+        task = generate_task(client, fake_comfy)
+        image = task["images"][0]
+
+        # 模拟清理线程：先把行硬删掉（文件故意不删，确认不会因此变成 500/503）。
+        with client.app.state.runtime.db.session_factory() as session:
+            session.execute(delete(ImageRow).where(ImageRow.id == image["id"]))
+            session.commit()
+
+        response = client.delete(image["url"])
+        assert response.status_code == 404, response.text
+        assert response.json()["error"]["code"] == "E_NOT_FOUND"
 
 
 def test_delete_accepts_only_the_owner(settings: Settings, fake_comfy: FakeComfyServer) -> None:

@@ -339,8 +339,8 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 ### 3.6.2 `DELETE /api/images/{id}` — 删除图片（需要登录）
 
 `204`，无响应体。用户明确要求销毁自己的图：**立刻**删行 + 两个文件，之后按 id 取图只有
-`404 E_NOT_FOUND`（不打墓碑，与"过期"区分，ADR-0006 §5）。这是全项目**唯一**的图片删除 handler：
-过期图由清理线程按保留期处理，不经过这里。
+`404 E_NOT_FOUND`（不打墓碑，与"过期"区分，ADR-0006 §5）。这是全项目**唯一**的单图删除入口
+（注销账号时的批量删图走 §3.9 的 `POST /api/account/delete`）：过期图由清理线程按保留期处理，不经过这里。
 
 - 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；
 - 冻结账号 → `403 E_ACCOUNT_FROZEN`（ADR-0006 §6 的只读清单含"删除图片"）；
@@ -428,7 +428,7 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 | `GET /api/auth/me` | `200` | 没登录 / 会话过期 → `401 E_AUTH_REQUIRED` |
 | `PATCH /api/account` | `200` | 体：`{nickname}`（1–50 字符，服务端去首尾空白）。冻结 → `403 E_ACCOUNT_FROZEN` |
 | `POST /api/account/password` | `204` | 体：`{current_password, new_password}`。旧密码错 → `401 E_LOGIN_FAILED`；成功后删掉该用户**其它**会话，当前会话保留 |
-| `POST /api/account/delete` | `204` | 体：`{password, confirmation}`，`confirmation` 必须原样输入「删除」。硬删用户行、图片行与文件、会话、消息（外键级联 + 应用删文件），同时清 cookie；之后同邮箱可重新注册。确认词不对 → `400 E_BAD_REQUEST`；密码不对 → `401 E_LOGIN_FAILED`。**冻结账号也能注销**（ADR-0006 §6） |
+| `POST /api/account/delete` | `204` | 体：`{password, confirmation}`，`confirmation` 去首尾空白后必须是「删除」。硬删用户行、图片行与文件、会话、消息（外键级联 + 应用删文件），同时清 cookie；之后同邮箱可重新注册。确认词不对 → `400 E_BAD_REQUEST`；密码不对 → `401 E_LOGIN_FAILED`。**冻结账号也能注销**（ADR-0006 §6） |
 
 会话有效期 7 天，**滑动**：每次通过鉴权的请求都把它推到 `now + 7 天`（库里的 `expires_at` 与
 浏览器 cookie 的 `max-age` 一起滑动）。`/api/generate` 需要登录：未登录 `401 E_AUTH_REQUIRED`，

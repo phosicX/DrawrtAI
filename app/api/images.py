@@ -10,8 +10,9 @@
 - 墓碑期满、行被清理线程硬删之后 → `404 E_NOT_FOUND`：这一行真的没了；
 - 本机转码失败 → `503 E_COMFY_DOWN`（八码里没有内部错误，ADR-0004；异常类型只进日志）。
 
-`DELETE /api/images/{id}` 是**唯一**的图片删除 handler（用户显式销毁 = 立刻删行 + 文件 → 404）；
-过期图由清理线程按保留期处理，不经过它（ADR-0006 §5）。
+`DELETE /api/images/{id}` 是**唯一**的单图删除入口（用户显式销毁 = 立刻删行 + 文件 → 404）；
+过期图由清理线程按保留期处理，不经过它（ADR-0006 §5）；注销账号的批量删图走
+`POST /api/account/delete`，也不经过这里。
 
 命中审核的图**没有行、没有 id**（AGENTS §6），所以根本走不到这里：任何 id 都只会 404。
 """
@@ -68,7 +69,7 @@ def download_image(image_id: int, request: Request, account: AccountDep) -> Resp
 def delete_image(image_id: int, request: Request, account: ActiveAccountDep) -> None:
     """用户明确要求销毁：立刻删行 + 文件，之后按 id 取图只有 404（不打墓碑）。
 
-    这是**唯一**的删除 handler：过期图由清理线程按保留期处理，不走这里（ADR-0006 §5）。
+    这是**唯一**的单图删除入口：过期图由清理线程按保留期处理，不走这里（ADR-0006 §5）。
     """
 
     runtime = get_runtime(request)

@@ -33,9 +33,11 @@ from collections.abc import Container, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 from PIL import Image as PILImage
 from sqlalchemy import delete, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.core.clock import Clock
@@ -136,7 +138,10 @@ class ImageStore:
 
         removed = 0
         with self._lock:
-            for directory, suffix in ((self._images_dir, ".png"), (self._cache_dir, ".webp")):
+            for directory, suffix in (
+                (self._images_dir, ".png"),
+                (self._cache_dir, ".webp"),
+            ):
                 if not directory.is_dir():
                     continue
                 for path in directory.iterdir():
@@ -149,7 +154,16 @@ class ImageStore:
                     )
                     if owned:
                         continue
-                    path.unlink(missing_ok=True)
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as exc:
+                        # 一个被占用的残留文件不该拖垮启动：跳过它，下一轮启动再试。
+                        logger.warning(
+                            "image orphan sweep failed path=%s error=%s",
+                            path.name,
+                            type(exc).__name__,
+                        )
+                        continue
                     removed += 1
         return removed
 
@@ -346,11 +360,24 @@ class ImageLibrary:
         只认属主：别人的图与不存在的图同一种 `ImageNotFound`（防枚举）。
         过期图（行还在墓碑里）属主也可以提前删掉——那是他自己的东西；行一删，取图就变 404。
         行一定删掉；文件删除是 best-effort，失败只记日志（启动清理会收走无主文件）。
+
+        用 `DELETE ... WHERE id AND owner_id` 而不是先 get 再 delete：清理线程可能在中间
+        硬删同一行（墓碑期满），那样 `session.delete` 会抛 `StaleDataError` → 503。
+        一条语句 + `rowcount` 判断，删不到就是"没有这张图"（404），天然幂等（#49 复审）。
         """
 
         with self._db.session_factory() as session:
-            row = self._owned_row(session, image_id, owner_id)
-            session.delete(row)
+            result = cast(
+                "CursorResult[Any]",
+                session.execute(
+                    delete(ImageRow).where(
+                        ImageRow.id == image_id, ImageRow.owner_id == owner_id
+                    )
+                ),
+            )
+            if result.rowcount == 0:
+                session.rollback()
+                raise ImageNotFound(str(image_id))
             session.commit()
         self._remove_files_quietly([image_id])
 

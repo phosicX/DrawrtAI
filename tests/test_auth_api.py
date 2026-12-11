@@ -16,11 +16,13 @@ from sqlalchemy import select
 from app.core.clock import FrozenClock
 from app.core.config import Settings
 from app.db.models import UserSession
-from tests.helpers import TEST_EMAIL, TEST_PASSWORD, freeze_user, make_client
-
-
-def _error_code(response) -> str:
-    return str(response.json()["error"]["code"])
+from tests.helpers import (
+    TEST_EMAIL,
+    TEST_PASSWORD,
+    error_code,
+    freeze_user,
+    make_client,
+)
 
 
 def _user(client: TestClient) -> dict:
@@ -59,7 +61,7 @@ def test_duplicate_email_is_409_after_normalisation(anon_client: TestClient) -> 
         "/api/auth/register", json={"email": "dup@example.com", "password": TEST_PASSWORD}
     )
     assert again.status_code == 409
-    assert _error_code(again) == "E_EMAIL_TAKEN"
+    assert error_code(again) == "E_EMAIL_TAKEN"
 
 
 def test_nickname_limit_is_50_everywhere(anon_client: TestClient) -> None:
@@ -97,7 +99,7 @@ def test_password_boundaries_are_bytes_not_only_characters(
     )
     assert response.status_code == expected, response.text
     if expected == 400:
-        assert _error_code(response) == "E_BAD_REQUEST"
+        assert error_code(response) == "E_BAD_REQUEST"
 
 
 def test_login_failure_does_not_say_which_half_was_wrong(anon_client: TestClient) -> None:
@@ -112,15 +114,15 @@ def test_login_failure_does_not_say_which_half_was_wrong(anon_client: TestClient
     )
     assert wrong_password.status_code == 401
     assert unknown_email.status_code == 401
-    assert _error_code(wrong_password) == "E_LOGIN_FAILED"
-    assert _error_code(unknown_email) == "E_LOGIN_FAILED"
+    assert error_code(wrong_password) == "E_LOGIN_FAILED"
+    assert error_code(unknown_email) == "E_LOGIN_FAILED"
     assert wrong_password.json()["error"]["message"] == unknown_email.json()["error"]["message"]
 
 
 def test_generate_requires_login(anon_client: TestClient) -> None:
     response = anon_client.post("/api/generate", json={"prompt": "a cat"})
     assert response.status_code == 401
-    assert _error_code(response) == "E_AUTH_REQUIRED"
+    assert error_code(response) == "E_AUTH_REQUIRED"
     assert anon_client.get("/api/auth/me").status_code == 401
 
 
@@ -144,7 +146,7 @@ def test_session_expires_after_seven_days_and_slides_on_use(settings: Settings) 
         clock.advance(timedelta(days=8).total_seconds())
         expired = client.get("/api/auth/me")
         assert expired.status_code == 401
-        assert _error_code(expired) == "E_AUTH_REQUIRED"
+        assert error_code(expired) == "E_AUTH_REQUIRED"
 
 
 def test_changing_password_revokes_other_sessions_but_keeps_this_one(
@@ -170,7 +172,7 @@ def test_wrong_current_password_is_401_and_does_not_change_it(client: TestClient
         json={"current_password": "not-my-password", "new_password": "brand-new-password"},
     )
     assert response.status_code == 401
-    assert _error_code(response) == "E_LOGIN_FAILED"
+    assert error_code(response) == "E_LOGIN_FAILED"
 
 
 def test_nickname_can_be_updated_and_is_trimmed(client: TestClient) -> None:
@@ -191,7 +193,7 @@ def test_frozen_account_can_read_but_not_write(settings: Settings) -> None:
         assert client.get("/api/auth/me").json()["user"]["status"] == "frozen"
         blocked_generate = client.post("/api/generate", json={"prompt": "a cat"})
         assert blocked_generate.status_code == 403
-        assert _error_code(blocked_generate) == "E_ACCOUNT_FROZEN"
+        assert error_code(blocked_generate) == "E_ACCOUNT_FROZEN"
         assert client.patch("/api/account", json={"nickname": "x"}).status_code == 403
         assert client.post(
             "/api/account/password",
@@ -212,7 +214,7 @@ def test_login_is_rate_limited_per_email_and_ip(anon_client: TestClient) -> None
         "/api/auth/login", json={"email": "limit@example.com", "password": "wrong-password"}
     )
     assert limited.status_code == 429
-    assert _error_code(limited) == "E_BAD_REQUEST"
+    assert error_code(limited) == "E_BAD_REQUEST"
 
 
 def test_expired_sessions_are_purged_from_the_database(settings: Settings) -> None:

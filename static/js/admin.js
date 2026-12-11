@@ -4,10 +4,9 @@
 // 页面只负责取数、分页与弹窗；不拼 innerHTML，所有字段一律 textContent。
 //
 // 红线（AGENTS §6 / ADR-0006 §6）：管理端只展示账号状态，**不展示任何图片或提示词**。
-
 import { formatTime } from './format.js';
 
-// 时间格式只有一份实现（#50 起放在 format.js）；这里转出去，测试仍从 admin.js 取。
+// 时间格式只有一份实现（#50 起放在 format.js）；这里转出去，旧引用仍可从 admin.js 取。
 export { formatTime };
 
 export const FREEZE_REASON_MAX_CHARS = 200;

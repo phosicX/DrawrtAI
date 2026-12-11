@@ -10,6 +10,7 @@
     .bad { color: #b02a37; }
     .muted { color: #666; }
     #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+    #site-nav .nav-badge { background: #b02a37; color: #fff; border-radius: 999px; padding: 0 .4rem; font-size: .75rem; }
     table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
     th, td { border-bottom: 1px solid #ddd; padding: .4rem .5rem; text-align: left; vertical-align: top; }
     th { background: #f6f6f6; white-space: nowrap; }
@@ -71,6 +72,7 @@
       freezeUser,
       listUsers,
       logout,
+      unreadForNav,
       unfreezeUser
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
@@ -91,6 +93,7 @@
     const freezeCancelEl = document.getElementById('freeze-cancel');
 
     let account = null;
+    let unread = 0;
     let page = 1;
     let total = 0;
     let target = null;
@@ -215,8 +218,11 @@
       } catch (err) {
         account = null;
       }
+      // 导航条是三个页面共享的（ADR-0006 §9）：管理页也显示未读消息角标。
+      unread = await unreadForNav(account);
       renderNav(navEl, {
         user: account,
+        unread: unread,
         onLogin: function () { window.location.href = '/'; },
         onLogout: doLogout
       });

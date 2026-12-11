@@ -14,6 +14,7 @@ from app.services.accounts import Accounts
 from app.services.admin import AdminDirectory
 from app.services.comfy import ComfyClient
 from app.services.images import ImageLibrary, ImageStore
+from app.services.messages import Messages
 from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.prompt import build_rewriter
 from app.services.queue import TaskService
@@ -64,6 +65,8 @@ class Runtime:
         )
         # v0.2 管理端（#51）：用户列表与冻结/解冻。和 accounts 共用 db 与时钟。
         self.admin = AdminDirectory(self.db, settings.clock)
+        # v0.2 消息（#53，ADR-0006 §7）：读冻结 / 解冻通知、未读数、打开即全部标已读。
+        self.messages = Messages(self.db, settings.clock)
         self.tasks = TaskService(
             settings,
             self.comfy,

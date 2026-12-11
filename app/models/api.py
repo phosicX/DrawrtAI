@@ -347,6 +347,54 @@ class AccountDeletion(BaseModel):
     )
 
 
+class MessageInfo(BaseModel):
+    """一条账号通知（ADR-0006 §7）。只有冻结 / 解冻两种，用户不能创建也不能删除。
+
+    `read_at` 非空 = 已读；打开消息页会把**这次看到的消息**按 id 标已读（ADR-0006 §7）。
+    """
+
+    id: int
+    kind: Literal["frozen", "unfrozen"] = Field(
+        description="frozen / unfrozen，与库里的 CHECK 同值"
+    )
+    body: str = Field(description="消息正文；冻结消息里含管理员填写的原因")
+    created_at: datetime
+    read_at: datetime | None = Field(default=None, description="已读时间；未读为 null")
+
+
+class MessageReadRequest(BaseModel):
+    """把"刚看到的那些消息"标已读（#53）：只按 id，不按"当前所有未读"。
+
+    页面在列表读到什么就传什么 id，因此列表之后新到的消息不会被吞掉。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[int] = Field(
+        max_length=1000,
+        description=(
+            "要标已读的消息 id，最多 1000 个；"
+            "不属于当前用户的 id 不生效，已读的 id 是 no-op"
+        ),
+    )
+
+
+class MessageListResponse(BaseModel):
+    """当前用户的全部消息，最新在前（消息只由账号状态变化产生，数量很少，不分页）。"""
+
+    messages: list[MessageInfo]
+    unread: int = Field(description="未读条数，与 GET /api/messages/unread 同源")
+
+
+class UnreadResponse(BaseModel):
+    """未读数。导航角标用它；`POST /api/messages/read` 返回**标完之后剩余**的未读数。
+
+    只有全部标完才是 0；列表之后新到的消息仍会计入。
+    """
+
+    unread: int
+
+
 class AdminUserInfo(BaseModel):
     """管理列表里的一行：**只有账号状态**，没有图片、提示词、密码哈希或会话。
 

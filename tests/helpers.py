@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 
 from app.core.config import Settings
-from app.db.models import AppUser
+from app.db.models import AppUser, Message
 from app.main import create_app
 from tests.fake_comfy import SUCCESS
 
@@ -23,6 +23,31 @@ TERMINAL = {"completed", "failed", "blocked"}
 #: 默认测试账号：同一个 `settings` 上的多个 client 共用它（重复注册时自动退回登录）。
 TEST_EMAIL = "tester@example.com"
 TEST_PASSWORD = "test-password-123"
+
+
+def error_code(response: Any) -> str:
+    """错误响应里的稳定错误码；断言码而不是文案。"""
+
+    return str(response.json()["error"]["code"])
+
+
+def promote_to_admin(client: TestClient, *, email: str = TEST_EMAIL) -> None:
+    """测试里没有别的办法造 admin（#51 的脚本是给运维用的），直接改库。"""
+
+    with client.app.state.runtime.db.session_factory() as session:
+        session.execute(update(AppUser).where(AppUser.email == email).values(role="admin"))
+        session.commit()
+
+
+def user_messages(client: TestClient, user_id: int) -> list[Message]:
+    """直接读 `message` 表（按 id 升序），用于断言"管理员操作确实写了一行"。"""
+
+    with client.app.state.runtime.db.session_factory() as session:
+        return list(
+            session.scalars(
+                select(Message).where(Message.user_id == user_id).order_by(Message.id)
+            ).all()
+        )
 
 
 def sqlite_database_url(directory: Path, *, filename: str = "drawrtai-test.sqlite3") -> str:

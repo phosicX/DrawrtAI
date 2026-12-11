@@ -31,17 +31,21 @@ def rewritten_info(rewritten: RewrittenPrompts | None) -> RewrittenPromptsInfo |
     return RewrittenPromptsInfo(positive=rewritten.positive, negative=rewritten.negative)
 
 
-def image_info(task_id: str, image: ImageRecord) -> ImageInfo:
-    if image.blocked:
+def image_info(image: ImageRecord) -> ImageInfo:
+    """一张图 → 对外字段。取图地址由 id 拼；命中图没有 id，只能给占位图。"""
+
+    if image.id is None:
         return ImageInfo(
-            index=image.index,
+            id=None,
+            ordinal=image.ordinal,
             url=CENSORED_IMAGE_URL,
             download_url=None,
             blocked=True,
         )
-    base = f"/api/tasks/{task_id}/images/{image.index}"
+    base = f"/api/images/{image.id}"
     return ImageInfo(
-        index=image.index,
+        id=image.id,
+        ordinal=image.ordinal,
         url=base,
         download_url=f"{base}/download",
     )
@@ -70,7 +74,14 @@ def task_response(task: Task, queue: QueuePosition) -> TaskResponse:
         degraded=task.degraded,
         # 与提交响应同源（同一个 Task.rewritten）：页面轮询/刷新后也拿得到改写结果（#35）。
         rewritten=rewritten_info(task.rewritten),
-        images=[image_info(task.id, image) for image in task.images],
+        # 按 (ordinal, id) 全序渲染：被拦的图 id 为 null，但它占的序号仍在（#48）。
+        images=[
+            image_info(image)
+            for image in sorted(
+                task.images,
+                key=lambda record: (record.ordinal, -1 if record.id is None else record.id),
+            )
+        ],
         error=None
         if task.error is None
         else ErrorInfo(code=task.error.code, message=task.error.message),

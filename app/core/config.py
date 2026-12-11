@@ -66,8 +66,6 @@ class Settings:
     clock: Clock = field(default_factory=SystemClock, compare=False, repr=False)
     queue_max: int = 10  # #8 消费：最多允许多少个任务同时排队（正在生成的不算）
     wait_per_image_s: int = 15  # #8 消费：粗估每张图的生成秒数（SDXL 1024/25 步实测 15s）
-    img_ttl_min: int = 60  # #4 消费
-    image_cleanup_interval_s: float = 60.0  # #4 后台清理的扫描间隔；测试调小它，不进 .env
     # ---- v0.2 账号与会话（#47，ADR-0006 §2/§3）----
     # bcrypt cost：生产 12。测试注入 4，否则每个用例一次哈希就要几百毫秒。
     bcrypt_rounds: int = 12
@@ -119,7 +117,6 @@ class Settings:
             database_url=database_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             wait_per_image_s=_env_int(source, "WAIT_PER_IMAGE_S", 15),
-            img_ttl_min=_env_int(source, "IMG_TTL_MIN", 60),
             bcrypt_rounds=_env_int(source, "DRAWRTAI_BCRYPT_ROUNDS", 12),
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,

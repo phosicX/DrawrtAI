@@ -1,4 +1,4 @@
-"""错误码单一来源：枚举、规格表、HTTP 端点与契约文档必须完全一致（v0.2 共 14 码）。"""
+"""错误码单一来源：枚举、规格表、HTTP 端点与契约文档必须完全一致（v0.2 共 13 码）。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from app.core.config import REPO_ROOT, Settings
 from app.core.errors import ERROR_SPECS, ApiError, ErrorCode, catalogue
-from app.models.api import GenerateRequest
 from app.services.workflow import WorkflowTemplateError
 from tests.helpers import make_client, wait_for_terminal
 
@@ -20,7 +19,6 @@ from tests.helpers import make_client, wait_for_terminal
 EXPECTED_HTTP_STATUS: dict[str, int] = {
     "E_BAD_REQUEST": 400,
     "E_BLOCKED_TEXT": 422,
-    "E_BLOCKED_IMG": 422,
     "E_QUEUE_FULL": 429,
     "E_COMFY_DOWN": 503,
     "E_REVIEW_DOWN": 503,
@@ -36,10 +34,11 @@ EXPECTED_HTTP_STATUS: dict[str, int] = {
 }
 
 
-def test_exactly_the_fourteen_codes_exist() -> None:
-    """v0.2：八码 + 账号六码（ADR-0006 §2）；T3 退役 E_BLOCKED_IMG 后回到十三码。"""
+def test_exactly_the_thirteen_codes_exist() -> None:
+    """v0.2：v0.1 八码 − `E_BLOCKED_IMG`（#48 随旧取图路由退役）+ 账号六码（ADR-0006 §2）。"""
+
     assert sorted(code.value for code in ErrorCode) == sorted(EXPECTED_HTTP_STATUS)
-    assert len(ERROR_SPECS) == 14
+    assert len(ERROR_SPECS) == 13
 
 
 def test_every_code_has_specs() -> None:
@@ -116,7 +115,7 @@ def test_unexpected_service_error_returns_stable_json(
 ) -> None:
     """ADR-0004：未预期异常落成 E_COMFY_DOWN，堆栈只进日志、不进响应体。"""
 
-    def boom(_request: GenerateRequest) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("boom")
 
     with (

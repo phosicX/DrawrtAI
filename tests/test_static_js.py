@@ -135,13 +135,25 @@ def _task(*images: dict[str, Any]) -> dict[str, Any]:
     return {"task_id": "abc123", "status": "blocked", "queue_position": 0, "images": list(images)}
 
 
-def _image(index: int, *, blocked: bool = False) -> dict[str, Any]:
-    """#9 的批次里，每张图要么走自己的取图地址，要么走 CENSORED 占位图（没有下载）。"""
+def _image(ordinal: int, image_id: int | None, *, blocked: bool = False) -> dict[str, Any]:
+    """#48 的批次里，每张图要么按 id 取，要么走 CENSORED 占位图（没有 id、没有下载）。"""
 
     if blocked:
-        return {"index": index, "url": "/censored.jpg", "download_url": None, "blocked": True}
-    url = f"/api/tasks/abc123/images/{index}"
-    return {"index": index, "url": url, "download_url": f"{url}/download", "blocked": False}
+        return {
+            "id": None,
+            "ordinal": ordinal,
+            "url": "/censored.jpg",
+            "download_url": None,
+            "blocked": True,
+        }
+    url = f"/api/images/{image_id}"
+    return {
+        "id": image_id,
+        "ordinal": ordinal,
+        "url": url,
+        "download_url": f"{url}/download",
+        "blocked": False,
+    }
 
 
 @requires_node
@@ -151,7 +163,8 @@ def test_blocked_image_renders_the_placeholder(tmp_path: Path) -> None:
     cards = _render(
         _task(
             {
-                "index": 0,
+                "id": None,
+                "ordinal": 0,
                 "url": "/censored.jpg",
                 "download_url": None,
                 "blocked": True,
@@ -174,9 +187,10 @@ def test_clean_image_renders_the_url_the_api_returned(tmp_path: Path) -> None:
     cards = _render(
         _task(
             {
-                "index": 2,
-                "url": "/api/tasks/abc123/images/2",
-                "download_url": "/api/tasks/abc123/images/2/download",
+                "id": 42,
+                "ordinal": 2,
+                "url": "/api/images/42",
+                "download_url": "/api/images/42/download",
                 "blocked": False,
             }
         ),
@@ -184,8 +198,8 @@ def test_clean_image_renders_the_url_the_api_returned(tmp_path: Path) -> None:
     )
 
     assert len(cards) == 1
-    assert cards[0]["src"] == "/api/tasks/abc123/images/2"
-    assert cards[0]["href"] == "/api/tasks/abc123/images/2/download"
+    assert cards[0]["src"] == "/api/images/42"
+    assert cards[0]["href"] == "/api/images/42/download"
     assert "CENSORED" not in cards[0]["alt"]
     assert "第 3 张" in cards[0]["caption"]
     assert cards[0]["noticeHidden"] is True  # 正常图不显示"已过期"
@@ -201,9 +215,10 @@ def test_failed_image_load_shows_a_notice_instead_of_a_broken_image(
     cards = _render(
         _task(
             {
-                "index": 0,
-                "url": "/api/tasks/abc123/images/0",
-                "download_url": "/api/tasks/abc123/images/0/download",
+                "id": 7,
+                "ordinal": 0,
+                "url": "/api/images/7",
+                "download_url": "/api/images/7/download",
                 "blocked": False,
             }
         ),
@@ -222,21 +237,26 @@ def test_mixed_batch_keeps_each_image_on_its_own_url(tmp_path: Path) -> None:
     """同批次逐张渲染（1–4 张）：干净图与占位图各走各的 src，不许被整批覆盖。"""
 
     cards = _render(
-        _task(_image(0), _image(1, blocked=True), _image(2), _image(3, blocked=True)),
+        _task(
+            _image(0, 11),
+            _image(1, None, blocked=True),
+            _image(2, 13),
+            _image(3, None, blocked=True),
+        ),
         tmp_path,
     )
 
     assert [card["src"] for card in cards] == [
-        "/api/tasks/abc123/images/0",
+        "/api/images/11",
         "/censored.jpg",
-        "/api/tasks/abc123/images/2",
+        "/api/images/13",
         "/censored.jpg",
     ]
     # 命中位没有下载入口，干净位保留各自的下载地址（AC：未命中的正常可下载）。
     assert [card["href"] for card in cards] == [
-        "/api/tasks/abc123/images/0/download",
+        "/api/images/11/download",
         None,
-        "/api/tasks/abc123/images/2/download",
+        "/api/images/13/download",
         None,
     ]
     assert [card["caption"].split(" · ")[0] for card in cards] == [
@@ -244,6 +264,31 @@ def test_mixed_batch_keeps_each_image_on_its_own_url(tmp_path: Path) -> None:
         "已拦截",
         "第 3 张",
         "已拦截",
+    ]
+
+
+@requires_node
+def test_result_page_renders_by_ordinal_even_if_the_api_returns_them_shuffled(
+    tmp_path: Path,
+) -> None:
+    """#48：按 (ordinal, id) 全序渲染——命中图没有 id，但它的序号仍然占位。"""
+
+    cards = _render(
+        _task(_image(3, 30), _image(1, None, blocked=True), _image(0, 10), _image(2, 20)),
+        tmp_path,
+    )
+
+    assert [card["src"] for card in cards] == [
+        "/api/images/10",
+        "/censored.jpg",
+        "/api/images/20",
+        "/api/images/30",
+    ]
+    assert [card["caption"].split(" · ")[0] for card in cards] == [
+        "第 1 张",
+        "已拦截",
+        "第 3 张",
+        "第 4 张",
     ]
 
 

@@ -5,26 +5,41 @@
 
 /** 把 API 的一张图翻译成 DOM 需要的字段。命中图的 url 由 API 给成占位图。 */
 export function imageView(image) {
+  const ordinal = image.ordinal;
   return {
     // 直接用 API 的 url：命中时它就是 /censored.jpg，页面绝不自己拼取图地址（#14）。
     src: image.url,
-    alt: image.blocked ? 'CENSORED 占位图' : '生成结果 ' + (image.index + 1),
-    caption: image.blocked ? '已拦截' : '第 ' + (image.index + 1) + ' 张',
+    alt: image.blocked ? 'CENSORED 占位图' : '生成结果 ' + (ordinal + 1),
+    caption: image.blocked ? '已拦截' : '第 ' + (ordinal + 1) + ' 张',
     downloadHref: image.download_url || null,
   };
+}
+
+/**
+ * 结果页按 (ordinal, id) 全序排：命中图没有 id，但它占的序号仍然保留（#48）。
+ * 一批 4 张、其中 1 张被拦时，每条结果才能唯一对上一个位置。
+ */
+export function sortImages(images) {
+  return images.slice().sort(function (left, right) {
+    if (left.ordinal !== right.ordinal) {
+      return left.ordinal - right.ordinal;
+    }
+    return (left.id === null || left.id === undefined ? -1 : left.id) -
+      (right.id === null || right.id === undefined ? -1 : right.id);
+  });
 }
 
 /** 清空容器并逐张渲染。`doc` 只为测试注入假 document，页面里不传。 */
 export function renderImages(task, container, doc = globalThis.document) {
   container.replaceChildren();
-  task.images.forEach(function (image) {
+  sortImages(task.images).forEach(function (image) {
     const view = imageView(image);
     const figure = doc.createElement('figure');
     const img = doc.createElement('img');
     img.src = view.src;
     img.alt = view.alt;
 
-    // 图片 TTL 到期后这个地址返回 410，浏览器拿到的是 JSON，<img> 只剩一个坏图标。
+    // 图片文件被清理 / 行已过期后展示图端点返回 410，浏览器拿到的是 JSON，<img> 只剩一个坏图标。
     // 与其留个坏链接，不如换成一句明确的话，并把同样取不到的下载入口一起收起（#4）。
     const notice = doc.createElement('p');
     notice.textContent = '图片已过期或不可用，请重新生成';

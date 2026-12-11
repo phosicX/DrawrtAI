@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.core.config import Settings
 from app.main import create_app
@@ -68,6 +69,18 @@ def wait_until(probe: Callable[[], bool], timeout: float = 10.0) -> None:
             return
         time.sleep(0.01)
     raise AssertionError("条件在超时前没有成立")
+
+
+def image_rows(client: TestClient) -> list[dict[str, Any]]:
+    """直接读 `image` 表。
+
+    图片元数据现在没有读接口（详情与复用参数是 #52），库是它唯一的观察面；调用方拿到的
+    是 `dict` 而不是 ORM 行，断言不依赖 SQLAlchemy 的类型。
+    """
+
+    with client.app.state.runtime.db.engine.connect() as connection:
+        result = connection.execute(text("SELECT * FROM image ORDER BY ordinal, id"))
+        return [dict(row._mapping) for row in result]
 
 
 def authenticate(

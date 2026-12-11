@@ -16,7 +16,6 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
@@ -26,7 +25,7 @@ from app.models.api import GenerateMode, GenerateRequest, TaskStatus
 from app.models.sampling import SAMPLER_SET, SCHEDULER_SET
 from app.services.artifacts import ArtifactRef, ComfyArtifacts, task_prefix
 from app.services.comfy import ComfyClient, ComfyFailure, wait_for_result
-from app.services.images import ImageStore
+from app.services.images import ImageLibrary, ImageMetadata
 from app.services.llm import REASON_AUTH
 from app.services.model_catalogue import (
     ModelCatalogue,
@@ -60,11 +59,14 @@ logger = logging.getLogger("drawrtai")
 
 @dataclass(slots=True)
 class ImageRecord:
-    """一张图。命中审核的图**从不落盘**（`path=None`），只保留占位图与拦截标记。"""
+    """一张图在任务里的位置与身份。
 
-    index: int
-    path: Path | None
-    blocked: bool = False
+    `ordinal` 是该任务内的原始序号（0 起，命中图的序号也保留）；`id` 是 `image` 表的主键。
+    命中审核的图**没有行、没有 id**（`id=None`），所以也取不回来——两者是同一个事实。
+    """
+
+    ordinal: int
+    id: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +94,8 @@ _MAX_RANDOM_SEED = 2**32 - 1
 @dataclass(slots=True)
 class Task:
     id: str
+    #: 提交者的用户 id：任务查询与图片归属都按它判（ADR-0006 §4）。
+    owner_id: int
     request: GenerateRequest
     status: TaskStatus
     created_at: datetime
@@ -140,14 +144,14 @@ class TaskService:
         self,
         settings: Settings,
         comfy: ComfyClient,
-        images: ImageStore,
+        library: ImageLibrary,
         catalogue: ModelCatalogue,
         text_gate: TextGate,
         rewriter: LlmRewriter | None = None,
     ) -> None:
         self._settings = settings
         self._comfy = comfy
-        self._images = images
+        self._library = library
         self._catalogue = catalogue
         self._text_gate = text_gate
         self._rewriter = rewriter
@@ -183,7 +187,7 @@ class TaskService:
 
         return self._rewriter is not None
 
-    def submit(self, request: GenerateRequest) -> Task:
+    def submit(self, request: GenerateRequest, *, owner_id: int) -> Task:
         # L1 先跑：提示词一旦命中，连"换个模型名/分辨率再试"这条路也不该改变结论。
         decision = self._screen_text(request)
         choice = self._resolve_model(request.model)
@@ -201,6 +205,7 @@ class TaskService:
             self._sequence += 1
             task = Task(
                 id=uuid.uuid4().hex,
+                owner_id=owner_id,
                 request=request,
                 status=TaskStatus.QUEUED,
                 created_at=datetime.now(UTC),
@@ -466,18 +471,6 @@ class TaskService:
     def running_count(self) -> int:
         return self._count(TaskStatus.GENERATING)
 
-    def find_image(self, task_id: str, index: int) -> ImageRecord | None:
-        """按任务号与序号取一张图；被拦截的记录也返回，好让取图端点报 `E_BLOCKED_IMG`。
-
-        文件还在不在**不在这里判断**：取图端点要区分「从来没有这张图」（400）与
-        「有过、但已过期或被清理」（410），这个判断属于取图层（`ImageStore.is_expired`）。
-        """
-
-        task = self.get(task_id)
-        if task is None:
-            return None
-        return next((image for image in task.images if image.index == index), None)
-
     # ---- worker -----------------------------------------------------------
     def _worker_loop(self) -> None:
         while True:
@@ -554,7 +547,7 @@ class TaskService:
             task.prompt_id = prompt_id
             entry = self._wait_for_history(prompt_id)
             records = self._collect_images(task, workflow, entry)
-            blocked_count = sum(1 for record in records if record.blocked)
+            blocked_count = sum(1 for record in records if record.id is None)
             with self._lock:
                 task.images = records
                 task.status = TaskStatus.BLOCKED if blocked_count else TaskStatus.COMPLETED
@@ -598,7 +591,10 @@ class TaskService:
     def _collect_images(
         self, task: Task, workflow: dict[str, Any], entry: dict[str, Any]
     ) -> list[ImageRecord]:
-        """先判读 L2 再落盘：命中的图一次都不下载，拿不到判定就一张都不落（§6、ADR-0002）。"""
+        """先判读 L2 再落盘：命中的图一次都不下载，拿不到判定就一张都不落（§6、ADR-0002）。
+
+        通过审核的图先全部取回字节，再一次性入库落盘（#48）：中途失败不会留下"半批"的行与文件。
+        """
 
         image_specs = _output_images(workflow, entry)
         if not image_specs:
@@ -614,8 +610,10 @@ class TaskService:
         ]
         verdicts = parse_verdicts(workflow, entry, expected_count=len(image_specs))
 
-        records: list[ImageRecord] = []
+        ordinals: list[int] = []
+        pending: list[tuple[ImageMetadata, bytes]] = []
         for spec, verdict in zip(image_specs, verdicts, strict=True):
+            ordinals.append(verdict.index)
             if verdict.blocked:
                 # 只记结论与检出标签（verdict.hits 的 label），不记提示词、不记图片；
                 # 命中图从未取回，所以也没有 sha256 可记。
@@ -626,12 +624,14 @@ class TaskService:
                     verdict.max_score,
                     ",".join(verdict.labels) or "-",
                 )
-                records.append(ImageRecord(index=verdict.index, path=None, blocked=True))
                 continue
-            data = self._comfy.fetch_image(spec)
-            path = self._images.write_original(task.id, verdict.index, data)
-            records.append(ImageRecord(index=verdict.index, path=path))
-        return records
+            pending.append((_image_metadata(task, verdict.index), self._comfy.fetch_image(spec)))
+
+        # 行与文件一起写：`store_batch` 要么全成功，要么回滚行并删掉已写的文件。
+        stored = self._library.store_batch(pending)
+        ids = {image.ordinal: image.id for image in stored}
+        # 命中图不在 ids 里 → id=None，正是"没有行、没有 id"这一件事。
+        return [ImageRecord(ordinal=ordinal, id=ids.get(ordinal)) for ordinal in ordinals]
 
     def _set_status(self, task: Task, status: TaskStatus) -> None:
         with self._lock:
@@ -668,6 +668,44 @@ def _negative_fingerprint_suffix(negative_prompt: str) -> str:
     """有负面提示词时补一个自己的指纹；没有就不占日志位。"""
 
     return f" negative_fp={prompt_fingerprint(negative_prompt)}" if negative_prompt else ""
+
+
+def _visible_prompts(task: Task) -> tuple[str, str]:
+    """写进图片元数据的那一份正/负提示词。
+
+    普通模式用改写产物（页面看到的就是它），高级模式用用户原文；两者都**不含**服务端
+    强制负向词——那七个词只在生成时拼，落库就会从图片详情里泄露（ADR-0006 §8）。
+    """
+
+    if task.rewritten is not None:
+        return task.rewritten.positive, task.rewritten.negative
+    return task.request.prompt, task.request.negative_prompt or ""
+
+
+def _image_metadata(task: Task, ordinal: int) -> ImageMetadata:
+    """一张通过审核的图的完整生成参数（`image` 表的列）。"""
+
+    positive, negative = _visible_prompts(task)
+    # `model` 是 VARCHAR(64)、`model_name` 是 VARCHAR(120)；清单目前只有一个 name 字段，
+    # 当前最长 22 字符。清单将来放宽名字长度时要同时处理列宽（#52 做详情时一起看）。
+    return ImageMetadata(
+        owner_id=task.owner_id,
+        task_id=task.id,
+        ordinal=ordinal,
+        model=task.model.name,
+        model_name=task.model.name,
+        positive_prompt=positive,
+        negative_prompt=negative,
+        steps=task.sampling.steps,
+        cfg=task.sampling.cfg,
+        sampler=task.sampling.sampler_name,
+        scheduler=task.sampling.scheduler,
+        denoise=task.sampling.denoise,
+        seed=task.seed,
+        width=task.width,
+        height=task.height,
+        mode=task.request.mode.value,
+    )
 
 
 def _output_images(workflow: dict[str, Any], entry: dict[str, Any]) -> list[dict[str, Any]]:

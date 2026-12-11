@@ -155,10 +155,11 @@ def test_missing_output_dir_is_a_warning_not_a_failed_task(
         fake_comfy.fake.reset(SUCCESS)
         task = wait_for_terminal(client, _submit(client))
         wait_until(lambda: "comfy cleanup degraded" in caplog.text)
+        # 交付不受清理降级影响：取图仍是 200（客户端在 app 生命周期内才拿得到图）。
+        assert task["status"] == "completed"
+        assert client.get(task["images"][0]["url"]).status_code == 200
 
-    assert task["status"] == "completed"
     assert "comfy cleanup output dir missing" in caplog.text
-    assert client.get(task["images"][0]["url"]).status_code == 200
 
 
 def test_history_delete_failure_does_not_block_the_delivery(

@@ -10,7 +10,7 @@ from app.core.logging import setup_logging
 from app.db.engine import Database
 from app.services.accounts import Accounts
 from app.services.comfy import ComfyClient
-from app.services.images import ImageStore
+from app.services.images import ImageLibrary, ImageStore
 from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.prompt import build_rewriter
 from app.services.queue import TaskService
@@ -49,10 +49,12 @@ class Runtime:
             cleanup_interval_s=settings.session_cleanup_interval_s,
         )
         self.images = ImageStore(settings)
+        # v0.2 图片归属（#48）：`image` 表 + 按 id 取图。行与文件同生共死，见 `services/images.py`。
+        self.image_library = ImageLibrary(self.db, self.images, settings.clock)
         self.tasks = TaskService(
             settings,
             self.comfy,
-            self.images,
+            self.image_library,
             self.models,
             self.text_gate,
             # 没配 DRAWRTAI_PROMPT_KEY 时是 None：普通模式会明确 504，而不是偷偷退回原文（#7）。
@@ -66,10 +68,8 @@ class Runtime:
         self.accounts.start()
         self._validate_workflow_templates()
         self.tasks.start()
-        self.images.start()
 
     def stop(self) -> None:
-        self.images.stop()
         self.tasks.stop()
         self.accounts.stop()
         self.db.stop()

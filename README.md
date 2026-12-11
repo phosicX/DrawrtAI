@@ -151,8 +151,8 @@ db/                  schema.sql（建库建表，人工执行）+ migrations/NNN
 ## 已知限制（v0.1 骨架阶段）
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片与元数据落库（`image` 表）、文件按 id 落在 `var/`
-  （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与清理由 ADR-0006 §5 定，
-  不开放成 TTL 环境变量。
+  （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与墓碑（ADR-0006 §5）由生命周期票
+  接上：此前行不按年龄过期，只有文件被删才回 `410`；`IMG_TTL_MIN` 已下线。
 - 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
   / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。提示词改写由 #7 接上；
   展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。

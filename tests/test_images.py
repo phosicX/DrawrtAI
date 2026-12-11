@@ -11,12 +11,11 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import text
 
 from app.core.config import Settings
 from app.services import images as images_module
 from tests.fake_comfy import HIT_PARTIAL, SUCCESS, VERDICT_MISSING, FakeComfyServer
-from tests.helpers import make_client, wait_for_terminal
+from tests.helpers import image_rows, make_client, wait_for_terminal
 
 
 def _run_task(
@@ -43,9 +42,7 @@ def _cached(settings: Settings, image_id: int) -> Path:
 def _rows(client: TestClient) -> list[dict[str, Any]]:
     """直接读 `image` 表：图片元数据目前唯一的观察面（详情接口是 #52）。"""
 
-    with client.app.state.runtime.db.engine.connect() as connection:
-        result = connection.execute(text("SELECT * FROM image ORDER BY ordinal"))
-        return [dict(row._mapping) for row in result]
+    return image_rows(client)
 
 
 def _me(client: TestClient) -> dict[str, Any]:
@@ -88,6 +85,8 @@ def test_second_request_reuses_the_cache(
 ) -> None:
     task = _run_task(client, fake_comfy)
     image_id = task["images"][0]["id"]
+    # 落库时就预热过展示图；删掉它再验"第一次重建、第二次命中"。
+    _cached(settings, image_id).unlink()
     transcodes: list[Path] = []
     real = images_module._transcode_to_webp
 
@@ -107,21 +106,21 @@ def test_second_request_reuses_the_cache(
     assert webp.stat().st_mtime_ns == stamp  # 第二次没有重写缓存
 
 
-def test_display_is_transcoded_per_image_and_only_when_asked(
+def test_each_image_gets_its_own_original_and_display_copy(
     client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
 ) -> None:
+    """AC：通过审核的图 = 一行 + PNG 原件 + WEBP 展示图（落库时就把展示图物化出来）。"""
+
     task = _run_task(client, fake_comfy, count=3)
 
-    assert client.get(task["images"][1]["url"]).status_code == 200
-
-    ids = [image["id"] for image in task["images"]]
-    assert _cached(settings, ids[1]).is_file()
-    assert not _cached(settings, ids[0]).exists()
-    assert not _cached(settings, ids[2]).exists()
+    for image in task["images"]:
+        assert _original(settings, image["id"]).is_file()
+        assert _cached(settings, image["id"]).is_file()
+        assert client.get(image["url"]).status_code == 200
 
 
 def test_clean_image_is_stored_as_a_row_with_the_metadata_it_was_generated_with(
-    client: TestClient, fake_comfy: FakeComfyServer
+    client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
 ) -> None:
     """AC：通过审核的图 → 一行记录（元数据 + 任务号 + 序号），负向词只存用户可见的那份。"""
 
@@ -162,6 +161,9 @@ def test_clean_image_is_stored_as_a_row_with_the_metadata_it_was_generated_with(
     # 强制负向词永不落库：库里只有用户写的那一份（ADR-0006 §8）。
     assert row["negative_prompt"] == "low quality"
     assert "nsfw" not in row["negative_prompt"]
+    # AC：行、PNG 原件与 WEBP 展示图一次生成就都在。
+    assert _original(settings, image_id).is_file()
+    assert _cached(settings, image_id).is_file()
 
 
 def test_blocked_image_has_no_row_no_file_and_no_id(
@@ -185,7 +187,9 @@ def test_blocked_image_has_no_row_no_file_and_no_id(
     assert [row["ordinal"] for row in rows] == [0, 2, 3]
     stored = sorted(path.name for path in (settings.data_dir / "images").glob("*.png"))
     assert stored == sorted(f"{image_id}.png" for image_id in clean_ids)
-    assert not (settings.data_dir / "cache").exists()
+    # 展示图同样只给这三张：命中图没有 id，缓存里不会有它的副本。
+    displays = sorted(path.name for path in (settings.data_dir / "cache").glob("*.webp"))
+    assert displays == sorted(f"{image_id}.webp" for image_id in clean_ids)
 
 
 def test_missing_original_is_gone_for_display_and_download(
@@ -250,6 +254,8 @@ def test_original_removed_mid_transcode_is_gone_not_an_internal_error(
 
     task = _run_task(client, fake_comfy)
     image = task["images"][0]
+    # 预热过的展示图先删掉：只有在需要重建缓存时才会碰原件，竞态窗口也在这里。
+    _cached(settings, image["id"]).unlink()
     real = images_module._transcode_to_webp
 
     def vanish_then_transcode(png: Path, dest: Path) -> None:
@@ -264,11 +270,13 @@ def test_original_removed_mid_transcode_is_gone_not_an_internal_error(
 
 
 def test_transcode_failure_is_comfy_down(
-    client: TestClient, fake_comfy: FakeComfyServer, monkeypatch: Any
+    client: TestClient, fake_comfy: FakeComfyServer, settings: Settings, monkeypatch: Any
 ) -> None:
     """本机转码失败（坏文件 / IO 错误）→ 503 E_COMFY_DOWN（八码里没有内部错误，ADR-0004）。"""
 
     task = _run_task(client, fake_comfy)
+    # 展示图在落库时预热过；删掉缓存才会触发转码（失败路径正是它）。
+    _cached(settings, task["images"][0]["id"]).unlink()
 
     def boom(_png: Path, _dest: Path) -> None:
         raise OSError("disk on fire")
@@ -309,3 +317,4 @@ def test_a_failed_batch_writes_no_rows_and_no_files(
     assert task["status"] == "failed"
     assert _rows(client) == []
     assert list((settings.data_dir / "images").glob("*.png")) == []
+    assert list((settings.data_dir / "cache").glob("*.webp")) == []

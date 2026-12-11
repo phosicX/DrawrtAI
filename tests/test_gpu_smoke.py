@@ -125,13 +125,20 @@ def test_both_workflows_run_and_return_a_parsable_verdict(
         # verdict 缺失 / 看不懂 → E_REVIEW_DOWN；completed 反过来证明判定可解析。
         assert task["status"] == "completed", task
         assert len(task["images"]) == 1
-        assert task["images"][0]["blocked"] is False
+        image = task["images"][0]
+        assert image["blocked"] is False
+        # #48：真机出的图同样有 id，取图走按 id 的两个端点（旧的任务号 + 序号路由已删）。
+        assert isinstance(image["id"], int)
+        assert image["ordinal"] == 0
+        assert image["url"] == f"/api/images/{image['id']}"
+        assert image["download_url"] == f"{image['url']}/download"
 
-        display = client.get(task["images"][0]["url"])
-        download = client.get(task["images"][0]["download_url"])
+        display = client.get(image["url"])
+        download = client.get(image["download_url"])
         assert display.status_code == 200, display.text
         assert download.status_code == 200, download.text
         assert download.content.startswith(b"\x89PNG")
+        assert f'drawrtai-{image["id"]}.png' in download.headers["content-disposition"]
 
 
 def test_forced_hit_produces_the_censored_placeholder(

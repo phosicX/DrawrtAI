@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from app.core.config import Settings
 from tests.fake_comfy import (
@@ -21,7 +20,7 @@ from tests.fake_comfy import (
     VERDICT_MISSING,
     FakeComfyServer,
 )
-from tests.helpers import make_client
+from tests.helpers import image_rows, make_client
 from tests.helpers import wait_for_terminal as _wait_for_terminal
 
 
@@ -267,8 +266,7 @@ def test_blocked_image_is_never_deliverable(
     assert _stored_files(settings) == []
     # 展示图缓存同样不许出现（§6 的红线要盯住两个目录，不只是 var/images）。
     assert not (settings.data_dir / "cache").exists()
-    with client.app.state.runtime.db.engine.connect() as connection:
-        assert connection.execute(text("SELECT COUNT(*) FROM image")).scalar_one() == 0
+    assert image_rows(client) == []
 
 
 def test_partial_hit_delivers_the_clean_images_of_the_same_batch(

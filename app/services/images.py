@@ -69,11 +69,9 @@ class ImageMetadata:
 
 @dataclass(frozen=True, slots=True)
 class StoredImage:
-    """一张已落库的图：任务响应与取图端点只需要这几个字段。"""
+    """一张已落库的图：`store_batch` 用它把批次里的序号对回图片 id。"""
 
     id: int
-    owner_id: int
-    task_id: str
     ordinal: int
 
 
@@ -116,15 +114,20 @@ class ImageStore:
 
     # ---- 取用（路由）------------------------------------------------------
     def read_display(self, image_id: int) -> bytes:
-        """展示图（WEBP）字节；没有缓存时从原件转码并落盘。"""
+        """展示图（WEBP）字节；缓存缺失或过期时从原件重建。"""
 
         with self._lock:
-            original = self.original_path(image_id)
-            self._require_deliverable(original)
-            cached = self.display_path(image_id)
-            if not _is_current(cached, original):
-                self._write_display(original, cached)
-            return cached.read_bytes()
+            self._ensure_display_locked(image_id)
+            return self.display_path(image_id).read_bytes()
+
+    def ensure_display(self, image_id: int) -> None:
+        """把展示图物化出来（落库时预热；失败不连累交付，取图时会重试）。
+
+        展示图是派生文件：`var/cache/<id>.webp` 由 PNG 转码得到，不改变原件。
+        """
+
+        with self._lock:
+            self._ensure_display_locked(image_id)
 
     def read_original(self, image_id: int) -> bytes:
         """下载图：ComfyUI 给的 PNG 原件字节，不经过展示图转码。"""
@@ -133,6 +136,13 @@ class ImageStore:
             original = self.original_path(image_id)
             self._require_deliverable(original)
             return original.read_bytes()
+
+    def _ensure_display_locked(self, image_id: int) -> None:
+        original = self.original_path(image_id)
+        self._require_deliverable(original)
+        cached = self.display_path(image_id)
+        if not _is_current(cached, original):
+            self._write_display(original, cached)
 
     def _require_deliverable(self, original: Path) -> None:
         if not original.is_file():
@@ -166,7 +176,9 @@ class ImageLibrary:
     def store_batch(self, items: Sequence[tuple[ImageMetadata, bytes]]) -> list[StoredImage]:
         """一个任务里通过审核的图一起入库：要么全有行与文件，要么都没有。
 
-        先把行 flush 出 id，再按 id 落盘；任何一步失败都回滚事务并删掉已写的文件。
+        先把行 flush 出 id，再按 id 写 PNG 原件；任何一步失败都回滚事务并删掉已写的文件。
+        提交后顺手把展示图（WEBP）物化出来——AC 要求"一张图 = 一行 + 原件 + 展示图"；
+        转码失败只降级成一条 warning，不把一次成功的生成变成错误（取图时会重建）。
         `items` 为空时什么也不做（整批命中）。
         """
 
@@ -193,25 +205,32 @@ class ImageLibrary:
                 for image_id in written:
                     self._store.remove(image_id)
                 raise
+
+        for image in stored:
+            try:
+                self._store.ensure_display(image.id)
+            except (ImageGone, OSError) as exc:
+                logger.warning(
+                    "display prewarm failed image=%d error=%s", image.id, type(exc).__name__
+                )
         return stored
 
     # ---- 取用（路由）------------------------------------------------------
-    def open(self, image_id: int, owner_id: int) -> StoredImage:
-        """按 id + 属主取一行；没有这行、或者不是你的，都抛 `ImageNotFound`。"""
+    def read_display(self, image_id: int, owner_id: int) -> bytes:
+        self._require_owner(image_id, owner_id)
+        return self._store.read_display(image_id)
+
+    def read_original(self, image_id: int, owner_id: int) -> bytes:
+        self._require_owner(image_id, owner_id)
+        return self._store.read_original(image_id)
+
+    def _require_owner(self, image_id: int, owner_id: int) -> None:
+        """没有这一行、或者不是你的：同一种 `ImageNotFound`（防枚举，ADR-0006 §4）。"""
 
         with self._db.session_factory() as session:
             row = session.get(ImageRow, image_id)
             if row is None or row.owner_id != owner_id:
                 raise ImageNotFound(str(image_id))
-            return _to_stored(row)
-
-    def read_display(self, image_id: int, owner_id: int) -> bytes:
-        self.open(image_id, owner_id)
-        return self._store.read_display(image_id)
-
-    def read_original(self, image_id: int, owner_id: int) -> bytes:
-        self.open(image_id, owner_id)
-        return self._store.read_original(image_id)
 
 
 def _to_row(metadata: ImageMetadata, *, created_at: datetime) -> ImageRow:
@@ -237,12 +256,7 @@ def _to_row(metadata: ImageMetadata, *, created_at: datetime) -> ImageRow:
 
 
 def _to_stored(row: ImageRow) -> StoredImage:
-    return StoredImage(
-        id=row.id,
-        owner_id=row.owner_id,
-        task_id=row.task_id,
-        ordinal=row.ordinal,
-    )
+    return StoredImage(id=row.id, ordinal=row.ordinal)
 
 
 def _is_current(cached: Path, original: Path) -> bool:

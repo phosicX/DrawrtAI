@@ -610,9 +610,10 @@ class TaskService:
         ]
         verdicts = parse_verdicts(workflow, entry, expected_count=len(image_specs))
 
+        ordinals: list[int] = []
         pending: list[tuple[ImageMetadata, bytes]] = []
-        planned: list[tuple[int, bool]] = []
         for spec, verdict in zip(image_specs, verdicts, strict=True):
+            ordinals.append(verdict.index)
             if verdict.blocked:
                 # 只记结论与检出标签（verdict.hits 的 label），不记提示词、不记图片；
                 # 命中图从未取回，所以也没有 sha256 可记。
@@ -623,20 +624,14 @@ class TaskService:
                     verdict.max_score,
                     ",".join(verdict.labels) or "-",
                 )
-                planned.append((verdict.index, True))
                 continue
             pending.append((_image_metadata(task, verdict.index), self._comfy.fetch_image(spec)))
-            planned.append((verdict.index, False))
 
         # 行与文件一起写：`store_batch` 要么全成功，要么回滚行并删掉已写的文件。
         stored = self._library.store_batch(pending)
         ids = {image.ordinal: image.id for image in stored}
-        return [
-            ImageRecord(ordinal=ordinal, id=None)
-            if blocked
-            else ImageRecord(ordinal=ordinal, id=ids[ordinal])
-            for ordinal, blocked in planned
-        ]
+        # 命中图不在 ids 里 → id=None，正是"没有行、没有 id"这一件事。
+        return [ImageRecord(ordinal=ordinal, id=ids.get(ordinal)) for ordinal in ordinals]
 
     def _set_status(self, task: Task, status: TaskStatus) -> None:
         with self._lock:

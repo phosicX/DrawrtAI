@@ -1,4 +1,10 @@
-"""按图片 id 取图 / 删图（#48、#49）：展示图（WEBP）与下载图（PNG 原件 + attachment）。
+"""按图片 id 取图 / 删图，以及历史与收藏列表（#48、#49、#50）。
+
+展示图（WEBP）与下载图（PNG 原件 + attachment）都由这里提供。
+
+`GET /api/images` 是用户空间两个页签的唯一数据源：`scope=history` 只列"现在还能看"的图，
+`scope=favorites` 列收藏（收藏图不受保留期约束）。`PUT|DELETE /api/images/{id}/favorite` 是
+保留期豁免的唯一开关（ADR-0006 §5）。
 
 展示图在落库时预热，缓存缺失 / 损坏时按需从原件重建。
 

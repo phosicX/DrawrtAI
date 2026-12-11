@@ -36,9 +36,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from PIL import Image as PILImage
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.clock import Clock
 from app.core.config import Settings
@@ -217,6 +218,26 @@ class ImageStore:
 
 
 @dataclass(frozen=True, slots=True)
+class ImageSummary:
+    """列表里的一张图（#50）：只放卡片要用的字段，详情与复用参数归 #52。"""
+
+    id: int
+    created_at: datetime
+    favorited: bool
+    width: int
+    height: int
+    model_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImagePage:
+    """一页图片 + 下一页游标（`None` = 没有更多）。游标就是本页最后一张的 id。"""
+
+    images: list[ImageSummary]
+    next_cursor: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class PurgeResult:
     """一轮清理做了什么：`tombstoned` 清空提示词的行数，`removed` 整行硬删的行数。"""
 
@@ -352,6 +373,70 @@ class ImageLibrary:
         """未收藏且超过保留期：取图 410，行保留（墓碑）。"""
 
         return row.favorited_at is None and row.created_at + self._retention < now
+
+    # ---- 历史与收藏（#50）-------------------------------------------------
+    def list_images(
+        self,
+        owner_id: int,
+        *,
+        favorites_only: bool = False,
+        limit: int = 30,
+        before_id: int | None = None,
+    ) -> ImagePage:
+        """属主的历史 / 收藏，最新在前（按 id 倒序），游标翻页。
+
+        - **历史**：只列还取得到的图——未收藏且满保留期的行不出现（它取图就是 410）；
+        - **收藏**：只列收藏中的行；收藏不参与保留期，所以这里不做时间过滤；
+        - `before_id` 是上一页最后一张的 id，返回比它更旧的一页；`next_cursor` 为 `None`
+          表示没有更多。多取一行用来判断"还有没有"，所以最后一页不会多给一个假游标。
+        """
+
+        now = self._clock.now()
+        query = select(ImageRow).where(ImageRow.owner_id == owner_id)
+        if favorites_only:
+            query = query.where(ImageRow.favorited_at.is_not(None))
+        else:
+            # 与 `_is_expired` 同一条判据：过期条件是 `created_at + retention < now`。
+            query = query.where(
+                or_(
+                    ImageRow.favorited_at.is_not(None),
+                    ImageRow.created_at >= now - self._retention,
+                )
+            )
+        if before_id is not None:
+            query = query.where(ImageRow.id < before_id)
+        query = query.order_by(ImageRow.id.desc()).limit(limit + 1)
+
+        with self._db.session_factory() as session:
+            rows = list(session.scalars(query))
+        page = rows[:limit]
+        next_cursor = page[-1].id if len(rows) > limit else None
+        return ImagePage(images=[_to_summary(row) for row in page], next_cursor=next_cursor)
+
+    def set_favorited(self, image_id: int, owner_id: int, *, favorited: bool) -> ImageSummary:
+        """收藏 / 取消收藏：只认属主；幂等（重复收藏不刷新时间，重复取消不报错）。
+
+        已过保留期的图不能再被收藏——像素可能已经清掉了，让它"复活"只会得到一个
+        收藏页里点不开的卡片，所以与取图同样回 `ImageGone`（410）。
+        取消收藏**不重置** `created_at`：过期图取消后立刻 410，没有宽限（ADR-0006 §5）。
+        """
+
+        now = self._clock.now()
+        with self._db.session_factory() as session:
+            row = self._owned_row(session, image_id, owner_id)
+            if self._is_expired(row, now):
+                raise ImageGone(str(image_id))
+            if favorited and row.favorited_at is None:
+                row.favorited_at = now
+            elif not favorited and row.favorited_at is not None:
+                row.favorited_at = None
+            try:
+                session.commit()
+            except StaleDataError as exc:
+                # 清理线程可能在读与写之间把这一行硬删了（墓碑期满）：结论仍是"没有这张图"。
+                session.rollback()
+                raise ImageNotFound(str(image_id)) from exc
+            return _to_summary(row)
 
     # ---- 用户显式删除 -----------------------------------------------------
     def delete(self, image_id: int, owner_id: int) -> None:
@@ -524,6 +609,19 @@ def _to_row(metadata: ImageMetadata, *, created_at: datetime) -> ImageRow:
 
 def _to_stored(row: ImageRow) -> StoredImage:
     return StoredImage(id=row.id, ordinal=row.ordinal)
+
+
+def _to_summary(row: ImageRow) -> ImageSummary:
+    """列表卡片用的投影；不把提示词带出去（详情是 #52 的事）。"""
+
+    return ImageSummary(
+        id=row.id,
+        created_at=row.created_at,
+        favorited=row.favorited_at is not None,
+        width=row.width,
+        height=row.height,
+        model_name=row.model_name,
+    )
 
 
 def _is_current(cached: Path, original: Path) -> bool:

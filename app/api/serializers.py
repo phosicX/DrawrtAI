@@ -7,6 +7,7 @@ from typing import Literal, cast
 from app.models.api import (
     AdminUserInfo,
     ErrorInfo,
+    ImageCardInfo,
     ImageInfo,
     RewrittenPromptsInfo,
     TaskResponse,
@@ -14,6 +15,7 @@ from app.models.api import (
 )
 from app.services.accounts import Account
 from app.services.admin import AdminUser
+from app.services.images import ImageSummary
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
 
@@ -50,6 +52,22 @@ def image_info(image: ImageRecord) -> ImageInfo:
         ordinal=image.ordinal,
         url=base,
         download_url=f"{base}/download",
+    )
+
+
+def image_card_info(image: ImageSummary) -> ImageCardInfo:
+    """历史 / 收藏列表的一张图 → 对外字段。URL 与取图端点同源，不另拼一套。"""
+
+    base = f"/api/images/{image.id}"
+    return ImageCardInfo(
+        id=image.id,
+        url=base,
+        download_url=f"{base}/download",
+        created_at=image.created_at,
+        favorited=image.favorited,
+        width=image.width,
+        height=image.height,
+        model_name=image.model_name,
     )
 
 

@@ -77,8 +77,8 @@ def wait_until(probe: Callable[[], bool], timeout: float = 10.0) -> None:
 def image_rows(client: TestClient) -> list[dict[str, Any]]:
     """直接读 `image` 表。
 
-    图片元数据现在没有读接口（详情与复用参数是 #52），库是它唯一的观察面；调用方拿到的
-    是 `dict` 而不是 ORM 行，断言不依赖 SQLAlchemy 的类型。
+    列表接口（#50）只返回卡片字段、不返回正负提示词与任务号；要断言这些内部列时仍从这里看。
+    调用方拿到的是 `dict` 而不是 ORM 行，断言不依赖 SQLAlchemy 的类型。
     """
 
     with client.app.state.runtime.db.engine.connect() as connection:

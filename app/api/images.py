@@ -20,17 +20,102 @@
 from __future__ import annotations
 
 import logging
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
 from app.api.deps import AccountDep, ActiveAccountDep, get_runtime
+from app.api.serializers import image_card_info
 from app.core.errors import ApiError, ErrorCode
+from app.models.api import ImageFavoriteResponse, ImageListResponse
 from app.services.images import ImageGone, ImageNotFound
 
 logger = logging.getLogger("drawrtai")
 
 router = APIRouter()
+
+#: 列表分页的上下限；越界交给 FastAPI 的校验错误 → 400 `E_BAD_REQUEST`（与其它端点一致）。
+ListLimit = Annotated[int, Query(ge=1, le=100, description="每页张数（1–100，默认 30）")]
+ListCursor = Annotated[
+    int | None, Query(ge=1, description="上一页最后一张的 id；不传 = 第一页")
+]
+
+
+@router.get(
+    "/images",
+    response_model=ImageListResponse,
+    summary="我的历史 / 收藏图片（需要登录）",
+)
+def list_images(
+    request: Request,
+    account: AccountDep,
+    scope: Annotated[
+        Literal["history", "favorites"],
+        Query(description="history = 保留期内我的图；favorites = 我收藏的图"),
+    ] = "history",
+    limit: ListLimit = 30,
+    before: ListCursor = None,
+) -> ImageListResponse:
+    """最新在前、游标翻页；游客 401，别人的图不会出现。
+
+    - `history`：未收藏且满保留期的图不列（它取图就是 410），所以列表里每张都点得开；
+    - `favorites`：只列收藏中的图；收藏不参与保留期；
+    - `next_cursor` 为 `null` 表示没有更多。
+    """
+
+    runtime = get_runtime(request)
+    page = runtime.image_library.list_images(
+        account.id,
+        favorites_only=scope == "favorites",
+        limit=limit,
+        before_id=before,
+    )
+    return ImageListResponse(
+        images=[image_card_info(image) for image in page.images],
+        next_cursor=page.next_cursor,
+    )
+
+
+@router.put(
+    "/images/{image_id}/favorite",
+    response_model=ImageFavoriteResponse,
+    summary="收藏图片（需要登录）",
+)
+def favorite_image(
+    image_id: int, request: Request, account: ActiveAccountDep
+) -> ImageFavoriteResponse:
+    """幂等：重复收藏不刷新收藏时间；冻结账号 403；过期图 410（像素可能已经清掉）。"""
+
+    return _set_favorited(image_id, request, account, favorited=True)
+
+
+@router.delete(
+    "/images/{image_id}/favorite",
+    response_model=ImageFavoriteResponse,
+    summary="取消收藏（需要登录）",
+)
+def unfavorite_image(
+    image_id: int, request: Request, account: ActiveAccountDep
+) -> ImageFavoriteResponse:
+    """幂等：没收藏过的图取消也成功；取消不重置 `created_at`，过期图取消后立刻 410。"""
+
+    return _set_favorited(image_id, request, account, favorited=False)
+
+
+def _set_favorited(
+    image_id: int, request: Request, account: AccountDep, *, favorited: bool
+) -> ImageFavoriteResponse:
+    runtime = get_runtime(request)
+    try:
+        image = runtime.image_library.set_favorited(
+            image_id, account.id, favorited=favorited
+        )
+    except ImageNotFound as exc:
+        raise _not_found(image_id) from exc
+    except ImageGone as exc:
+        raise _image_gone(image_id) from exc
+    return ImageFavoriteResponse(image=image_card_info(image))
 
 
 @router.get("/images/{image_id}", summary="取展示图（WEBP，需要登录）")

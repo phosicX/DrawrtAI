@@ -193,6 +193,11 @@ class ImageStore:
             self._require_deliverable(original)
             return original.read_bytes()
 
+    def has_original(self, image_id: int) -> bool:
+        """原件还在不在：详情与取图同一口径，文件没了就一起 410（#52）。"""
+
+        return self.original_path(image_id).is_file()
+
     def _ensure_display_locked(self, image_id: int) -> None:
         original = self.original_path(image_id)
         self._require_deliverable(original)
@@ -227,6 +232,32 @@ class ImageSummary:
     width: int
     height: int
     model_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImageDetail:
+    """详情弹窗要的全部生成参数（#52）：提示词只放**用户可见的那份**。
+
+    负向词不含服务端强制负向词——那七个词只在生成时拼，落库就会从详情里泄露
+    （ADR-0006 §8）。`model` 是提交时的模型 key（复用参数用），`model_name` 是展示名。
+    """
+
+    id: int
+    created_at: datetime
+    favorited: bool
+    width: int
+    height: int
+    model: str
+    model_name: str
+    positive_prompt: str
+    negative_prompt: str
+    steps: int
+    cfg: float
+    sampler: str
+    scheduler: str
+    denoise: float
+    seed: int
+    mode: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,6 +443,25 @@ class ImageLibrary:
         page = rows[:limit]
         next_cursor = page[-1].id if len(rows) > limit else None
         return ImagePage(images=[_to_summary(row) for row in page], next_cursor=next_cursor)
+
+    def get_detail(self, image_id: int, owner_id: int) -> ImageDetail:
+        """详情（#52）：与取图同一套归属与过期口径，只是返回元数据而不是像素。
+
+        没有这一行 / 不是你的 → `ImageNotFound`（404）；过期（未收藏且满保留期）→
+        `ImageGone`（410）——墓碑行里的提示词已被清空，详情不该给一份空壳。
+        **原件被清理 / 手工删掉**同样 410：状态码与 §3.5 的"文件没了"保持同一口径，
+        否则详情会打开一张取不到的图（ADR-0006 §8 的「查看原图」也会 410）。
+        """
+
+        now = self._clock.now()
+        with self._db.session_factory() as session:
+            row = self._owned_row(session, image_id, owner_id)
+            if self._is_expired(row, now):
+                raise ImageGone(str(image_id))
+            detail = _to_detail(row)
+        if not self._store.has_original(image_id):
+            raise ImageGone(str(image_id))
+        return detail
 
     def set_favorited(self, image_id: int, owner_id: int, *, favorited: bool) -> ImageSummary:
         """收藏 / 取消收藏：只认属主；幂等（重复收藏不刷新时间，重复取消不报错）。
@@ -621,6 +671,29 @@ def _to_summary(row: ImageRow) -> ImageSummary:
         width=row.width,
         height=row.height,
         model_name=row.model_name,
+    )
+
+
+def _to_detail(row: ImageRow) -> ImageDetail:
+    """详情投影：只在这里把行翻译成对外可用的元数据（#52）。"""
+
+    return ImageDetail(
+        id=row.id,
+        created_at=row.created_at,
+        favorited=row.favorited_at is not None,
+        width=row.width,
+        height=row.height,
+        model=row.model,
+        model_name=row.model_name,
+        positive_prompt=row.positive_prompt,
+        negative_prompt=row.negative_prompt,
+        steps=row.steps,
+        cfg=row.cfg,
+        sampler=row.sampler,
+        scheduler=row.scheduler,
+        denoise=row.denoise,
+        seed=row.seed,
+        mode=row.mode,
     )
 
 

@@ -127,6 +127,42 @@ class ImageListResponse(BaseModel):
     )
 
 
+class ImageDetailInfo(BaseModel):
+    """图片详情（#52）：放大图 + 完整生成元数据 + 收藏状态。
+
+    `prompt` / `negative_prompt` 是**用户可见的那一份**（普通模式 = 改写产物，高级模式 = 原文），
+    不含服务端强制负向词（ADR-0006 §8）。`model` 是提交时的模型 key（「复用参数」用它回填），
+    `model_name` 是展示名；两者当前同值，但语义不同。
+    """
+
+    id: int = Field(description="图片 id（`image` 表主键）")
+    url: str = Field(description="展示图 URL（相对路径，原尺寸 WEBP）")
+    download_url: str = Field(description="下载图 URL（相对路径，PNG 原件）")
+    created_at: datetime = Field(description="出图时间（naive UTC）")
+    favorited: bool = Field(description="是否已收藏；收藏中的图不受保留期限制")
+    width: int = Field(description="宽（像素）")
+    height: int = Field(description="高（像素）")
+    model: str = Field(description="生成时用的模型 key（取自 GET /api/models 的 name）")
+    model_name: str = Field(description="模型展示名")
+    prompt: str = Field(description="正向提示词（用户可见的那一份）")
+    negative_prompt: str = Field(
+        description="负向提示词（用户可见的那一份）；**不含**服务端强制负向词"
+    )
+    steps: int = Field(description="采样步数")
+    cfg: float = Field(description="CFG")
+    sampler: str = Field(description="采样器")
+    scheduler: str = Field(description="调度器")
+    denoise: float = Field(description="降噪")
+    seed: int = Field(description="种子（「复用参数」保留原值）")
+    mode: Literal["normal", "advanced"] = Field(description="生成时的模式")
+
+
+class ImageDetailResponse(BaseModel):
+    """单张图片详情；与收藏开关的 `{"image": ...}` 同一层包装。"""
+
+    image: ImageDetailInfo
+
+
 class ImageFavoriteResponse(BaseModel):
     """收藏开关的结果：开关之后这张图的卡片字段。"""
 

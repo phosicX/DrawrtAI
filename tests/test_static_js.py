@@ -9,7 +9,8 @@
 `prompt.js`（普通模式的改写结果只读展示，#7）、`task_link.js`（刷新后按任务号恢复，#35）
 与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项与未读角标）、
 `api.js`（错误体映射，#47）、`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）、
-`gallery.js`（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）
+`gallery.js`（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）、
+`detail.js`（详情弹窗、元数据与「复用参数」，#52）
 与 `messages.js`（消息列表、未读角标，#53）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
@@ -36,6 +37,7 @@ AUTH_JS = STATIC_DIR / "js" / "auth.js"
 NAV_JS = STATIC_DIR / "js" / "nav.js"
 ADMIN_JS = STATIC_DIR / "js" / "admin.js"
 GALLERY_JS = STATIC_DIR / "js" / "gallery.js"
+DETAIL_JS = STATIC_DIR / "js" / "detail.js"
 MESSAGES_JS = STATIC_DIR / "js" / "messages.js"
 FORMAT_JS = STATIC_DIR / "js" / "format.js"
 INDEX_HTML = STATIC_DIR / "index.html"
@@ -1349,14 +1351,19 @@ function makeNode(tag) {
 const doc = { createElement: (tag) => makeNode(tag) };
 const container = makeNode('div');
 const clicks = [];
+const detailClicks = [];
 gallery.renderGallery(cases.images, container, {
   onFavorite: (id, next) => clicks.push('favorite:' + id + ':' + next),
   onDelete: (id) => clicks.push('delete:' + id),
+  // 详情入口（#52）：历史与收藏都从这里打开同一个弹窗。
+  onDetail: (id) => detailClicks.push('detail:' + id),
 }, doc);
 
-// 收藏页只给 onFavorite（票面 #50 的收藏 AC 只有下载 / 取消收藏），不该冒出删除按钮。
+// 收藏页只给 onFavorite + onDetail（票面 #50 的收藏 AC 只有下载 / 取消收藏，详情是 #52）。
 const viewOnly = makeNode('div');
-gallery.renderGallery(cases.images, viewOnly, { onFavorite: () => {} }, doc);
+gallery.renderGallery(
+  cases.images, viewOnly, { onFavorite: () => {}, onDetail: () => {} }, doc
+);
 
 function childrenOf(index) {
   return container.children[index].children;
@@ -1373,8 +1380,11 @@ const rendered = container.children.map((figure, index) => {
     alt: find(index, 'img').alt,
     caption: find(index, 'figcaption').textContent,
     href: find(index, 'a').href,
+    clickable: find(index, 'img').className === 'detail-trigger',
     favoriteText: buttons[0].textContent,
-    deleteText: buttons[1].textContent,
+    // 顺序固定：收藏 → 查看详情 →（历史才有的）删除。#52 的入口在两个页面都有。
+    detailText: buttons[1].textContent,
+    deleteText: buttons[2] ? buttons[2].textContent : null,
   };
 });
 
@@ -1382,6 +1392,10 @@ const rendered = container.children.map((figure, index) => {
 if (container.children.length > 0) {
   childrenOf(0).find((child) => child.tag === 'button')
     .listeners.click.forEach((fn) => fn());
+  // AC「点任意一张图」：图片本身也要能打开详情；显式按钮再点一次，两处都报告同一个 id。
+  find(0, 'img').listeners.click.forEach((fn) => fn());
+  const detailButton = childrenOf(0).filter((child) => child.tag === 'button')[1];
+  (detailButton.listeners.click || []).forEach((fn) => fn());
 }
 
 // 第二张模拟 <img> 加载失败（410 的 JSON 也走这条路）。
@@ -1394,6 +1408,7 @@ if (container.children.length > 1) {
     noticeHidden: find(1, 'p').hidden === true,
     hrefHidden: find(1, 'a').hidden === true,
     favoriteHidden: childrenOf(1).filter((child) => child.tag === 'button')[0].hidden === true,
+    detailHidden: childrenOf(1).filter((child) => child.tag === 'button')[1].hidden === true,
   };
 }
 
@@ -1401,6 +1416,7 @@ process.stdout.write(JSON.stringify({
   cards: cases.images.map(gallery.cardView),
   rendered: rendered,
   clicks: clicks,
+  detailClicks: detailClicks,
   labels: [gallery.favoriteLabel(false), gallery.favoriteLabel(true)],
   toggles: [gallery.toggleFavorite(false), gallery.toggleFavorite(true)],
   // pendingReset 的合并：加载中连点「加载更多」（append + append）必须仍是 append。
@@ -1419,6 +1435,10 @@ process.stdout.write(JSON.stringify({
   afterError: afterError,
   buttonsWhenDeleteIsAbsent: viewOnly.children.map(
     (figure) => figure.children.filter((child) => child.tag === 'button').length
+  ),
+  detailOnlyOnRequest: viewOnly.children.map(
+    (figure) => figure.children.filter((child) => child.tag === 'button')
+      .map((child) => child.textContent)
   ),
 }));
 """
@@ -1475,9 +1495,14 @@ def test_gallery_cards_use_the_api_fields_and_one_favorite_toggle(
     assert rendered["rendered"][0]["favoriteText"] == "收藏"
     assert rendered["rendered"][1]["favoriteText"] == "取消收藏"
     assert rendered["rendered"][0]["deleteText"] == "删除"
+    # #52：历史与收藏都从同一张卡片打开详情；AC「点任意一张图」→ 图片本身也可点。
+    assert rendered["rendered"][0]["detailText"] == "查看详情"
+    assert rendered["rendered"][0]["clickable"] is True
     assert rendered["clicks"] == ["favorite:7:true"]
-    # 收藏页不传 onDelete → 每格只有"下载 / 收藏"两个按钮，不出现删除。
-    assert rendered["buttonsWhenDeleteIsAbsent"] == [1, 1]
+    assert rendered["detailClicks"] == ["detail:7", "detail:7"]
+    # 收藏页不传 onDelete → 每格只有"收藏 / 查看详情"两个按钮，不出现删除。
+    assert rendered["buttonsWhenDeleteIsAbsent"] == [2, 2]
+    assert rendered["detailOnlyOnRequest"] == [["收藏", "查看详情"], ["取消收藏", "查看详情"]]
 
 
 @requires_node
@@ -1495,8 +1520,8 @@ def test_gallery_empty_states_and_delete_warning_are_explicit(tmp_path: Path) ->
 
 
 @requires_node
-def test_failed_image_hides_its_download_and_favorite_entries(tmp_path: Path) -> None:
-    """AC：过期/被清理的图不留下会 410 的入口（与结果页 #4 同一套降级）。"""
+def test_failed_image_hides_its_download_favorite_and_detail_entries(tmp_path: Path) -> None:
+    """AC：过期/被清理的图不留下会 410 的入口（下载 / 收藏 / 详情，与结果页 #4 同一套降级）。"""
 
     rendered = _gallery([_card(7), _card(9)], tmp_path)
 
@@ -1505,6 +1530,7 @@ def test_failed_image_hides_its_download_and_favorite_entries(tmp_path: Path) ->
         "noticeHidden": False,
         "hrefHidden": True,
         "favoriteHidden": True,
+        "detailHidden": True,
     }
 
 
@@ -1543,3 +1569,458 @@ def test_a_second_load_more_while_loading_still_pages_forward(tmp_path: Path) ->
 
     # (pending, 新请求) → 是否重载：append+append 仍是 append；任何一次 reset 都保留 reset。
     assert rendered["merges"] == [False, True, True, True]
+
+
+RESULTS_DETAIL_HARNESS = """
+const [, , resultsUrl, taskJson] = process.argv;
+const { renderImages } = await import(resultsUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    hidden: false,
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag), createTextNode: (text) => ({ text }) };
+const container = makeNode('div');
+const clicks = [];
+const imgClicks = [];
+renderImages(JSON.parse(taskJson), container, doc, { onDetail: (id) => clicks.push(id) });
+
+const entries = container.children.map((figure) =>
+  figure.children.filter((child) => child.tag === 'button').map((button) => button.textContent)
+);
+container.children.forEach((figure) => {
+  figure.children
+    .filter((child) => child.tag === 'button')
+    .forEach((button) => (button.listeners.click || []).forEach((fn) => fn()));
+  // AC「点任意一张图」：图片本身也是入口（被拦的图不该有 click）。
+  const img = figure.children.find((child) => child.tag === 'img');
+  (img.listeners.click || []).forEach(function () { imgClicks.push(true); });
+});
+process.stdout.write(JSON.stringify({
+  entries: entries,
+  clicks: clicks,
+  imgClickCount: imgClicks.length,
+}));
+"""
+
+
+@requires_node
+def test_task_result_page_opens_detail_only_for_images_with_an_id(tmp_path: Path) -> None:
+    """#52 AC：结果页也是详情入口；被拦的图没有 id，不能开一个空弹窗。"""
+
+    if not DETAIL_JS.is_file():
+        pytest.fail("图片详情应当在可测模块 static/js/detail.js 里（#52）")
+    rendered = _run_harness(
+        RESULTS_DETAIL_HARNESS,
+        RESULTS_JS,
+        tmp_path,
+        json.dumps(_task(_image(0, 11), _image(1, None, blocked=True), _image(2, 13))),
+    )
+
+    assert rendered["entries"] == [["查看详情"], [], ["查看详情"]]
+    assert rendered["clicks"] == [11, 13]
+    # 可点的是"有 id 的图"：两张干净图各有图片点击入口，被拦那张没有。
+    assert rendered["imgClickCount"] == 2
+
+
+DETAIL_HARNESS = """
+const [, , moduleUrl, galleryUrl, detailJson] = process.argv;
+const detail = await import(moduleUrl);
+const gallery = await import(galleryUrl);
+const payload = JSON.parse(detailJson);
+
+function makeNode(tag) {
+  return {
+    tag: tag,
+    children: [],
+    textContent: '',
+    hidden: false,
+    disabled: false,
+    className: '',
+    src: '',
+    alt: '',
+    href: '',
+    target: '',
+    type: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+
+// 1) 入口判定（唯一实现住在 gallery.js）：没有 id / 被拦 / 空值都不给详情入口。
+const canOpen = [
+  gallery.canOpenDetail({ id: 7 }),
+  gallery.canOpenDetail({ id: null, blocked: true, url: '/censored.jpg' }),
+  gallery.canOpenDetail({ id: null }),
+  gallery.canOpenDetail({}),
+  gallery.canOpenDetail(null),
+];
+
+// 2) 元数据行：固定顺序；负向词只展示后端给的那份（强制词不在这里出现）。
+const rows = detail.detailRows(payload);
+const emptyRows = detail.detailRows(Object.assign({}, payload, { negative_prompt: '' }));
+
+// 3) 复用参数 → 高级模式表单值。
+const reuse = detail.reuseFormValues(payload);
+
+// 4) renderDetail 只写 DOM：同一份数据可以被重复渲染。
+const els = {
+  img: makeNode('img'),
+  meta: makeNode('dl'),
+  download: makeNode('a'),
+  favorite: makeNode('button'),
+  reuse: makeNode('button'),
+  status: makeNode('p'),
+};
+detail.renderDetail(payload, els, doc);
+const rendered = {
+  src: els.img.src,
+  alt: els.img.alt,
+  href: els.download.href,
+  favoriteText: els.favorite.textContent,
+  meta: els.meta.children.map((child) => child.textContent),
+};
+
+// 5) 弹窗：open → 收藏（复用唯一开关）→ 复用参数（关弹窗后交给页面回填）。
+function makeDialog() {
+  return {
+    open: false,
+    children: [],
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    showModal() {
+      this.open = true;
+    },
+    close() {
+      this.open = false;
+    },
+  };
+}
+
+const loadedIds = [];
+const favoriteCalls = [];
+const changed = [];
+const reused = [];
+let dialogOpenWhenReused = null;
+const dialog = makeDialog();
+const panel = detail.mountDetailDialog(dialog, {
+  doc: doc,
+  loadDetail: async (id) => {
+    loadedIds.push(id);
+    return payload;
+  },
+  setFavorite: async (id, favorited) => {
+    favoriteCalls.push([id, favorited]);
+    return Object.assign({}, payload, { favorited: favorited });
+  },
+  onFavoriteChanged: (updated) => {
+    changed.push(updated.favorited);
+  },
+  onReuse: (value) => {
+    dialogOpenWhenReused = dialog.open;
+    reused.push(value);
+  },
+});
+
+await panel.open(7);
+const opened = {
+  dialogOpen: dialog.open === true,
+  loadedIds: loadedIds,
+  src: panel.elements.img.src,
+  favoriteText: panel.elements.favorite.textContent,
+  status: panel.elements.status.textContent,
+  reuseDisabled: panel.elements.reuse.disabled === true,
+};
+
+// 图片在详情取到之后失效：不留坏图标，给一句明确的话（与卡片同一降级口径）。
+panel.elements.img.listeners.error[0]();
+const afterImageError = {
+  hidden: panel.elements.img.hidden === true,
+  status: panel.elements.status.textContent,
+};
+
+// 点收藏：模块只报"点完之后应该是什么"，真正的请求交给注入的 setFavorite。
+await panel.elements.favorite.listeners.click[0]();
+const afterFavorite = {
+  calls: favoriteCalls,
+  label: panel.elements.favorite.textContent,
+  changed: changed,
+};
+
+// 点复用：先关弹窗，再把详情交给页面（页面负责切高级模式 + 回填 + 提示）。
+panel.elements.reuse.listeners.click[0]();
+const afterReuse = { dialogOpen: dialogOpenWhenReused, seeds: reused.map((v) => v.seed) };
+
+// 6) 加载失败：过期图不留下任何会 410 的入口。
+const errorDialog = makeDialog();
+const errorPanel = detail.mountDetailDialog(errorDialog, {
+  doc: doc,
+  loadDetail: async () => {
+    throw { status: 410 };
+  },
+  setFavorite: async () => {
+    throw new Error('不该被调用');
+  },
+  onReuse: () => {},
+});
+await errorPanel.open(9);
+const failed = {
+  dialogOpen: errorDialog.open === true,
+  status: errorPanel.elements.status.textContent,
+  reuseDisabled: errorPanel.elements.reuse.disabled === true,
+  favoriteHidden: errorPanel.elements.favorite.hidden === true,
+  downloadHidden: errorPanel.elements.download.hidden === true,
+};
+
+// 7) 地址栏里的 ?reuse=：只认正整数图片 id。
+const reuseIds = [
+  detail.reuseImageId('?reuse=7'),
+  detail.reuseImageId('?task=abc&reuse=12'),
+  detail.reuseImageId('?task=abc'),
+  detail.reuseImageId('?reuse=abc'),
+  detail.reuseImageId('?reuse=0'),
+  detail.reuseImageId(''),
+];
+
+process.stdout.write(JSON.stringify({
+  canOpen: canOpen,
+  rows: rows,
+  emptyNegative: emptyRows[emptyRows.length - 1],
+  reuse: reuse,
+  rendered: rendered,
+  opened: opened,
+  afterImageError: afterImageError,
+  afterFavorite: afterFavorite,
+  afterReuse: afterReuse,
+  failed: failed,
+  reuseIds: reuseIds,
+}));
+"""
+
+
+def _detail_payload() -> dict[str, Any]:
+    return {
+        "id": 7,
+        "url": "/api/images/7",
+        "download_url": "/api/images/7/download",
+        "created_at": "2026-12-10T09:05:00",
+        "favorited": False,
+        "width": 768,
+        "height": 1024,
+        "model": "Anima_base-v1.0",
+        "model_name": "Anima_base-v1.0",
+        "prompt": "masterpiece, 1girl, reading, library",
+        "negative_prompt": "worst quality, low quality",
+        "steps": 12,
+        "cfg": 4.5,
+        "sampler": "dpmpp_2m",
+        "scheduler": "karras",
+        "denoise": 0.75,
+        "seed": 42,
+        "mode": "advanced",
+    }
+
+
+def _detail(payload: dict[str, Any] | None, tmp_path: Path) -> dict[str, Any]:
+    if not DETAIL_JS.is_file():
+        pytest.fail("图片详情应当在可测模块 static/js/detail.js 里（#52）")
+    parsed: dict[str, Any] = _run_harness(
+        DETAIL_HARNESS,
+        DETAIL_JS,
+        tmp_path,
+        GALLERY_JS.as_uri(),
+        json.dumps(payload or _detail_payload()),
+    )
+    return parsed
+
+
+@requires_node
+def test_detail_modal_shows_every_metadata_row_from_the_api(tmp_path: Path) -> None:
+    """AC：弹窗展示完整元数据；负向提示词是后端给的那份，弹窗不自己拼、不藏字段。"""
+
+    rendered = _detail(None, tmp_path)
+
+    assert rendered["rows"] == [
+        {"label": "模型", "value": "Anima_base-v1.0"},
+        {"label": "尺寸", "value": "768×1024"},
+        {"label": "模式", "value": "高级"},
+        {"label": "步数", "value": "12"},
+        {"label": "CFG", "value": "4.5"},
+        {"label": "采样器", "value": "dpmpp_2m"},
+        {"label": "调度器", "value": "karras"},
+        {"label": "降噪", "value": "0.75"},
+        {"label": "种子", "value": "42"},
+        {"label": "正向提示词", "value": "masterpiece, 1girl, reading, library"},
+        {"label": "负向提示词", "value": "worst quality, low quality"},
+    ]
+    # 空负向词有明确占位，不是一片空白（用户会以为渲染失败）。
+    assert rendered["emptyNegative"]["value"] == "（无）"
+
+    # 渲染产物：放大图用展示图原尺寸（后端给的 url），"查看原图"走下载端点。
+    assert rendered["rendered"]["src"] == "/api/images/7"
+    assert rendered["rendered"]["alt"] == "生成图片 7"
+    assert rendered["rendered"]["href"] == "/api/images/7/download"
+    assert rendered["rendered"]["favoriteText"] == "收藏"
+    assert rendered["rendered"]["meta"][:4] == ["模型", "Anima_base-v1.0", "尺寸", "768×1024"]
+    assert len(rendered["rendered"]["meta"]) == 22
+    # 展示图在打开后才被清理：收起坏图并给一句话（不留一个破图标）。
+    assert rendered["afterImageError"] == {
+        "hidden": True,
+        "status": "图片已不可用（可能已过期）。",
+    }
+
+
+@requires_node
+def test_detail_entry_is_impossible_for_blocked_or_id_less_images(tmp_path: Path) -> None:
+    """AC：被拦的图、没有 id 的图没有入口——判定只有 `canOpenDetail` 一处。"""
+
+    assert _detail(None, tmp_path)["canOpen"] == [True, False, False, False, False]
+
+
+@requires_node
+def test_detail_reuse_params_switch_to_advanced_and_keep_the_original_seed(
+    tmp_path: Path,
+) -> None:
+    """AC：「复用参数」= 关弹窗 → 切高级模式 → 回填全部参数（含尺寸），seed 保留原值。"""
+
+    rendered = _detail(None, tmp_path)
+
+    assert rendered["reuse"] == {
+        "mode": "advanced",
+        "prompt": "masterpiece, 1girl, reading, library",
+        "model": "Anima_base-v1.0",
+        "negativePrompt": "worst quality, low quality",
+        "customSize": True,
+        "customWidth": "768",
+        "customHeight": "1024",
+        "seed": "42",
+        "steps": "12",
+        "cfg": "4.5",
+        "denoise": "0.75",
+        "samplerName": "dpmpp_2m",
+        "scheduler": "karras",
+    }
+    # 复用一定先关弹窗，再把详情交给页面（页面负责切模式与提示"已回填"）。
+    assert rendered["afterReuse"] == {"dialogOpen": False, "seeds": [42]}
+
+
+@requires_node
+def test_detail_modal_favorite_toggle_reuses_the_gallery_switch(tmp_path: Path) -> None:
+    """AC：收藏 / 取消收藏复用历史票的单一开关模块，不另写实现。"""
+
+    rendered = _detail(None, tmp_path)
+
+    assert rendered["opened"] == {
+        "dialogOpen": True,
+        "loadedIds": [7],
+        "src": "/api/images/7",
+        "favoriteText": "收藏",
+        "status": "",
+        "reuseDisabled": False,
+    }
+    # 点一下 → 同一个 toggleFavorite 判定（false → true），由页面注入的 setFavorite 落库。
+    assert rendered["afterFavorite"] == {
+        "calls": [[7, True]],
+        "label": "取消收藏",
+        "changed": [True],
+    }
+
+
+@requires_node
+def test_detail_load_failure_hides_the_actions_that_would_410(tmp_path: Path) -> None:
+    """过期图（410）打开详情：给一句明确的话，不留会 410 的下载 / 收藏 / 复用入口。"""
+
+    failed = _detail(None, tmp_path)["failed"]
+
+    assert failed == {
+        "dialogOpen": True,
+        "status": "这张图已过期，无法查看详情。",
+        "reuseDisabled": True,
+        "favoriteHidden": True,
+        "downloadHidden": True,
+    }
+
+
+@requires_node
+def test_reuse_query_only_accepts_a_positive_image_id(tmp_path: Path) -> None:
+    """空间页回主页复用参数走 `?reuse=<id>`：只认正整数，别把垃圾参数当图片 id。"""
+
+    assert _detail(None, tmp_path)["reuseIds"] == [7, 12, None, None, None, None]
+
+
+def test_space_page_opens_the_shared_detail_dialog_from_history_and_favorites() -> None:
+    """AC：历史 / 收藏都能打开同一个弹窗；详情走模块与详情端点，页面不拼取图地址。"""
+
+    text = SPACE_HTML.read_text(encoding="utf-8")
+
+    assert 'id="detail-dialog"' in text
+    assert "/js/detail.js" in text
+    assert "mountDetailDialog" in text
+    assert "imageDetail" in text
+    # 收藏开关仍然只有 api.setFavorite 一个落点（详情不另写一份）。
+    assert "setFavorite: setFavorite" in text
+    # 历史与收藏共用同一面墙，因此两个入口都走同一个 onDetail。
+    assert "onDetail:" in text
+    # 复用参数要回主页的高级模式：空间页只负责跳转，不自己造表单。
+    assert "reuse=" in text
+    # 与主页同一条红线：页面不构造 img.src，也不引用图片端点。
+    assert "img.src" not in text
+    assert "/images/" not in text
+    assert "innerHTML" not in text
+
+
+def test_index_page_opens_the_detail_dialog_and_reuse_fills_every_advanced_field() -> None:
+    """AC：任务结果页也是入口；「复用参数」切高级模式并回填全部参数（seed 保留原值）。"""
+
+    text = INDEX_HTML.read_text(encoding="utf-8")
+
+    assert 'id="detail-dialog"' in text
+    assert "/js/detail.js" in text
+    assert "mountDetailDialog" in text
+    assert "reuseFormValues" in text
+    assert "reuseImageId" in text
+    # 结果页的详情入口（被拦的图由 results.js 的 canOpenDetail 挡掉）。
+    assert "onDetail:" in text
+    # 高级模式与每一个回填字段都必须落到具体控件上，不能只切模式不给参数。
+    assert "reuseDetail" in text
+    for field in (
+        "mode", "prompt", "model", "negativePrompt", "customWidth", "customHeight",
+        "seed", "steps", "cfg", "denoise", "samplerName", "scheduler",
+    ):
+        assert "values." + field in text, field
+    assert "已回填参数" in text
+    # 同一组红线：页面不构造 img.src，也不引用图片端点。
+    assert "img.src" not in text
+    assert "/images/" not in text

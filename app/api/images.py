@@ -32,9 +32,13 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
 from app.api.deps import AccountDep, ActiveAccountDep, get_runtime
-from app.api.serializers import image_card_info
+from app.api.serializers import image_card_info, image_detail_info
 from app.core.errors import ApiError, ErrorCode
-from app.models.api import ImageFavoriteResponse, ImageListResponse
+from app.models.api import (
+    ImageDetailResponse,
+    ImageFavoriteResponse,
+    ImageListResponse,
+)
 from app.services.images import ImageGone, ImageNotFound
 
 logger = logging.getLogger("drawrtai")
@@ -122,6 +126,26 @@ def _set_favorited(
     except ImageGone as exc:
         raise _image_gone(image_id) from exc
     return ImageFavoriteResponse(image=image_card_info(image))
+
+
+@router.get(
+    "/images/{image_id}/detail",
+    response_model=ImageDetailResponse,
+    summary="图片详情与生成参数（需要登录，#52）",
+)
+def get_image_detail(
+    image_id: int, request: Request, account: AccountDep
+) -> ImageDetailResponse:
+    """详情是读操作（ADR-0006 §8）：游客 401，冻结账号仍可看，别人的图与不存在同样 404。"""
+
+    runtime = get_runtime(request)
+    try:
+        detail = runtime.image_library.get_detail(image_id, account.id)
+    except ImageNotFound as exc:
+        raise _not_found(image_id) from exc
+    except ImageGone as exc:
+        raise _image_gone(image_id) from exc
+    return ImageDetailResponse(image=image_detail_info(detail))
 
 
 @router.get("/images/{image_id}", summary="取展示图（WEBP，需要登录）")

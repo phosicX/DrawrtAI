@@ -10,8 +10,8 @@
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
-  **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图与删图（§3.5 / §3.6 /
-§3.6.2）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4）、§3.9 里除注册 / 登录 / 登出之外的
+  **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图 / 删图 / 看详情（§3.5 / §3.6 /
+§3.6.2 / §3.6.5）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4）、§3.9 里除注册 / 登录 / 登出之外的
   账号端点，以及 §3.11 的消息端点。**匿名可用的端点**：`/api/health`、`/api/errors`、`/api/models`、
   `POST /api/auth/register` / `login` / `logout`，以及静态页（含 `/censored.jpg`）。
   取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
@@ -383,6 +383,7 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - `next_cursor` 是本页最后一条的 id；`null` 表示没有更多。
 - 卡片字段与 §3.3 的 `images[]` 同源（`url` / `download_url` 由 id 拼），另外带上 `created_at`、
   尺寸、模型名与 `favorited`，页面据此渲染历史/收藏，不自己拼取图地址。
+- 卡片**不含**提示词与采样参数：详情与「复用参数」见 §3.6.5（#52）。
 - **历史只列"现在还能看"的图**：未收藏且超过保留期的行是墓碑（§3.6），列出来只会是 410，
   所以不进列表；收藏图**永不因保留期过期**，`favorited=true` 的一直在。
 - 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；冻结账号**可以读**（ADR-0006 §6 只拦写）。
@@ -400,6 +401,48 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - 未收藏且已过保留期的图 → `410 E_IMAGE_GONE`（墓碑不复活；收藏要先在过期前做）。
 - 收藏是"保留期豁免"的唯一开关：`favorited=true` 的图清理线程不删文件、不硬删行；取消收藏后
   保留期仍**从原 `created_at` 起算**（取消动作不重置保留期），已经过期就立刻 `410`。
+
+### 3.6.5 `GET /api/images/{id}/detail` — 图片详情与生成参数（需要登录，#52）
+
+`200`，返回详情弹窗要用的全部字段：
+
+```json
+{
+  "image": {
+    "id": 128,
+    "url": "/api/images/128",
+    "download_url": "/api/images/128/download",
+    "created_at": "2026-12-10T09:05:00",
+    "favorited": false,
+    "width": 1024,
+    "height": 1024,
+    "model": "Anima_base-v1.0",
+    "model_name": "Anima_base-v1.0",
+    "prompt": "masterpiece, best quality, score_9, 1girl, reading, library",
+    "negative_prompt": "worst quality, low quality, realistic, photorealistic, 3d, cgi",
+    "steps": 25,
+    "cfg": 4.5,
+    "sampler": "euler_ancestral",
+    "scheduler": "normal",
+    "denoise": 1.0,
+    "seed": 123456789,
+    "mode": "normal"
+  }
+}
+```
+
+- 字段就是 `image` 表的显式生成元数据（ADR-0006 §8）：模型、正负提示词、steps、cfg、sampler、
+  scheduler、denoise、seed、尺寸、mode。页面据此渲染详情弹窗，并做「复用参数」。
+- `prompt` / `negative_prompt` 是**用户可见的那份**：普通模式是改写产物，高级模式是用户原文；
+  **不含**服务端强制负向词（`MANDATORY_NEGATIVES` 只在生成时拼进发送串），所以详情里拿不到那七个词。
+- `model` 是提交时的模型 key（回填模型下拉框用），`model_name` 是展示名；两者当前同值、语义不同。
+- `url` / `download_url` 与 §3.3 / §3.6.3 同源，不另拼一套：「放大图」直接用 `url`（展示图原尺寸，
+  **不额外生成大图、不加分辨率参数**），「查看原图」打开 `download_url`（PNG 原件）。
+- 归属与过期判定与 §3.5 一致：未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；冻结账号**可以读**
+  （ADR-0006 §6 只拦写）；没有这个 id、或不是你的 → `404 E_NOT_FOUND`（同形，防枚举）；
+  未收藏且已过保留期 → `410 E_IMAGE_GONE`；行还在但原件被清理 / 手工删掉 → 同样 `410`；
+  墓碑期满硬删之后 → `404`。详情不转码，所以不会出现 §3.5 的 `503`。
+- 命中审核的图没有行、也没有 id（§6），所以按 id 取详情永远 404；任务结果页也不会给它入口。
 
 ### 3.7 `GET /api/queue` — 队列概览（需要登录）
 

@@ -3,6 +3,8 @@
 // 抽成模块是为了让 tests/test_static_js.py 能用 node 真跑一遍（#20）——页面里内联的
 // 渲染代码只能被 grep，改坏了测试也不会红。
 
+import { canOpenDetail, detailButton } from './gallery.js';
+
 /** 把 API 的一张图翻译成 DOM 需要的字段。命中图的 url 由 API 给成占位图。 */
 export function imageView(image) {
   const ordinal = image.ordinal;
@@ -29,8 +31,13 @@ export function sortImages(images) {
   });
 }
 
-/** 清空容器并逐张渲染。`doc` 只为测试注入假 document，页面里不传。 */
-export function renderImages(task, container, doc = globalThis.document) {
+/**
+ * 清空容器并逐张渲染。`doc` 只为测试注入假 document，页面里不传；
+ * `actions.onDetail(id)` 是可选的详情入口（#52）：被拦的图没有 id，不给入口。
+ */
+export function renderImages(
+  task, container, doc = globalThis.document, actions = null
+) {
   container.replaceChildren();
   sortImages(task.images).forEach(function (image) {
     const view = imageView(image);
@@ -45,11 +52,15 @@ export function renderImages(task, container, doc = globalThis.document) {
     notice.textContent = '图片已过期或不可用，请重新生成';
     notice.hidden = true;
     let link = null;
+    let detail = null;
     img.addEventListener('error', function () {
       img.hidden = true;
       notice.hidden = false;
       if (link) {
         link.hidden = true;
+      }
+      if (detail) {
+        detail.hidden = true;
       }
     });
 
@@ -62,9 +73,23 @@ export function renderImages(task, container, doc = globalThis.document) {
       caption.appendChild(doc.createTextNode(' · '));
       caption.appendChild(link);
     }
+    // AC 是"点任意一张图打开详情"：图本身可点，同时保留显式的「查看详情」按钮。
+    const openable = Boolean(actions && actions.onDetail) && canOpenDetail(image);
+    if (openable) {
+      img.className = 'detail-trigger';
+      img.title = '点击查看详情';
+      img.addEventListener('click', function () {
+        actions.onDetail(image.id);
+      });
+    }
     figure.appendChild(img);
     figure.appendChild(notice);
     figure.appendChild(caption);
+    // 详情入口（#52）：命中审核的图没有 id，`canOpenDetail` 会把它挡掉（不出现空弹窗）。
+    if (openable) {
+      detail = detailButton(doc, image.id, actions.onDetail);
+      figure.appendChild(detail);
+    }
     container.appendChild(figure);
   });
 }

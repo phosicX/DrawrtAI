@@ -71,6 +71,11 @@ class Settings:
     bcrypt_rounds: int = 12
     # 会话有效期固定 7 天（滑动），见 ADR-0006 §3——不开放成环境变量。
     session_cleanup_interval_s: float = 300.0  # 过期会话行的清理间隔
+    # ---- 图片保留期与清理（#49，ADR-0006 §5）----
+    # 未收藏的图从 `created_at` 起固定保留这么多天；数值只出现在 ADR 与配置里。
+    image_retention_days: int = 7
+    # 过期图的清理线程间隔（启动时必定先清一次）。
+    image_cleanup_interval_s: float = 300.0
     data_dir: Path = DEFAULT_DATA_DIR
     workflow_dir: Path = DEFAULT_WORKFLOW_DIR
     model_manifest_path: Path = DEFAULT_MODEL_MANIFEST
@@ -118,6 +123,7 @@ class Settings:
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             wait_per_image_s=_env_int(source, "WAIT_PER_IMAGE_S", 15),
             bcrypt_rounds=_env_int(source, "DRAWRTAI_BCRYPT_ROUNDS", 12),
+            image_retention_days=_env_int(source, "DRAWRTAI_IMAGE_RETENTION_DAYS", 7),
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,

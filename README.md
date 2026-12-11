@@ -123,7 +123,7 @@ app/
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、
                      prompt（改写模板与强制负向词）、review（L2 判定）、
                      text_gate + llm（L1 文本闸与云端传输）、
-                     queue（任务与串行 worker）、images（按 id 落盘/转码/图片行）、
+                     queue（任务与串行 worker）、images（按 id 落盘/转码/图片行 + 保留期清理）、
                      accounts（注册/登录/会话，v0.2）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
@@ -151,8 +151,10 @@ db/                  schema.sql（建库建表，人工执行）+ migrations/NNN
 ## 已知限制（v0.1 骨架阶段）
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片与元数据落库（`image` 表）、文件按 id 落在 `var/`
-  （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与墓碑（ADR-0006 §5）由生命周期票
-  接上：此前行不按年龄过期，只有文件被删才回 `410`；`IMG_TTL_MIN` 已下线。
+  （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与墓碑（ADR-0006 §5）已接上：
+  未收藏的图满一个保留期（默认 7 天）取图 `410`（行留作墓碑，清理线程删文件并清空提示词），
+  再过一个同样长的墓碑期（合计默认 14 天）整行硬删后 `404`；
+  收藏豁免保留期；启动时清掉 `var/` 里不在库的无主文件。`IMG_TTL_MIN` 已下线。
 - 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
   / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。提示词改写由 #7 接上；
   展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。

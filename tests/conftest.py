@@ -51,6 +51,8 @@ def settings(
         # bcrypt cost 4：测试里只关心"对/不对"，不关心抗暴力破解的强度（ADR-0006 §2）。
         bcrypt_rounds=4,
         session_cleanup_interval_s=3600.0,
+        # 图片清理跑不跑由用例显式调用 purge_expired() 决定，别让后台线程插进来。
+        image_cleanup_interval_s=3600.0,
     )
     # 应用本身不建表（应用账号没有 DDL 权限）；测试里模拟"运维已经跑过 db/schema.sql"。
     # 放在 settings 里而不是 client 里：不少用例直接用 create_app(settings) 起应用，

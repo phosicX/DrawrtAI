@@ -101,6 +101,38 @@ class ImageInfo(BaseModel):
     blocked: bool = Field(default=False, description="是否被审核拦截")
 
 
+class ImageCardInfo(BaseModel):
+    """历史 / 收藏列表里的一张图（#50）：卡片要用的字段，不含提示词。
+
+    提示词与复用参数属于详情（#52），列表只给"哪张、什么时候、多大、收藏了没"。
+    只包含还取得到的图：过期未收藏的行不会出现在历史里（取图会 410）。
+    """
+
+    id: int = Field(description="图片 id（`image` 表主键），也是取图 / 收藏 / 删除的凭据")
+    url: str = Field(description="展示图 URL（相对路径）")
+    download_url: str = Field(description="下载图 URL（相对路径，PNG 原件）")
+    created_at: datetime = Field(description="出图时间（naive UTC）")
+    favorited: bool = Field(description="是否已收藏；收藏中的图不受保留期限制")
+    width: int = Field(description="宽（像素）")
+    height: int = Field(description="高（像素）")
+    model_name: str = Field(description="出图模型名")
+
+
+class ImageListResponse(BaseModel):
+    """一页历史 / 收藏，最新在前；`next_cursor` 为 `None` 表示没有更多。"""
+
+    images: list[ImageCardInfo] = Field(description="本页图片，按 id 倒序（最新在前）")
+    next_cursor: int | None = Field(
+        default=None, description="下一页游标（本页最后一张的 id）；为 null 时没有更多"
+    )
+
+
+class ImageFavoriteResponse(BaseModel):
+    """收藏开关的结果：开关之后这张图的卡片字段。"""
+
+    image: ImageCardInfo
+
+
 class ErrorInfo(BaseModel):
     """任务级失败原因，错误码与 HTTP 错误体同源。"""
 

@@ -11,7 +11,7 @@
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
   **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图与删图（§3.5 / §3.6 /
-  §3.6.2），以及 §3.9 里除注册 / 登录 / 登出之外的账号端点。**匿名可用的端点**：`/api/health`、
+  §3.6.2）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4），以及 §3.9 里除注册 / 登录 / 登出之外的账号端点。**匿名可用的端点**：`/api/health`、
   `/api/errors`、`/api/models`、`POST /api/auth/register` / `login` / `logout`，以及静态页
   （含 `/censored.jpg`）。取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
 
@@ -349,6 +349,56 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - 过期的图（行还在墓碑里）一样能删，不需要先等清理：行与文件立刻没，`204`；
 - 删文件是 best-effort：行一定删掉；文件删不掉只记一条 warning，启动清理会把无主文件收走
   （那时行已经没了，取图只会 404）。
+
+### 3.6.3 `GET /api/images` — 我的图片列表（需要登录，#50）
+
+`200`，查询参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `scope` | `history` | `history` = 历史（未过期的未收藏图 + 全部收藏图）；`favorites` = 只含收藏图。别的值 → `400 E_BAD_REQUEST` |
+| `limit` | `30` | 1–100；越界 → `400 E_BAD_REQUEST` |
+| `before` | 无 | 上一页返回的 `next_cursor`（图片 id）；不带 = 第一页。`< 1` → `400 E_BAD_REQUEST` |
+
+```json
+{
+  "images": [
+    {
+      "id": 128,
+      "url": "/api/images/128",
+      "download_url": "/api/images/128/download",
+      "created_at": "2026-12-10T09:05:00",
+      "favorited": false,
+      "width": 1024,
+      "height": 1024,
+      "model_name": "Anima_base-v1.0"
+    }
+  ],
+  "next_cursor": 97
+}
+```
+
+- **最新在前**：按图片 id 倒序（id 随入库递增），`before` 翻页不重不漏。
+- `next_cursor` 是本页最后一条的 id；`null` 表示没有更多。
+- 卡片字段与 §3.3 的 `images[]` 同源（`url` / `download_url` 由 id 拼），另外带上 `created_at`、
+  尺寸、模型名与 `favorited`，页面据此渲染历史/收藏，不自己拼取图地址。
+- **历史只列"现在还能看"的图**：未收藏且超过保留期的行是墓碑（§3.6），列出来只会是 410，
+  所以不进列表；收藏图**永不因保留期过期**，`favorited=true` 的一直在。
+- 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；冻结账号**可以读**（ADR-0006 §6 只拦写）。
+- 每页的图都属于当前账号：拿别人的 id 做 `before` 只会得到空页，不泄露存在性。
+
+### 3.6.4 `PUT|DELETE /api/images/{id}/favorite` — 收藏开关（需要登录，#50）
+
+`PUT` = 收藏，`DELETE` = 取消收藏；都返回 `200 {"image": <同 3.6.3 的卡片>}`。**幂等**：同一状态
+重复调用成功，响应不变；`favorited_at` 只记录"收藏过"，**不参与保留期判定**，`created_at` 永远不变。
+**过期优先**：未收藏且已过保留期的图，`PUT` 与 `DELETE` 都回 `410`，幂等不适用于这一种。
+
+- 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；
+- 冻结账号 → `403 E_ACCOUNT_FROZEN`（收藏属于写操作）；
+- 没有这个 id、或不是你的 → `404 E_NOT_FOUND`（同形，防枚举）；
+- 未收藏且已过保留期的图 → `410 E_IMAGE_GONE`（墓碑不复活；收藏要先在过期前做）。
+- 收藏是"保留期豁免"的唯一开关：`favorited=true` 的图清理线程不删文件、不硬删行；取消收藏后
+  保留期仍**从原 `created_at` 起算**（取消动作不重置保留期），已经过期就立刻 `410`。
 
 ### 3.7 `GET /api/queue` — 队列概览（需要登录）
 

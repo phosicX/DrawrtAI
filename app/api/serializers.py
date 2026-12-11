@@ -7,6 +7,7 @@ from typing import Literal, cast
 from app.models.api import (
     AdminUserInfo,
     ErrorInfo,
+    ImageCardInfo,
     ImageInfo,
     RewrittenPromptsInfo,
     TaskResponse,
@@ -14,6 +15,7 @@ from app.models.api import (
 )
 from app.services.accounts import Account
 from app.services.admin import AdminUser
+from app.services.images import ImageSummary
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
 
@@ -33,6 +35,13 @@ def rewritten_info(rewritten: RewrittenPrompts | None) -> RewrittenPromptsInfo |
     return RewrittenPromptsInfo(positive=rewritten.positive, negative=rewritten.negative)
 
 
+def image_urls(image_id: int) -> tuple[str, str]:
+    """取图 / 下载地址只在这里拼一次：任务响应与历史/收藏卡片共用。"""
+
+    base = f"/api/images/{image_id}"
+    return base, f"{base}/download"
+
+
 def image_info(image: ImageRecord) -> ImageInfo:
     """一张图 → 对外字段。取图地址由 id 拼；命中图没有 id，只能给占位图。"""
 
@@ -44,12 +53,28 @@ def image_info(image: ImageRecord) -> ImageInfo:
             download_url=None,
             blocked=True,
         )
-    base = f"/api/images/{image.id}"
+    url, download_url = image_urls(image.id)
     return ImageInfo(
         id=image.id,
         ordinal=image.ordinal,
-        url=base,
-        download_url=f"{base}/download",
+        url=url,
+        download_url=download_url,
+    )
+
+
+def image_card_info(image: ImageSummary) -> ImageCardInfo:
+    """历史 / 收藏列表的一张图 → 对外字段。URL 与取图端点同源，不另拼一套。"""
+
+    url, download_url = image_urls(image.id)
+    return ImageCardInfo(
+        id=image.id,
+        url=url,
+        download_url=download_url,
+        created_at=image.created_at,
+        favorited=image.favorited,
+        width=image.width,
+        height=image.height,
+        model_name=image.model_name,
     )
 
 

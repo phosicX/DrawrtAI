@@ -4,10 +4,12 @@
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 
-同一套做法覆盖八个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
+同一套做法覆盖每个可测模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
 （排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）、
 `prompt.js`（普通模式的改写结果只读展示，#7）、`task_link.js`（刷新后按任务号恢复，#35）
-与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项）、`api.js`（错误体映射，#47）。
+与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项）、`api.js`（错误体映射，#47）、
+`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）与 `gallery.js`
+（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -32,6 +34,7 @@ API_JS = STATIC_DIR / "js" / "api.js"
 AUTH_JS = STATIC_DIR / "js" / "auth.js"
 NAV_JS = STATIC_DIR / "js" / "nav.js"
 ADMIN_JS = STATIC_DIR / "js" / "admin.js"
+GALLERY_JS = STATIC_DIR / "js" / "gallery.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
@@ -1107,3 +1110,233 @@ process.stdout.write(JSON.stringify({
         links = [item for item in rendered[who] if item["kind"] == "link"]
         assert all(item["href"] != "/admin.html" for item in links)
         assert all(item["label"] != "管理页" for item in rendered[who])
+
+
+GALLERY_HARNESS = """
+const [, , moduleUrl, casesJson] = process.argv;
+const gallery = await import(moduleUrl);
+const cases = JSON.parse(casesJson);
+
+function makeNode(tag) {
+  return {
+    tag: tag,
+    children: [],
+    textContent: '',
+    hidden: false,
+    className: '',
+    src: '',
+    alt: '',
+    href: '',
+    type: '',
+    loading: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const container = makeNode('div');
+const clicks = [];
+gallery.renderGallery(cases.images, container, {
+  onFavorite: (id, next) => clicks.push('favorite:' + id + ':' + next),
+  onDelete: (id) => clicks.push('delete:' + id),
+}, doc);
+
+// 收藏页只给 onFavorite（票面 #50 的收藏 AC 只有下载 / 取消收藏），不该冒出删除按钮。
+const viewOnly = makeNode('div');
+gallery.renderGallery(cases.images, viewOnly, { onFavorite: () => {} }, doc);
+
+function childrenOf(index) {
+  return container.children[index].children;
+}
+
+function find(index, tag) {
+  return childrenOf(index).find((child) => child.tag === tag);
+}
+
+const rendered = container.children.map((figure, index) => {
+  const buttons = childrenOf(index).filter((child) => child.tag === 'button');
+  return {
+    src: find(index, 'img').src,
+    alt: find(index, 'img').alt,
+    caption: find(index, 'figcaption').textContent,
+    href: find(index, 'a').href,
+    favoriteText: buttons[0].textContent,
+    deleteText: buttons[1].textContent,
+  };
+});
+
+// 第一张点一次收藏：模块只报告"点完之后应该是什么"，不自己调后端。
+if (container.children.length > 0) {
+  childrenOf(0).find((child) => child.tag === 'button')
+    .listeners.click.forEach((fn) => fn());
+}
+
+// 第二张模拟 <img> 加载失败（410 的 JSON 也走这条路）。
+let afterError = null;
+if (container.children.length > 1) {
+  const failedImg = find(1, 'img');
+  (failedImg.listeners.error || []).forEach((fn) => fn());
+  afterError = {
+    imgHidden: failedImg.hidden === true,
+    noticeHidden: find(1, 'p').hidden === true,
+    hrefHidden: find(1, 'a').hidden === true,
+    favoriteHidden: childrenOf(1).filter((child) => child.tag === 'button')[0].hidden === true,
+  };
+}
+
+process.stdout.write(JSON.stringify({
+  cards: cases.images.map(gallery.cardView),
+  rendered: rendered,
+  clicks: clicks,
+  labels: [gallery.favoriteLabel(false), gallery.favoriteLabel(true)],
+  toggles: [gallery.toggleFavorite(false), gallery.toggleFavorite(true)],
+  // pendingReset 的合并：加载中连点「加载更多」（append + append）必须仍是 append。
+  merges: [
+    gallery.mergePendingReset(false, false),
+    gallery.mergePendingReset(false, true),
+    gallery.mergePendingReset(true, false),
+    gallery.mergePendingReset(true, true),
+  ],
+  empty: [
+    gallery.emptyMessage('history', false),
+    gallery.emptyMessage('history', true),
+    gallery.emptyMessage('favorites', true),
+  ],
+  confirm: gallery.deleteConfirmText(),
+  afterError: afterError,
+  buttonsWhenDeleteIsAbsent: viewOnly.children.map(
+    (figure) => figure.children.filter((child) => child.tag === 'button').length
+  ),
+}));
+"""
+
+
+def _gallery(images: list[dict[str, Any]], tmp_path: Path) -> dict[str, Any]:
+    if not GALLERY_JS.is_file():
+        pytest.fail("历史/收藏的图片墙应当在可测模块 static/js/gallery.js 里（#50）")
+    parsed: dict[str, Any] = _run_harness(
+        GALLERY_HARNESS, GALLERY_JS, tmp_path, json.dumps({"images": images})
+    )
+    return parsed
+
+
+def _card(image_id: int, *, favorited: bool = False) -> dict[str, Any]:
+    url = f"/api/images/{image_id}"
+    return {
+        "id": image_id,
+        "url": url,
+        "download_url": f"{url}/download",
+        "created_at": "2026-12-10T09:05:00",
+        "width": 1024,
+        "height": 768,
+        "model_name": "Anima_base-v1.0",
+        "favorited": favorited,
+    }
+
+
+@requires_node
+def test_gallery_cards_use_the_api_fields_and_one_favorite_toggle(
+    tmp_path: Path,
+) -> None:
+    """AC：卡片用后端给的 url/下载地址；收藏开关历史与收藏页共用同一份实现。"""
+
+    rendered = _gallery([_card(7), _card(8, favorited=True)], tmp_path)
+    cards = rendered["cards"]
+
+    assert cards[0]["src"] == "/api/images/7"
+    assert cards[0]["alt"] == "生成图片 7"
+    assert cards[0]["downloadHref"] == "/api/images/7/download"
+    assert cards[0]["favorited"] is False
+    assert cards[0]["favoriteLabel"] == "收藏"
+    # 后端给 naive UTC，页面按浏览器时区展示（与 #51 的管理页同一口径）。
+    local = datetime.fromisoformat("2026-12-10T09:05:00+00:00").astimezone()
+    expected_time = local.strftime("%Y-%m-%d %H:%M")
+    assert cards[0]["caption"] == expected_time + " · 1024×768 · Anima_base-v1.0"
+
+    assert cards[1]["favorited"] is True
+    assert cards[1]["favoriteLabel"] == "取消收藏"
+
+    # 点一下收藏 → 只有这一个地方决定新状态（不是各页面自己取反）。
+    assert rendered["toggles"] == [True, False]
+    assert rendered["labels"] == ["收藏", "取消收藏"]
+    assert rendered["rendered"][0]["favoriteText"] == "收藏"
+    assert rendered["rendered"][1]["favoriteText"] == "取消收藏"
+    assert rendered["rendered"][0]["deleteText"] == "删除"
+    assert rendered["clicks"] == ["favorite:7:true"]
+    # 收藏页不传 onDelete → 每格只有"下载 / 收藏"两个按钮，不出现删除。
+    assert rendered["buttonsWhenDeleteIsAbsent"] == [1, 1]
+
+
+@requires_node
+def test_gallery_empty_states_and_delete_warning_are_explicit(tmp_path: Path) -> None:
+    """AC：游客看到"登录后查看"；收藏为空有自己的空态；删除确认必须提到收藏也没了。"""
+
+    rendered = _gallery([], tmp_path)
+
+    guest, history, favorites = rendered["empty"]
+    assert guest == "登录后查看"
+    assert "生成" in history
+    assert "收藏" in favorites
+    assert "收藏" in rendered["confirm"]
+    assert rendered["rendered"] == []
+
+
+@requires_node
+def test_failed_image_hides_its_download_and_favorite_entries(tmp_path: Path) -> None:
+    """AC：过期/被清理的图不留下会 410 的入口（与结果页 #4 同一套降级）。"""
+
+    rendered = _gallery([_card(7), _card(9)], tmp_path)
+
+    assert rendered["afterError"] == {
+        "imgHidden": True,
+        "noticeHidden": False,
+        "hrefHidden": True,
+        "favoriteHidden": True,
+    }
+
+
+def test_space_page_renders_history_and_favorites_through_the_gallery_module() -> None:
+    """#50 的落点：两格各有自己的列表、空态与"加载更多"，页面不自己拼取图地址。"""
+
+    text = SPACE_HTML.read_text(encoding="utf-8")
+    for element in (
+        "history-gallery",
+        "history-status",
+        "history-more",
+        "favorites-gallery",
+        "favorites-status",
+        "favorites-more",
+    ):
+        assert f'id="{element}"' in text, element
+    assert "/js/gallery.js" in text
+    # 游客两格都走同一个空态出口（登录后查看），而不是一张白板。
+    assert "emptyMessage(state.scope, account !== null)" in text
+    # 删除只在历史里出现：收藏页保持票面的"下载 / 取消收藏"。
+    assert "state.scope === 'history'" in text
+    # 复审 blocker 1：加载中禁用「加载更多」，补跑按调用方意图而不是硬编码重拉第一页。
+    assert "state.moreEl.disabled = state.loading" in text
+    assert "loadGallery(state, resetNext)" in text
+    # 与主页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
+    assert "img.src" not in text
+    assert "/images/" not in text
+    assert "innerHTML" not in text
+
+
+@requires_node
+def test_a_second_load_more_while_loading_still_pages_forward(tmp_path: Path) -> None:
+    """复审 blocker 1：连点两次「加载更多」时，补跑的那轮不能变成"重拉第一页"。"""
+
+    rendered = _gallery([], tmp_path)
+
+    # (pending, 新请求) → 是否重载：append+append 仍是 append；任何一次 reset 都保留 reset。
+    assert rendered["merges"] == [False, True, True, True]

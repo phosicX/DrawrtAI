@@ -105,6 +105,43 @@ export async function changePassword(currentPassword, newPassword) {
   }
 }
 
+// ---- 历史与收藏（#50）：图片 id 是唯一的取图 / 收藏 / 删除凭据 ----
+
+/** 一页历史 / 收藏（最新在前）。`before` 是上一页的 next_cursor；返回 `{images, next_cursor}`。 */
+export async function listImages(scope, limit, before) {
+  const query = new URLSearchParams();
+  query.set('scope', scope || 'history');
+  query.set('limit', String(limit || 30));
+  if (before) {
+    query.set('before', String(before));
+  }
+  const result = await requestJson('/api/images?' + query.toString());
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
+/** 收藏 / 取消收藏（幂等）。返回开关之后这张图的卡片字段。 */
+export async function setFavorite(id, favorited) {
+  const result = await requestJson(
+    '/api/images/' + encodeURIComponent(id) + '/favorite',
+    { method: favorited ? 'PUT' : 'DELETE' }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.image;
+}
+
+/** 删除图片（行 + 文件立刻没；收藏也一起没）。 */
+export async function deleteImage(id) {
+  const result = await requestJson('/api/images/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (!result.ok) {
+    throw parseError(result.status, result.data);
+  }
+}
+
 // ---- 管理端（#51）：只有 admin 能调；非 admin / 冻结的 admin 一律 403 ----
 
 /** 分页用户列表。返回 `{users, total, page, page_size}`。 */

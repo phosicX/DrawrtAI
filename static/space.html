@@ -17,6 +17,11 @@
     [role="tab"] { background: none; border: none; padding: .4rem .8rem; cursor: pointer; font: inherit; }
     [role="tab"][aria-selected="true"] { border-bottom: 2px solid #444; font-weight: 600; }
     section[hidden] { display: none; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1rem; }
+    .gallery-card { margin: 0; display: flex; flex-direction: column; gap: .35rem; }
+    .gallery-card img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: .35rem; background: #eee; }
+    .gallery-card figcaption { font-size: .8rem; color: #666; }
+    .gallery-card button, .gallery-card a { font: inherit; align-self: flex-start; }
   </style>
 </head>
 <body>
@@ -33,11 +38,15 @@
 
   <section id="panel-history">
     <h2>生成历史</h2>
-    <p class="muted">历史列表在图片归属迁移（#49）之后接上；现在只保证这一格存在、地址栏可直达。</p>
+    <p id="history-status" class="muted">加载中…</p>
+    <div id="history-gallery" class="gallery"></div>
+    <button type="button" id="history-more" hidden>加载更多</button>
   </section>
   <section id="panel-favorites" hidden>
     <h2>收藏</h2>
-    <p class="muted">收藏列表随图片归属一起接（#49）。</p>
+    <p id="favorites-status" class="muted">加载中…</p>
+    <div id="favorites-gallery" class="gallery"></div>
+    <button type="button" id="favorites-more" hidden>加载更多</button>
   </section>
   <section id="panel-messages" hidden>
     <h2>消息</h2>
@@ -63,9 +72,15 @@
   </section>
 
   <script type="module">
-    import { currentUser, changeNickname, changePassword, logout } from '/js/api.js';
+    import {
+      currentUser, changeNickname, changePassword, logout,
+      listImages, setFavorite, deleteImage
+    } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { nicknameProblem, passwordProblem } from '/js/auth.js';
+    import {
+      renderGallery, emptyMessage, deleteConfirmText, mergePendingReset
+    } from '/js/gallery.js';
 
     const navEl = document.getElementById('site-nav');
     const statusEl = document.getElementById('space-status');
@@ -95,6 +110,144 @@
     });
 
     let account = null;
+
+    // 历史与收藏共用一面墙：每格自己攒页、自己判空态；游客两格都显示"登录后查看"。
+    const PAGE_SIZE = 30;
+
+    function galleryState(scope) {
+      return {
+        scope: scope,
+        images: [],
+        cursor: null,
+        exhausted: false,
+        loading: false,
+        pending: false,
+        // 补跑的那一轮是"重载第一页"还是"接着翻页"：连点「加载更多」不能退化成重拉第一页。
+        pendingReset: false,
+        error: '',
+        el: document.getElementById(scope + '-gallery'),
+        statusEl: document.getElementById(scope + '-status'),
+        moreEl: document.getElementById(scope + '-more')
+      };
+    }
+
+    const galleries = {
+      history: galleryState('history'),
+      favorites: galleryState('favorites')
+    };
+
+    function paint(state) {
+      renderGallery(state.images, state.el, {
+        onFavorite: function (id, next) { return changeFavorite(state, id, next); },
+        // 票面只要求历史能删；收藏页保持「下载 / 取消收藏」（#50 的收藏 AC 里没有删除）。
+        onDelete: state.scope === 'history'
+          ? function (id) { return removeImage(state, id); }
+          : null
+      });
+      const hasImages = state.images.length > 0;
+      // 卡片被删光时仍要能翻到更早的页：只有"确实没有下一页"才收起按钮。
+      state.moreEl.hidden = state.exhausted || (state.cursor === null && !state.loading);
+      // 加载中禁用：连点两次会把第一页的结果当成第二次请求，列表跳回第一页（#50 复审 blocker 1）。
+      state.moreEl.disabled = state.loading;
+      if (state.error) {
+        state.statusEl.textContent = state.error;
+      } else if (state.loading) {
+        state.statusEl.textContent = '加载中…';
+      } else if (!hasImages) {
+        state.statusEl.textContent = emptyMessage(state.scope, account !== null);
+      } else {
+        state.statusEl.textContent = '';
+      }
+    }
+
+    async function loadGallery(state, reset) {
+      if (state.loading) {
+        // 正在加载时又来了新请求（例如刚收藏就切页）：本轮结束后补一次，不能把请求丢掉。
+        // 补跑保留调用方原本的意图：reset 才是重拉第一页，append 仍接着当前游标翻。
+        state.pending = true;
+        state.pendingReset = mergePendingReset(state.pendingReset, reset);
+        return;
+      }
+      state.loading = true;
+      state.error = '';
+      if (reset) {
+        state.images = [];
+        state.cursor = null;
+        state.exhausted = false;
+      }
+      paint(state);
+      if (!account) {
+        state.loading = false;
+        paint(state);
+        return;
+      }
+      try {
+        const page = await listImages(state.scope, PAGE_SIZE, state.cursor);
+        state.images = state.images.concat(page.images);
+        state.cursor = page.next_cursor;
+        state.exhausted = page.next_cursor === null;
+      } catch (err) {
+        if (err.status === 401) {
+          account = null;  // 会话过期：降级成游客态，不把错误码甩给用户。
+        } else {
+          state.error = err.message || '加载失败，请稍后再试。';
+        }
+      } finally {
+        state.loading = false;
+        paint(state);
+        if (state.pending) {
+          const resetNext = state.pendingReset;
+          state.pending = false;
+          state.pendingReset = false;
+          loadGallery(state, resetNext);
+        }
+      }
+    }
+
+    /** 收藏开关的唯一落点：历史那张卡跟着改，两页都重载（收藏归属变了，过期图也可能该离开历史）。 */
+    async function changeFavorite(state, id, next) {
+      try {
+        const updated = await setFavorite(id, next);
+        galleries.history.images.forEach(function (item) {
+          if (item.id === updated.id) {
+            item.favorited = updated.favorited;
+          }
+        });
+        galleries.history.error = '';
+        paint(galleries.history);
+        await Promise.all([
+          loadGallery(galleries.history, true),
+          loadGallery(galleries.favorites, true)
+        ]);
+      } catch (err) {
+        state.error = err.message || '收藏失败，请稍后再试。';
+        paint(state);
+      }
+    }
+
+    async function removeImage(state, id) {
+      if (!window.confirm(deleteConfirmText())) {
+        return;
+      }
+      try {
+        await deleteImage(id);
+        ['history', 'favorites'].forEach(function (scope) {
+          const target = galleries[scope];
+          target.images = target.images.filter(function (item) { return item.id !== id; });
+          target.error = '';
+          paint(target);
+        });
+      } catch (err) {
+        state.error = err.status === 404 ? '这张图已经不在了。' : (err.message || '删除失败，请稍后再试。');
+        paint(state);
+      }
+    }
+
+    ['history', 'favorites'].forEach(function (scope) {
+      galleries[scope].moreEl.addEventListener('click', function () {
+        loadGallery(galleries[scope], false);
+      });
+    });
 
     function fill(account) {
       emailEl.textContent = account.email;
@@ -134,9 +287,12 @@
       if (!account) {
         statusEl.textContent = '还没有登录：请回主页登录后再来。';
         statusEl.className = 'bad';
-        return;
+      } else {
+        fill(account);
       }
-      fill(account);
+      // 两格都先拉第一页：切 tab 不再等请求；游客态由 paint 显示"登录后查看"。
+      loadGallery(galleries.history, true);
+      loadGallery(galleries.favorites, true);
     }
 
     document.getElementById('nickname-form').addEventListener('submit', async function (event) {

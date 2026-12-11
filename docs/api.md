@@ -10,12 +10,13 @@
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
-  **T2 起需要登录的端点**：`POST /api/generate` 与 §3.9 的账号端点；队列、任务查询与取图的鉴权
-  随 T3 的图片归属迁移一起收口（ADR-0006 §4 的完整口径在 T3 生效）。
+  **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图（§3.5 / §3.6），
+  以及 §3.9 的账号端点。公开端点只有 `/api/health`、`/api/errors`、`/api/models` 与静态页
+  （含 `/censored.jpg`）。取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
 
 ## 1. 通用错误体
 
-所有业务错误共用一种形状，`code` 是稳定的十四个错误码之一（v0.2；ADR-0006 §2）：
+所有业务错误共用一种形状，`code` 是稳定的十三个错误码之一（v0.2；ADR-0006 §2）：
 
 ```json
 {
@@ -35,19 +36,18 @@
 
 | code | HTTP | 含义 / 触发场景 |
 |---|---|---|
-| `E_BAD_REQUEST` | 400 | 入参校验失败、任务号或图片序号不存在；**登录限流时同码返回 429**（见 §3.9） |
+| `E_BAD_REQUEST` | 400 | 入参校验失败、任务号不存在（别人的任务号也回这个，不区分）；**登录限流时同码返回 429**（见 §3.9） |
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，**任务根本不建**、不进生成阶段（#6） |
-| `E_BLOCKED_IMG` | 422 | L2 图像闸命中后的取图入口（#2）；命中任务本身仍返回 200，展示位是 CENSORED 占位图 |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
 | `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 展示图转码失败 / 生成侧配置或内部错误（ADR-0004） |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写超时或拒答（#7）。**L1 云端复核超时不算这一类**：按"不可达"降级放行，见 `docs/moderation.md` |
-| `E_IMAGE_GONE` | 410 | 图片超过 `IMG_TTL_MIN`，展示与下载都失效（#4） |
-| `E_AUTH_REQUIRED` | 401 | 没登录或会话过期：需要登录的端点（生成、账号） |
+| `E_IMAGE_GONE` | 410 | 行还在但文件已不在（被清理 / 手工删除）；保留期到期的图同样回本码（ADR-0006 §5） |
+| `E_AUTH_REQUIRED` | 401 | 没登录或会话过期：需要登录的端点（生成、队列、任务查询、取图、账号） |
 | `E_LOGIN_FAILED` | 401 | 邮箱或密码不正确；**不区分**这两种情况（ADR-0006 §2） |
 | `E_ACCOUNT_FROZEN` | 403 | 冻结账号做写操作（生成、改昵称、改密码、收藏、删图）（ADR-0006 §6） |
 | `E_FORBIDDEN` | 403 | 权限不足：非 admin 访问管理端点。**属主不符不报 403**——与"不存在"同回 404，防枚举（ADR-0006 §4） |
-| `E_NOT_FOUND` | 404 | 目标不存在或无权查看；按行取图（归档图过期 404） |
+| `E_NOT_FOUND` | 404 | 目标不存在或无权查看：按 id 取图时别人的图与不存在的图同回本码（归档图过期 404） |
 | `E_EMAIL_TAKEN` | 409 | 邮箱已注册 |
 
 > 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
@@ -243,7 +243,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 队列判定排在改写**之前**（锁外一次只读探针 + 入队锁内再判一次）：满队列的提交既不会发起
 一次改写，也不会把原因错报成 `E_LLM_TIMEOUT`。
 
-### 3.4 `GET /api/tasks/{task_id}` — 轮询状态
+### 3.4 `GET /api/tasks/{task_id}` — 轮询状态（需要登录）
 
 ```json
 {
@@ -259,9 +259,10 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
   },
   "images": [
     {
-      "index": 0,
-      "url": "/api/tasks/5f0c.../images/0",
-      "download_url": "/api/tasks/5f0c.../images/0/download",
+      "id": 128,
+      "ordinal": 0,
+      "url": "/api/images/128",
+      "download_url": "/api/images/128/download",
       "blocked": false
     }
   ],
@@ -269,9 +270,11 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 }
 ```
 
+- 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`。
 - `queue_position` / `estimated_wait_s`：语义见 §2.1；终态时两者都是 0。
 - 失败时 `error = {"code": "...", "message": "..."}`，任务不会 500。
-- 未知任务号 → `400 E_BAD_REQUEST`。
+- 未知任务号，**以及别人的任务号** → 同一种 `400 E_BAD_REQUEST`：不靠状态码区分"这个号存不存在"
+  （任务号是随机的，但它是否存在本身也是信息）。
 - `degraded`（#6）：L1 云端复核配了但那次不可用（不可达 / 超时 / 返回看不懂）→ `true`；
   没配 key 不算降级，保持 `false`。
 - `rewritten`（#35）：普通模式的改写结果，与 3.3 提交响应里的**同一份**（同一个任务字段，
@@ -279,51 +282,59 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
   改写结果"处理即可，不是错误（旧版服务端不会带这个字段）。改写本身没有"降级"状态——
   拿不到改写结果就 `504`、任务不创建（#7），任务级的 `degraded` 说的是 L1 云端复核。
   页面刷新后靠本字段恢复只读展示：服务端不保证提交响应还在手里，任务响应才是可重复读取的那一份。
-- `images[].blocked` 由 #2（L2 图像闸）填值：`blocked=true` 时 `download_url` 为 `null`，
-  `url` 指向静态占位图 `/censored.jpg`，**不再返回原图 URL**。
-- 命中审核的图不会落盘（§6），所以任务目录里没有对应文件；直接按序号请求仍见 3.5 / 3.6 的 `422`。
+- `images[]` 的字段（#48）：
+  - `id`：`image` 表主键（整数），也是取图凭据；**命中审核的图为 `null`**（没有行、没有 id）。
+  - `ordinal`：该任务内的原始序号（0 起）。命中图不交付，但它的序号仍然占位。
+  - `url` / `download_url`：按 `id` 拼出来的取图地址；命中图 `url` 指向 `/censored.jpg`、
+    `download_url` 为 `null`。
+  - 页面按 **`(ordinal, id)`** 全序渲染：一批 4 张、其中 1 张被拦时，每条结果也能唯一对上一个位置。
+- 命中审核的图不落库、不落盘（§6），也没有 id；拿任务号拼 v0.1 的旧取图路由只会得到 404
+  （那两条路由已随本版删除）。
 
-### 3.5 `GET /api/tasks/{task_id}/images/{index}` — 展示图
+### 3.5 `GET /api/images/{id}` — 展示图（需要登录）
 
-`200`，`image/webp`。首次请求时从 PNG 原件懒转码并缓存，之后直接命中缓存。
-图从没生成过 → `400 E_BAD_REQUEST`，`blocked=true` → `422 E_BLOCKED_IMG`，
-TTL 到期（或文件已被清理）→ `410 E_IMAGE_GONE`，
-本机转码失败（文件损坏 / IO 错误）→ `503 E_COMFY_DOWN`（八码里没有"内部错误"，见 ADR-0004；
-异常类型只进日志，不进响应体）。
+`200`，`image/webp`。只认**属主**；首次请求时从 PNG 原件懒转码并缓存，之后直接命中缓存。
 
-命中审核的图不落盘，展示位由 `GET /api/tasks/{task_id}` 的 `images[].url` 指向 `/censored.jpg`
-（`static/` 下的静态占位图，`200 image/jpeg`）；直接请求本端点仍然 `422`。
+- 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；
+- 没有这个 id、或者这张图不是你的 → `404 E_NOT_FOUND`（两种情形同形，防枚举，ADR-0006 §4）；
+- 行还在但文件已不在（被清理 / 手工删除；保留期到期同样走这条）→ `410 E_IMAGE_GONE`；
+- 本机转码失败（文件损坏 / IO 错误）→ `503 E_COMFY_DOWN`（八码里没有"内部错误"，见 ADR-0004；
+  异常类型只进日志，不进响应体）。
 
-### 3.6 `GET /api/tasks/{task_id}/images/{index}/download` — 下载 PNG 原件
+命中审核的图**没有行也没有 id**（§6）：展示位由任务响应的 `images[].url` 指向 `/censored.jpg`
+（`static/` 下的静态占位图，`200 image/jpeg`）；按 id 取图永远查不到它，只会 404。
 
-`200`，`image/png` + `Content-Disposition: attachment; filename="drawrtai-<task>-<index>.png"`。
-下载的永远是 ComfyUI 给出的 PNG 原件，不经过展示图的转码。
-`blocked=true` 时同 3.5 返回 `422 E_BLOCKED_IMG`（§6：违规图不给下载，也不存在可下载的原件）；
-TTL 语义同 3.5。
+v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已删除**（ADR-0006 §4）。
 
-### 3.6.1 图片 TTL 与缓存目录（#4）
+### 3.6 `GET /api/images/{id}/download` — 下载 PNG 原件（需要登录）
 
-- TTL 是 `IMG_TTL_MIN`（默认 60 分钟），**从文件落盘那一刻算起**。取图判断与清理共用同一个时钟
-  （PNG 的 mtime），同一个进程内不会出现「接口说还能取、文件已被删」。
-- 任务表在内存里（ADR-0001）：进程重启后任务号本身就查不到，取图返回 `400 E_BAD_REQUEST`，
-  这是 v0.1 的既有行为，与 TTL 无关。文件时间戳的用处是让清理在重启后仍能删掉旧图。
-- 取图在锁内读完字节再返回（不把路径交给 `FileResponse` 延迟打开），清理线程无法在响应生成前
-  把文件删掉：过期只会得到 `410`，不会是 `503`。
-- 目录约定：`var/images/<task_id>/<index>.png` 只放 PNG 原件；`var/cache/<task_id>/<index>.webp`
-  放展示图。派生文件与原件分开放，是为了让「命中图不落盘」的断言始终只盯原件目录。
-  两处路径都由 `app/services/images.py` 生成，worker 只通过 `write_original()` 落盘。
-- 后台清理线程按 TTL 删除过期原件，并同时删掉它的展示图；原件已不在的展示图按孤儿清理。
-  清理只记数量（`image gc removed=N`），不记图片内容。
-- 过期后接口给 `410 E_IMAGE_GONE` 而不是 `400`：`400` 的意思是「从来没这张图」，前端据此区分
-  「等太久了」与「地址写错了」。页面在 `<img>` 加载失败时显示的是一句明确的话，不是坏图标。
+`200`，`image/png` + `Content-Disposition: attachment; filename="drawrtai-<id>.png"`。
+下载的永远是 ComfyUI 给出的 PNG 原件，不经过展示图的转码。状态码语义同 3.5
+（`401` / `404` / `410` / `503`）。
 
-### 3.7 `GET /api/queue` — 队列概览
+### 3.6.1 图片文件与展示图缓存（#4、#48）
+
+- 通过 L2 的每张图 = `image` 表一行 + 两个文件：原件 `var/images/<id>.png`（下载图，也是
+  ComfyUI 给的字节）与展示图 `var/cache/<id>.webp`（首次请求时从原件转码，之后直接命中）。
+  派生文件与原件分开放，是为了让「命中图不落盘」的断言始终只盯 `var/images/`。
+- **行与文件同生共死**：worker 先入库拿到 id 再按 id 落盘；落盘失败就回滚行并删掉已写的文件。
+  一批里任何一张取回失败或判定不可信，整批都不留行与文件（ADR-0002 的 fail-closed）。
+- 命中审核的图**不建行、不落盘**，所以没有 id，也没有能取回它的入口（AGENTS §6）。
+- 保留期、墓碑与清理口径见 ADR-0006 §5（未收藏 7 天后 410、14 天后硬删 404；启动时清掉
+  `var/` 里不在库的文件）；本条只定文件命名与取图口径。
+- 取图在锁内读完字节再返回（不把路径交给 `FileResponse` 延迟打开），删除 / 清理动作无法在
+  响应生成前把文件删掉：过期或被清理只会得到 `410`，不会是 `503`。
+- `410` 与 `404` 的分工：`404` = 没有这张图或不是你的；`410` = 行还在、像素已不在。
+  前端文案据此区分「已过期」与「不存在或无权查看」。
+
+### 3.7 `GET /api/queue` — 队列概览（需要登录）
 
 ```json
 {"waiting": 0, "running": false}
 ```
 
 `waiting` 是**排队中**的任务数（不含正在生成的那个），`running` 表示此刻是否有任务在生成。
+概览是全站的，不按属主过滤；未登录 / 会话过期 → `401 E_AUTH_REQUIRED`。
 它只是概览：某个任务的排队位置与预计等待在 `GET /api/tasks/{task_id}` 里（§3.4、§2.1），
 上限拒绝也发生在 `POST /api/generate`（§3.3），本端点不承担那两件事。
 
@@ -414,8 +425,8 @@ TTL 语义同 3.5。
 - 工作流里必须恰好有一个 `ApplyNudenet` 节点，且 history 里带 `nudenet_verdict`。缺节点、
   缺输出、JSON 解析失败、`schema` 不是 `drawrtai.nudenet.verdict/1`、图片序号缺失或重复、
   覆盖张数与实际出图数对不上——一律任务失败并返回 `E_REVIEW_DOWN`（fail-closed，ADR-0002）。
-- `blocked=true` 的图**不下载、不落盘**：磁盘上不会出现被判违规的像素；展示位用静态占位图
-  `/censored.jpg`，两个取图入口对它仍返回 `E_BLOCKED_IMG`。
+- `blocked=true` 的图**不下载、不落盘、不入库**：磁盘上不会出现被判违规的像素，库里也没有行；
+  展示位用静态占位图 `/censored.jpg`，按 id 取图查不到它（只会 404）。
 - 日志只记 `task_id + 序号 + max_score + 检出标签`，不记提示词、不记图片；命中图从未被取回，
   因此没有 sha256 可记。
 

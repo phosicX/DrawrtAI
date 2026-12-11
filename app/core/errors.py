@@ -13,15 +13,14 @@ from typing import Any
 
 
 class ErrorCode(StrEnum):
-    """v0.2 的十四个错误码（v0.1 八码 + 账号/会话六码，ADR-0006 §2）。
+    """v0.2 的十三个错误码（v0.1 八码 − `E_BLOCKED_IMG` + 账号/会话六码，ADR-0006 §2）。
 
-    语义见 `docs/api.md` 与 `GLOSSARY.md`。`E_BLOCKED_IMG` 在 T3 删旧取图路由后退役（14 → 13），
-    那一步与本节无关，只改 `AGENTS.md §6`、`docs/api.md` 与 `tests/test_images.py`。
+    语义见 `docs/api.md` 与 `GLOSSARY.md`。`E_BLOCKED_IMG` 已随旧取图路由退役（#48）：
+    命中图没有行、没有 id，按 id 取图只会 404（`E_NOT_FOUND`）。
     """
 
     E_BAD_REQUEST = "E_BAD_REQUEST"
     E_BLOCKED_TEXT = "E_BLOCKED_TEXT"
-    E_BLOCKED_IMG = "E_BLOCKED_IMG"
     E_QUEUE_FULL = "E_QUEUE_FULL"
     E_COMFY_DOWN = "E_COMFY_DOWN"
     E_REVIEW_DOWN = "E_REVIEW_DOWN"
@@ -47,7 +46,6 @@ class ErrorSpec:
 ERROR_SPECS: dict[ErrorCode, ErrorSpec] = {
     ErrorCode.E_BAD_REQUEST: ErrorSpec(400, "请求参数不合法"),
     ErrorCode.E_BLOCKED_TEXT: ErrorSpec(422, "输入内容未通过文本审核"),
-    ErrorCode.E_BLOCKED_IMG: ErrorSpec(422, "生成结果未通过图像审核"),
     ErrorCode.E_QUEUE_FULL: ErrorSpec(429, "队列已满，请稍后再试"),
     ErrorCode.E_COMFY_DOWN: ErrorSpec(503, "图像生成服务不可用"),
     ErrorCode.E_REVIEW_DOWN: ErrorSpec(503, "审核服务不可用，已拒绝放行"),

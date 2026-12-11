@@ -11,7 +11,7 @@ from fastapi import Depends, Request, Response
 
 from app.core.errors import ApiError, ErrorCode
 from app.services.accounts import SESSION_COOKIE, Account, cookie_kwargs
-from app.services.queue import ImageRecord, Task
+from app.services.queue import Task
 from app.services.runtime import Runtime
 
 
@@ -20,22 +20,17 @@ def get_runtime(request: Request) -> Runtime:
     return runtime
 
 
-def require_task(runtime: Runtime, task_id: str) -> Task:
+def require_task(runtime: Runtime, task_id: str, owner_id: int) -> Task:
+    """按任务号 + 属主取任务。
+
+    别人的任务号与不存在的任务号回**同一种** 400：任务号是随机的，但"这个号存在"本身
+    也是信息，不该靠状态码区分开（ADR-0006 §4 的防枚举口径）。
+    """
+
     task = runtime.tasks.get(task_id)
-    if task is None:
+    if task is None or task.owner_id != owner_id:
         raise ApiError(ErrorCode.E_BAD_REQUEST, "任务不存在", detail={"task_id": task_id})
     return task
-
-
-def require_image(runtime: Runtime, task_id: str, index: int) -> ImageRecord:
-    record = runtime.tasks.find_image(task_id, index)
-    if record is None:
-        raise ApiError(
-            ErrorCode.E_BAD_REQUEST,
-            "任务或图片不存在",
-            detail={"task_id": task_id, "index": index},
-        )
-    return record
 
 
 def require_account(request: Request, response: Response) -> Account:

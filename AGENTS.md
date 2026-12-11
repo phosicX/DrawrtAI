@@ -310,10 +310,9 @@ PRD v1.0 写的是"传 LLM 检验图片是否不合规"，但事实是：**平�
 
 配套：
 
-- 判定违规的图**不落盘、不返回原图 URL**；展示位只能指向 `static/censored.jpg` 这一张静态占位图
-  （对外 URL 是 `/censored.jpg`）。v0.1 的两个取图入口对它返回 `E_BLOCKED_IMG`（`docs/api.md`
-  §3.5/3.6，取舍见 ADR-0002）；**v0.2 起**（ADR-0006，T3 实现后生效）取图按图片 id + 属主鉴权，
-  命中图**没有行、没有 id**，入口只会 404，`E_BLOCKED_IMG` 随旧路由删除而退役。
+- 判定违规的图**不落库、不落盘、不返回原图 URL**；展示位只能指向 `static/censored.jpg` 这一张静态占位图
+  （对外 URL 是 `/censored.jpg`）。v0.2 起（ADR-0006）取图按**图片 id + 属主**鉴权：
+  命中图**没有行、没有 id**，按 id 取图只会 404，`E_BLOCKED_IMG` 已随旧取图路由退役。
 - 违规图绝不进日志、绝不贴进 issue / PR
 - 生成侧强制 negative（`nsfw, nude, gore, …`）+ 拦截真人姓名类提示词
 

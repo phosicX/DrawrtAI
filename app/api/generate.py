@@ -28,7 +28,7 @@ def submit_generation(
     # 冻结账号在依赖层就被挡下（403），这里只关心 account 存在性。
     runtime = get_runtime(request)
     # 普通模式的改写在这里同步完成（任务层，见 #7）：失败直接 504，任务不会创建。
-    task = runtime.tasks.submit(payload)
+    task = runtime.tasks.submit(payload, owner_id=account.id)
     queue = runtime.tasks.queue_status(task)
     return GenerateResponse(
         task_id=task.id,

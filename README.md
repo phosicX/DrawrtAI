@@ -117,13 +117,13 @@ document 真跑这些模块，断言产出的 `<img src>` 与状态文案——�
 app/
   main.py            FastAPI 入口（应用工厂 create_app）
   api/               thin 路由：health / errors / auth / account / generate / tasks / images / queue
-  core/              config（只读环境变量）、errors（十四码单一来源，v0.2）、logging（只记指纹）、
+  core/              config（只读环境变量）、errors（十三码单一来源，v0.2）、logging（只记指纹）、
                      clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、
                      prompt（改写模板与强制负向词）、review（L2 判定）、
                      text_gate + llm（L1 文本闸与云端传输）、
-                     queue（任务与串行 worker）、images（落盘/转码/TTL）、
+                     queue（任务与串行 worker）、images（按 id 落盘/转码/图片行）、
                      accounts（注册/登录/会话，v0.2）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
@@ -150,8 +150,9 @@ db/                  schema.sql（建库建表，人工执行）+ migrations/NNN
 
 ## 已知限制（v0.1 骨架阶段）
 
-- 任务状态在内存，重启丢队列（ADR-0001）；图片落盘在 `var/`（已 gitignore），
-  TTL（`IMG_TTL_MIN`，默认 60 分钟）到期后由后台线程按文件时间戳清理（#4）。
+- 任务状态在内存，重启丢队列（ADR-0001）；图片与元数据落库（`image` 表）、文件按 id 落在 `var/`
+  （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与清理由 ADR-0006 §5 定，
+  不开放成 TTL 环境变量。
 - 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
   / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。提示词改写由 #7 接上；
   展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。

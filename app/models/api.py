@@ -81,9 +81,16 @@ class GenerateRequest(BaseModel):
 
 
 class ImageInfo(BaseModel):
-    """一张可展示的图。命中审核时 `blocked=true`，此时**不提供下载、也不给原图 URL**。"""
+    """一张可展示的图。命中审核时 `id=null`、`blocked=true`，**不提供下载、也不给原图 URL**。
 
-    index: int = Field(description="批次内序号，从 0 开始")
+    `id` 是 `image` 表的主键，也是唯一的取图凭据：`url` / `download_url` 都由它拼出来。
+    命中图没有行、没有 id，所以它的展示位只能指向 CENSORED 占位图（AGENTS §6）。
+    """
+
+    id: int | None = Field(
+        description="图片 id（`image` 表主键）；命中审核的图为 null——没有行，也就没有可取的地址"
+    )
+    ordinal: int = Field(description="批次内原始序号，从 0 开始；命中图的序号也保留")
     url: str = Field(
         description="展示图 URL（相对路径）；`blocked=true` 时指向 CENSORED 占位图"
     )
@@ -97,7 +104,7 @@ class ImageInfo(BaseModel):
 class ErrorInfo(BaseModel):
     """任务级失败原因，错误码与 HTTP 错误体同源。"""
 
-    code: ErrorCode = Field(description="稳定错误码之一（v0.2 共十四个，见 docs/api.md §1）")
+    code: ErrorCode = Field(description="稳定错误码之一（v0.2 共十三个，见 docs/api.md §1）")
     message: str = Field(description="可直接展示给用户的中文文案")
 
 

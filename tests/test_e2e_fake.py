@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.core.config import Settings
 from tests.fake_comfy import (
@@ -47,26 +48,26 @@ def test_submit_poll_and_fetch_image(
     assert task["status"] == "completed"
     assert task["error"] is None
     assert len(task["images"]) == 1
-    # 未命中时 PNG 真的落在任务目录里（AC：未命中 → PNG 落盘）。
-    assert [path.name for path in _stored_files(settings, submitted["task_id"])] == ["00.png"]
+    image = task["images"][0]
+    assert isinstance(image["id"], int)
+    # 未命中时 PNG 真的按图片 id 落盘（AC：未命中 → PNG 落盘）。
+    assert _stored_files(settings) == [f"{image['id']}.png"]
     assert len(fake_comfy.fake.views) == 1
 
-    image = client.get(task["images"][0]["url"])
-    assert image.status_code == 200
+    display = client.get(image["url"])
+    assert display.status_code == 200
     # #4：网格里显示的是转码后的 WEBP，原件 PNG 只走下载口。
-    assert image.headers["content-type"] == "image/webp"
-    assert image.content[:4] == b"RIFF"
-    assert image.content[8:12] == b"WEBP"
+    assert display.headers["content-type"] == "image/webp"
+    assert display.content[:4] == b"RIFF"
+    assert display.content[8:12] == b"WEBP"
 
-    download = client.get(task["images"][0]["download_url"])
+    download = client.get(image["download_url"])
     assert download.status_code == 200
     assert download.headers["content-type"] == "image/png"
     assert download.content.startswith(b"\x89PNG")  # 下载的是 ComfyUI 给的 PNG 原件
-    assert download.content == (
-        settings.data_dir / "images" / submitted["task_id"] / "00.png"
-    ).read_bytes()
+    assert download.content == (settings.data_dir / "images" / f"{image['id']}.png").read_bytes()
     assert "attachment" in download.headers["content-disposition"]
-    assert f'drawrtai-{submitted["task_id"]}-00.png' in download.headers["content-disposition"]
+    assert f'drawrtai-{image["id"]}.png' in download.headers["content-disposition"]
 
     # 假服务收到的正是这次请求：提示词进到了模板，filename_prefix 带任务号。
     sent = fake_comfy.fake.requests
@@ -95,7 +96,8 @@ def test_count_uses_one_batch_call(client: TestClient, fake_comfy: FakeComfyServ
     task = _wait_for_terminal(client, submitted["task_id"])
 
     assert task["status"] == "completed"
-    assert [image["index"] for image in task["images"]] == [0, 1, 2, 3]
+    assert [image["ordinal"] for image in task["images"]] == [0, 1, 2, 3]
+    assert len({image["id"] for image in task["images"]}) == 4
     # 一次提交 = 一次 ComfyUI 调用；图数进的是 EmptyLatentImage.batch_size。
     assert len(fake_comfy.fake.requests) == 1
     workflow = fake_comfy.fake.requests[0]["prompt"]
@@ -160,16 +162,33 @@ def test_count_out_of_range_is_a_bad_request(client: TestClient, count: float) -
     assert client.get("/api/queue").json() == {"waiting": 0, "running": False}
 
 
-def test_unknown_task_and_image_are_bad_requests(client: TestClient) -> None:
+def test_unknown_task_and_image_are_not_found(client: TestClient) -> None:
     missing_task = client.get("/api/tasks/does-not-exist")
     assert missing_task.status_code == 400
     assert missing_task.json()["error"]["code"] == "E_BAD_REQUEST"
 
+    # #48：取图按图片 id，不存在的 id 统一 404（不区分"没有这张图"与"不是你的"）。
+    missing_image = client.get("/api/images/999999")
+    assert missing_image.status_code == 404
+    assert missing_image.json()["error"]["code"] == "E_NOT_FOUND"
+
+    # v0.1 的两条「任务号 + 序号」取图路由已经删除：它们不再有业务响应，只剩静态挂载的 404。
     submitted = _submit(client)
-    _wait_for_terminal(client, submitted["task_id"])
-    missing_image = client.get(f"/api/tasks/{submitted['task_id']}/images/9")
-    assert missing_image.status_code == 400
-    assert missing_image.json()["error"]["code"] == "E_BAD_REQUEST"
+    task_id = submitted["task_id"]
+    _wait_for_terminal(client, task_id)
+    for suffix in ("", "/download"):
+        legacy = client.get(f"/api/tasks/{task_id}/images/0{suffix}")
+        assert legacy.status_code == 404
+        assert '"code"' not in legacy.text
+
+
+def test_queue_and_task_queries_require_login(anon_client: TestClient) -> None:
+    """#48 / ADR-0006 §4：队列、任务查询与取图一起收进登录校验。"""
+
+    for path in ("/api/queue", "/api/tasks/whatever"):
+        response = anon_client.get(path)
+        assert response.status_code == 401, response.text
+        assert response.json()["error"]["code"] == "E_AUTH_REQUIRED"
 
 
 def test_queue_overview_returns_to_idle(client: TestClient, fake_comfy: FakeComfyServer) -> None:
@@ -182,9 +201,11 @@ def test_queue_overview_returns_to_idle(client: TestClient, fake_comfy: FakeComf
     assert queue.json() == {"waiting": 0, "running": False}
 
 
-def _stored_files(settings: Settings, task_id: str) -> list[Path]:
-    directory = settings.data_dir / "images" / task_id
-    return sorted(directory.glob("*")) if directory.is_dir() else []
+def _stored_files(settings: Settings) -> list[str]:
+    """`var/images/` 下所有 PNG 的文件名（#48 起按图片 id 平铺，没有任务目录）。"""
+
+    directory = settings.data_dir / "images"
+    return sorted(path.name for path in directory.glob("*.png")) if directory.is_dir() else []
 
 
 def _wait_for_status(
@@ -210,9 +231,10 @@ def test_hit_marks_the_task_blocked_and_swaps_in_the_placeholder(
 
     assert task["status"] == "blocked"
     assert task["error"] is None
-    assert [image["index"] for image in task["images"]] == [0, 1]
+    assert [image["ordinal"] for image in task["images"]] == [0, 1]
     assert [image["blocked"] for image in task["images"]] == [True, True]
     for image in task["images"]:
+        assert image["id"] is None  # 没有行，也就没有 id
         assert image["url"] == "/censored.jpg"
         assert image["download_url"] is None
 
@@ -228,22 +250,25 @@ def test_hit_marks_the_task_blocked_and_swaps_in_the_placeholder(
 def test_blocked_image_is_never_deliverable(
     client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
 ) -> None:
-    """§6：命中审核的图既拿不到原图，也不留在 `var/`（#14、#15）。"""
+    """§6：命中审核的图既拿不到原图，也不留在 `var/` 与库里（#14、#15、#48）。"""
 
     fake_comfy.fake.reset(HIT)
     submitted = _submit(client)
-    _wait_for_terminal(client, submitted["task_id"])
+    task = _wait_for_terminal(client, submitted["task_id"])
     task_id = submitted["task_id"]
 
+    image = task["images"][0]
+    assert image["id"] is None
     for suffix in ("", "/download"):
-        response = client.get(f"/api/tasks/{task_id}/images/0{suffix}")
-        assert response.status_code == 422
-        assert response.json()["error"]["code"] == "E_BLOCKED_IMG"
+        # 没有 id 就没有可取回的地址；拿任务号拼旧路由同样取不到（路由已删）。
+        assert client.get(f"/api/tasks/{task_id}/images/0{suffix}").status_code == 404
 
-    # 判定命中后一步都不下载：任务目录里没有任何文件，连目录都不必存在。
-    assert _stored_files(settings, task_id) == []
+    # 判定命中后一步都不下载：磁盘上没有任何文件，库里也没有行。
+    assert _stored_files(settings) == []
     # 展示图缓存同样不许出现（§6 的红线要盯住两个目录，不只是 var/images）。
-    assert not (settings.data_dir / "cache" / task_id).exists()
+    assert not (settings.data_dir / "cache").exists()
+    with client.app.state.runtime.db.engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM image")).scalar_one() == 0
 
 
 def test_partial_hit_delivers_the_clean_images_of_the_same_batch(
@@ -256,28 +281,27 @@ def test_partial_hit_delivers_the_clean_images_of_the_same_batch(
     task = _wait_for_terminal(client, submitted["task_id"])
 
     assert task["status"] == "blocked"
-    assert [image["index"] for image in task["images"]] == [0, 1, 2, 3]
+    assert [image["ordinal"] for image in task["images"]] == [0, 1, 2, 3]
     assert [image["blocked"] for image in task["images"]] == [False, True, False, False]
 
     clean_images = [image for image in task["images"] if not image["blocked"]]
     hit_image = task["images"][1]
+    ids = [image["id"] for image in clean_images]
+    # AC：一次 4 张、其中 1 张被拦 → 每张都能对上一个确定的 id（被拦为 null）。
+    assert all(isinstance(image_id, int) for image_id in ids)
+    assert len(set(ids)) == 3
+    assert hit_image["id"] is None
     for image in clean_images:
-        assert image["url"] == f"/api/tasks/{submitted['task_id']}/images/{image['index']}"
+        assert image["url"] == f"/api/images/{image['id']}"
         assert image["download_url"] == f"{image['url']}/download"
         assert client.get(image["url"]).status_code == 200
         assert client.get(image["download_url"]).status_code == 200
 
     assert hit_image["url"] == "/censored.jpg"
     assert hit_image["download_url"] is None
-    for suffix in ("", "/download"):
-        assert client.get(f"/api/tasks/{submitted['task_id']}/images/1{suffix}").status_code == 422
 
-    # 四张里只落三张干净图；命中那张一次都不许取回（#20）。
-    assert [path.name for path in _stored_files(settings, submitted["task_id"])] == [
-        "00.png",
-        "02.png",
-        "03.png",
-    ]
+    # 四张里只落三张干净图，文件名就是各自 id；命中那张一次都不许取回（#20）。
+    assert _stored_files(settings) == sorted(f"{image_id}.png" for image_id in ids)
     assert len(fake_comfy.fake.views) == 3, fake_comfy.fake.views
     assert all(name.endswith("_clean.png") for name in fake_comfy.fake.views)
     assert [name.rsplit("_", 2)[-2] for name in fake_comfy.fake.views] == ["00", "02", "03"]
@@ -295,7 +319,7 @@ def test_missing_verdict_fails_the_task_with_review_down(
     assert task["status"] == "failed"
     assert task["error"]["code"] == "E_REVIEW_DOWN"
     assert task["images"] == []
-    assert _stored_files(settings, submitted["task_id"]) == []
+    assert _stored_files(settings) == []
 
 
 def test_unreachable_comfy_fails_the_task_with_comfy_down(

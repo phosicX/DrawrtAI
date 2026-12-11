@@ -142,6 +142,50 @@ export async function deleteImage(id) {
   }
 }
 
+// ---- 消息（#53）：只读，打开消息页即全部标已读；没有删除 / 清空接口 ----
+
+/** 我的消息（最新在前）与未读数，返回 `{messages, unread}`。 */
+export async function listMessages() {
+  const result = await requestJson('/api/messages');
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
+/** 未读数；没登录返回 0（导航角标在游客态不报错，也不该弹登录框）。 */
+export async function unreadMessages() {
+  const result = await requestJson('/api/messages/unread');
+  if (result.status === 401) {
+    return 0;
+  }
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.unread || 0;
+}
+
+/** 导航角标用：已登录才请求；取不到按 0（导航不该因为一条多余请求整块消失）。 */
+export async function unreadForNav(account) {
+  if (!account) {
+    return 0;
+  }
+  try {
+    return await unreadMessages();
+  } catch (err) {
+    return 0;
+  }
+}
+
+/** 打开消息页：把刚看到的消息 id 标成已读；返回剩余未读数（列表之后新到的仍算未读）。 */
+export async function markMessagesRead(ids) {
+  const result = await requestJson('/api/messages/read', jsonBody({ ids: ids || [] }));
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
 // ---- 管理端（#51）：只有 admin 能调；非 admin / 冻结的 admin 一律 403 ----
 
 /** 分页用户列表。返回 `{users, total, page, page_size}`。 */

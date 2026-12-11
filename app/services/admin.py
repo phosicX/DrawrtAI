@@ -159,7 +159,11 @@ class AdminDirectory:
             return _to_admin_user(user)
 
     def unfreeze(self, *, actor_id: int, user_id: int) -> AdminUser:
-        """解冻：清掉冻结原因与时间，再写一条消息。被撤销的会话不会复活，需重新登录。"""
+        """解冻：清掉冻结原因与时间，再写一条带**原冻结原因**的消息。
+
+        被撤销的会话不会复活，需重新登录。解冻消息重复一遍原因，是为了让这条通知
+        自己说得清"为什么被冻过"——冻结消息可能已经被读过很久了（#53 的 AC）。
+        """
 
         if actor_id == user_id:
             raise ApiError(ErrorCode.E_BAD_REQUEST, "不能解冻自己")
@@ -172,15 +176,19 @@ class AdminDirectory:
             if user.status != "frozen":
                 raise ApiError(ErrorCode.E_BAD_REQUEST, "该账号没有被冻结")
 
+            previous_reason = user.frozen_reason
             user.status = "active"
             user.frozen_reason = None
             user.frozen_at = None
             user.updated_at = now
+            body = "你的账号已解冻，可以继续生成。"
+            if previous_reason:
+                body = f"你的账号已解冻（原冻结原因：{previous_reason}），可以继续生成。"
             session.add(
                 Message(
                     user_id=user_id,
                     kind="unfrozen",
-                    body="你的账号已解冻，可以继续生成。",
+                    body=body,
                     created_at=now,
                 )
             )

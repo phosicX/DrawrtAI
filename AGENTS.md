@@ -277,8 +277,8 @@ app/
   main.py          FastAPI 入口
   api/             路由（thin）
   core/            config, errors, logging, clock（可注入时钟）
-  services/        accounts / admin / artifacts / comfy / images / llm / model_catalogue / prompt /
-                   queue / review / runtime / text_gate / warmup / workflow
+  services/        accounts / admin / artifacts / comfy / images / llm / messages / model_catalogue /
+                   prompt / queue / review / runtime / text_gate / warmup / workflow
   models/          pydantic schema
   db/              引擎 / 会话 / SQLAlchemy 模型（v0.2，ADR-0006）
 static/            无构建链前端：index.html（主页）+ space.html（用户页）+ admin.html + js/*.js

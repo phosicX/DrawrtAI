@@ -17,11 +17,16 @@
     [role="tab"] { background: none; border: none; padding: .4rem .8rem; cursor: pointer; font: inherit; }
     [role="tab"][aria-selected="true"] { border-bottom: 2px solid #444; font-weight: 600; }
     section[hidden] { display: none; }
-    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1rem; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1rem; }
     .gallery-card { margin: 0; display: flex; flex-direction: column; gap: .35rem; }
     .gallery-card img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: .35rem; background: #eee; }
     .gallery-card figcaption { font-size: .8rem; color: #666; }
     .gallery-card button, .gallery-card a { font: inherit; align-self: flex-start; }
+    #site-nav .nav-badge { background: #b02a37; color: #fff; border-radius: 999px; padding: 0 .4rem; font-size: .75rem; }
+    .message-list { list-style: none; padding: 0; }
+    .message-list li { border-bottom: 1px solid #eee; padding: .6rem 0; }
+    .message-head { margin: 0; }
+    .message-body { margin: .25rem 0 0; white-space: pre-wrap; }
   </style>
 </head>
 <body>
@@ -50,7 +55,9 @@
   </section>
   <section id="panel-messages" hidden>
     <h2>消息</h2>
-    <p class="muted">冻结/解冻通知在消息表接上后出现在这里（#53）。</p>
+    <p class="muted">消息只由账号状态变化（冻结 / 解冻）自动产生；不能手动删除，账号删除时会一起消失。</p>
+    <p id="messages-status" role="status"></p>
+    <ul id="message-list" class="message-list"></ul>
   </section>
   <section id="panel-account" hidden>
     <h2>账号</h2>
@@ -73,10 +80,11 @@
 
   <script type="module">
     import {
-      currentUser, changeNickname, changePassword, logout,
-      listImages, setFavorite, deleteImage
+      currentUser, changeNickname, changePassword, listImages, listMessages,
+      logout, markMessagesRead, setFavorite, deleteImage, unreadForNav
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
+    import { renderMessageList } from '/js/messages.js';
     import { nicknameProblem, passwordProblem } from '/js/auth.js';
     import {
       renderGallery, emptyMessage, deleteConfirmText, mergePendingReset
@@ -90,8 +98,65 @@
     const currentPasswordEl = document.getElementById('current-password');
     const newPasswordEl = document.getElementById('new-password');
     const msgEl = document.getElementById('account-msg');
+    const messageListEl = document.getElementById('message-list');
+    const messagesStatusEl = document.getElementById('messages-status');
 
     const TABS = ['history', 'favorites', 'messages', 'account'];
+
+    let account = null;
+    let unread = 0;
+
+    function renderBar() {
+      renderNav(navEl, {
+        user: account,
+        unread: unread,
+        onLogin: function () { location.href = '/'; },
+        onLogout: async function () {
+          await logout();
+          location.href = '/';
+        }
+      });
+    }
+
+    /** 导航上的未读数（#53）：没登录就是 0，取不到也不该让页面报错。 */
+    async function refreshNav() {
+      unread = await unreadForNav(account);
+      renderBar();
+    }
+
+    /** 打开消息页 = 读一次列表 + 把这次看到的消息标已读（ADR-0006 §7）。 */
+    async function loadMessages() {
+      // 用户可能在 refresh() 完成前就点了「消息」：这里自己补一次身份判断。
+      if (!account) {
+        try {
+          account = await currentUser();
+        } catch (err) {
+          account = null;
+        }
+      }
+      if (!account) {
+        messagesStatusEl.textContent = '登录后才能查看消息。';
+        return;
+      }
+      messagesStatusEl.textContent = '加载中…';
+      try {
+        const data = await listMessages();
+        renderMessageList(messageListEl, data.messages, document);
+        if (data.messages.length > 0) {
+          // 只标刚渲染过的 id：列表之后新到的消息保持未读，角标仍然诚实。
+          const marked = await markMessagesRead(data.messages.map(function (message) {
+            return message.id;
+          }));
+          unread = marked.unread || 0;
+        } else {
+          unread = 0;
+        }
+        renderBar();
+        messagesStatusEl.textContent = '';
+      } catch (err) {
+        messagesStatusEl.textContent = err.message || '消息加载失败，请稍后重试。';
+      }
+    }
 
     function showTab(name) {
       TABS.forEach(function (tab) {
@@ -101,6 +166,9 @@
         panel.hidden = !selected;
         button.setAttribute('aria-selected', selected ? 'true' : 'false');
       });
+      if (name === 'messages') {
+        loadMessages();
+      }
     }
 
     TABS.forEach(function (tab) {
@@ -109,9 +177,7 @@
       });
     });
 
-    let account = null;
-
-    // 历史与收藏共用一面墙：每格自己攒页、自己判空态；游客两格都显示"登录后查看"。
+// 历史与收藏共用一面墙：每格自己攒页、自己判空态；游客两格都显示"登录后查看"。
     const PAGE_SIZE = 30;
 
     function galleryState(scope) {
@@ -276,14 +342,7 @@
       } catch (err) {
         account = null;
       }
-      renderNav(navEl, {
-        user: account,
-        onLogin: function () { location.href = '/'; },
-        onLogout: async function () {
-          await logout();
-          location.href = '/';
-        }
-      });
+      await refreshNav();
       if (!account) {
         statusEl.textContent = '还没有登录：请回主页登录后再来。';
         statusEl.className = 'bad';

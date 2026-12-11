@@ -9,6 +9,7 @@ from app.models.api import (
     ErrorInfo,
     ImageCardInfo,
     ImageInfo,
+    MessageInfo,
     RewrittenPromptsInfo,
     TaskResponse,
     UserInfo,
@@ -16,12 +17,14 @@ from app.models.api import (
 from app.services.accounts import Account
 from app.services.admin import AdminUser
 from app.services.images import ImageSummary
+from app.services.messages import MessageItem
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
 
 #: 与 `app/db/models.py` 的 CHECK 约束同值；cast 只是告诉类型检查器"库已经校验过"。
 Role = Literal["user", "admin"]
 Status = Literal["active", "frozen"]
+MessageKind = Literal["frozen", "unfrozen"]
 
 # 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。
 CENSORED_IMAGE_URL = "/censored.jpg"
@@ -105,6 +108,18 @@ def admin_user_info(user: AdminUser) -> AdminUserInfo:
         frozen_at=user.frozen_at,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
+    )
+
+
+def message_info(item: MessageItem) -> MessageInfo:
+    """一条消息 → 对外字段。`kind` 受库里的 CHECK 约束，cast 只告诉类型检查器。"""
+
+    return MessageInfo(
+        id=item.id,
+        kind=cast(MessageKind, item.kind),
+        body=item.body,
+        created_at=item.created_at,
+        read_at=item.read_at,
     )
 
 

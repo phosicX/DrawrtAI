@@ -12,6 +12,7 @@ from app.api import (
     generate,
     health,
     images,
+    messages,
     models,
     queues,
     tasks,
@@ -24,6 +25,7 @@ router.include_router(models.router, tags=["models"])
 router.include_router(auth.router, tags=["auth"])
 router.include_router(account.router, tags=["account"])
 router.include_router(admin.router, tags=["admin"])
+router.include_router(messages.router, tags=["messages"])
 router.include_router(generate.router, tags=["generate"])
 router.include_router(tasks.router, tags=["tasks"])
 router.include_router(images.router, tags=["images"])

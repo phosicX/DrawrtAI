@@ -4,6 +4,7 @@
 // 页面只负责取数、分页与弹窗；不拼 innerHTML，所有字段一律 textContent。
 //
 // 红线（AGENTS §6 / ADR-0006 §6）：管理端只展示账号状态，**不展示任何图片或提示词**。
+import { formatTime } from './format.js';
 
 import { formatTime } from './format.js';
 

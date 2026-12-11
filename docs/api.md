@@ -11,9 +11,10 @@
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
   **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图与删图（§3.5 / §3.6 /
-  §3.6.2）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4），以及 §3.9 里除注册 / 登录 / 登出之外的账号端点。**匿名可用的端点**：`/api/health`、
-  `/api/errors`、`/api/models`、`POST /api/auth/register` / `login` / `logout`，以及静态页
-  （含 `/censored.jpg`）。取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
+§3.6.2）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4）、§3.9 里除注册 / 登录 / 登出之外的
+  账号端点，以及 §3.11 的消息端点。**匿名可用的端点**：`/api/health`、`/api/errors`、`/api/models`、
+  `POST /api/auth/register` / `login` / `logout`，以及静态页（含 `/censored.jpg`）。
+  取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
 
 ## 1. 通用错误体
 
@@ -523,7 +524,7 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 |---|---|---|
 | `GET /api/admin/users` | `200` | 查询参数 `page`（≥1，默认 1）、`page_size`（1–100，默认 20）；返回 `{users, total, page, page_size}`，按注册时间倒序。参数越界 → `400 E_BAD_REQUEST` |
 | `POST /api/admin/users/{id}/freeze` | `200` | 体：`{reason}`（1–200 字，服务端去首尾空白）。成功返回 `{user}`，`status=frozen`。冻结会**立即撤销该用户的全部会话**，并写一条消息（`kind=frozen`，正文含原因） |
-| `POST /api/admin/users/{id}/unfreeze` | `200` | 无请求体。成功返回 `{user}`，`status=active`，`frozen_reason` / `frozen_at` 清空；写一条消息（`kind=unfrozen`）。被撤销的会话不会复活，用户需重新登录 |
+| `POST /api/admin/users/{id}/unfreeze` | `200` | 无请求体。成功返回 `{user}`，`status=active`，`frozen_reason` / `frozen_at` 清空；写一条消息（`kind=unfrozen`，正文带**原冻结原因**）。被撤销的会话不会复活，用户需重新登录 |
 
 冻结/解冻的拒绝口径：
 
@@ -546,6 +547,27 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 ```
 
 脚本交互输入邮箱与密码（不回显、要输两次）；已有邮箱一律拒绝，**不会**静默把普通用户提权。
+
+### 3.11 消息（v0.2，#53）
+
+消息只有两种：`frozen` / `unfrozen`，由管理员冻结 / 解冻**自动**产生（§3.10），
+没有人工群发、也没有用户创建入口；**不提供删除或清空**——账号存续期间永久保留，
+注销时随用户行级联删除（§3.9）。
+
+三个端点都要求登录。**被冻结的账号仍可读、可标已读**（ADR-0006 §6 的"只读"包含消息）：
+读消息不是写内容，否则用户永远看不到自己被冻结的原因。游客 → `401 E_AUTH_REQUIRED`。
+
+| 端点 | 成功 | 说明 |
+|---|---|---|
+| `GET /api/messages` | `200` | 返回 `{messages, unread}`；`messages` **最新在前**、不分页（消息只由账号状态变化产生）。每条是 `{id, kind, body, created_at, read_at}`：`kind` 为 `frozen` / `unfrozen`，`read_at` 为 `null` 表示未读 |
+| `GET /api/messages/unread` | `200` | 返回 `{unread}`；导航角标用它，口径与列表响应里的 `unread` 相同。角标只要一个数字，不该为了数字把消息正文（含冻结原因）拉到每个页面 |
+| `POST /api/messages/read` | `200` | 体：`{ids: [int]}`，把**这些 id 里属于当前用户且尚未读**的消息标成已读，返回**剩余**未读数（`{unread}`）。页面传列表里刚渲染过的 id，因此列表之后新到的消息不会被吞掉；别人的 id 不生效，已读的 id 是 no-op，空数组也返回 200 |
+
+冻结消息的正文包含管理员填写的原因；解冻消息的正文带**原冻结原因**（解冻接口没有 reason 参数，
+原因取自被清掉的 `frozen_reason`）。时间与其它端点一样是 naive UTC（ADR-0006 §5），页面按浏览器时区展示。
+
+打开用户页的消息面板 = `GET /api/messages` + `POST /api/messages/read`（页面行为，不是接口契约）：
+先渲染列表，再把刚渲染的 id 标已读，导航角标用响应里的剩余未读数刷新。
 
 ## 4. 内部契约：ComfyUI 侧
 

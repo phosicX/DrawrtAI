@@ -7,9 +7,10 @@
 同一套做法覆盖每个可测模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
 （排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）、
 `prompt.js`（普通模式的改写结果只读展示，#7）、`task_link.js`（刷新后按任务号恢复，#35）
-与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项）、`api.js`（错误体映射，#47）、
-`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）与 `gallery.js`
-（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）。
+与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项与未读角标）、
+`api.js`（错误体映射，#47）、`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）、
+`gallery.js`（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）
+与 `messages.js`（消息列表、未读角标，#53）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -35,6 +36,8 @@ AUTH_JS = STATIC_DIR / "js" / "auth.js"
 NAV_JS = STATIC_DIR / "js" / "nav.js"
 ADMIN_JS = STATIC_DIR / "js" / "admin.js"
 GALLERY_JS = STATIC_DIR / "js" / "gallery.js"
+MESSAGES_JS = STATIC_DIR / "js" / "messages.js"
+FORMAT_JS = STATIC_DIR / "js" / "format.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
@@ -882,6 +885,188 @@ def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path
     assert any("冻结" in label for label in labels)
 
 
+NAV_BADGE_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { navItems, renderNav } = await import(moduleUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    title: '',
+    href: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const container = makeNode('div');
+const space = navItems({ nickname: '小明', email: 'a@b.c', status: 'active' }, 3)
+  .find((item) => item.href === '/space.html');
+renderNav(container, {
+  user: { nickname: '小明', email: 'a@b.c', status: 'active' },
+  unread: 312,
+  onLogin() {},
+  onLogout() {},
+}, doc);
+
+const spaceLink = container.children.find((child) => child.tag === 'a');
+const badge = spaceLink.children.find((child) => child.className === 'nav-badge');
+
+process.stdout.write(JSON.stringify({
+  itemBadge: space ? space.badge : null,
+  zero: navItems({ nickname: '小明', email: 'a@b.c', status: 'active' }, 0)
+    .find((item) => item.href === '/space.html').badge ?? null,
+  guest: navItems(null, 5),
+  linkLabel: spaceLink.textContent,
+  badgeText: badge ? badge.textContent : null,
+  badgeClass: badge ? badge.className : null,
+  badgeTitle: badge ? badge.title : null,
+}));
+"""
+
+
+@requires_node
+def test_nav_shows_the_unread_badge_and_caps_it(tmp_path: Path) -> None:
+    """#53：导航上的未读数；0 条不显示；超过 99 显示 99+；游客看不到角标。"""
+
+    if not NAV_JS.is_file():
+        pytest.fail("导航条应当在可测模块 static/js/nav.js 里（#47）")
+
+    rendered = _run_harness(NAV_BADGE_HARNESS, NAV_JS, tmp_path)
+    assert rendered["itemBadge"] == "3"
+    assert rendered["zero"] is None
+    assert [item["kind"] for item in rendered["guest"]] == ["button"]
+    assert [item.get("badge") for item in rendered["guest"]] == [None]
+    assert rendered["linkLabel"] == "用户空间"
+    assert rendered["badgeText"] == "99+"
+    assert rendered["badgeClass"] == "nav-badge"
+    assert "未读消息" in rendered["badgeTitle"]
+
+
+MESSAGES_HARNESS = """
+const [, , moduleUrl, payloadJson] = process.argv;
+const { messageKindLabel, renderMessageList } = await import(moduleUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const payload = JSON.parse(payloadJson);
+const list = makeNode('ul');
+renderMessageList(list, payload.messages, doc);
+const empty = makeNode('ul');
+renderMessageList(empty, [], doc);
+
+process.stdout.write(JSON.stringify({
+  labels: [
+    messageKindLabel('frozen'),
+    messageKindLabel('unfrozen'),
+    messageKindLabel('something-else'),
+  ],
+  items: list.children.map((item) => {
+    const head = item.children[0];
+    const kind = head.children[0];
+    const time = head.children[1];
+    const body = item.children[1];
+    return {
+      kind: kind.textContent,
+      time: time.textContent,
+      body: body.textContent,
+      headClass: head.className,
+      bodyClass: body.className,
+    };
+  }),
+  empty: empty.children.map((item) => item.textContent),
+}));
+"""
+
+
+@requires_node
+def test_messages_module_renders_kind_time_and_body(tmp_path: Path) -> None:
+    """#53：消息行显示「为什么」与时间；空态不显示 undefined。"""
+
+    if not MESSAGES_JS.is_file():
+        pytest.fail("消息的展示逻辑应当在可测模块 static/js/messages.js 里（#53）")
+
+    rendered = _run_harness(
+        MESSAGES_HARNESS,
+        MESSAGES_JS,
+        tmp_path,
+        json.dumps(
+            {
+                "messages": [
+                    {
+                        "id": 2,
+                        "kind": "unfrozen",
+                        "body": "你的账号已解冻，可以继续生成。",
+                        "created_at": "2026-12-10T09:05:00",
+                        "read_at": None,
+                    },
+                    {
+                        "id": 1,
+                        "kind": "frozen",
+                        "body": "你的账号已被冻结：发布违规内容",
+                        "created_at": "2026-12-09T01:02:03",
+                        "read_at": None,
+                    },
+                ]
+            }
+        ),
+    )
+
+    local = datetime.fromisoformat("2026-12-10T09:05:00+00:00").astimezone()
+    assert rendered["labels"] == ["账号被冻结", "账号已解冻", "账号通知"]
+    assert [item["kind"] for item in rendered["items"]] == ["账号已解冻", "账号被冻结"]
+    assert rendered["items"][0]["body"] == "你的账号已解冻，可以继续生成。"
+    assert rendered["items"][0]["time"] == " · " + local.strftime("%Y-%m-%d %H:%M")
+    assert rendered["items"][0]["headClass"] == "message-head"
+    assert rendered["items"][0]["bodyClass"] == "message-body"
+    assert rendered["empty"] == ["还没有消息。"]
+    assert "undefined" not in json.dumps(rendered)
+
+
+def test_index_page_shows_the_unread_badge() -> None:
+    """#53：主页导航也要显示未读数，而不是只有用户页显示。"""
+
+    text = INDEX_HTML.read_text(encoding="utf-8")
+    assert "unreadForNav" in text
+    assert "unread: unread" in text
+
+
+def test_admin_page_nav_also_uses_the_shared_badge() -> None:
+    """导航条是三个页面共享的（ADR-0006 §9）：管理页同样取未读数。"""
+
+    text = ADMIN_HTML.read_text(encoding="utf-8")
+    assert "unreadForNav" in text
+    assert "unread: unread" in text
+
+
 API_HARNESS = """
 const [, , moduleUrl] = process.argv;
 const { ApiError } = await import(moduleUrl);
@@ -927,6 +1112,23 @@ def test_space_page_has_the_four_tabs_and_no_delete_account_button() -> None:
     assert "/images/" not in text
 
 
+def test_space_messages_panel_uses_the_message_module_and_cannot_delete() -> None:
+    """#53：消息面板由可测模块渲染；打开面板即标已读；没有删除 / 清空入口。"""
+
+    text = SPACE_HTML.read_text(encoding="utf-8")
+    assert 'id="message-list"' in text
+    assert "/js/messages.js" in text
+    assert "markMessagesRead" in text
+    assert "listMessages" in text
+    assert "unreadForNav" in text
+
+    panel = text.split('id="panel-messages"', 1)[1].split("</section>", 1)[0]
+    assert "不能手动删除" in panel
+    assert "账号删除时会一起消失" in panel
+    assert "清空" not in panel
+    assert "<button" not in panel
+
+
 def test_index_page_wires_the_login_dialog_and_gated_submit() -> None:
     """主页：导航条、登录/注册框、未登录时拦截提交并在登录后重放（#47）。"""
 
@@ -940,8 +1142,9 @@ def test_index_page_wires_the_login_dialog_and_gated_submit() -> None:
 
 
 ADMIN_HARNESS = """
-const [, , moduleUrl] = process.argv;
-const { freezeReasonProblem, canModerate, formatTime, renderUserRows } = await import(moduleUrl);
+const [, , moduleUrl, formatUrl] = process.argv;
+const { freezeReasonProblem, canModerate, renderUserRows } = await import(moduleUrl);
+const { formatTime } = await import(formatUrl);
 
 function makeNode(tag) {
   return {
@@ -1023,7 +1226,7 @@ def test_admin_module_validates_reasons_and_renders_accounts(tmp_path: Path) -> 
     if not ADMIN_JS.is_file():
         pytest.fail("管理页逻辑应当在可测模块 static/js/admin.js 里（#51）")
 
-    rendered = _run_harness(ADMIN_HARNESS, ADMIN_JS, tmp_path)
+    rendered = _run_harness(ADMIN_HARNESS, ADMIN_JS, tmp_path, FORMAT_JS.as_uri())
     problems = rendered["problems"]
     assert problems[0] != "" and problems[1] != ""
     assert problems[2] != ""

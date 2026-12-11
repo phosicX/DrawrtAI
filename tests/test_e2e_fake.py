@@ -369,7 +369,9 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
         for line in page.text.splitlines()
         if line.strip().startswith("renderImages(")
     ]
-    assert calls == ["renderImages(task, resultsEl);"], calls
+    # #52 起渲染还接一个详情入口；真正渲染出来的内容仍由 test_static_js.py 断言。
+    assert calls == ["renderImages(task, resultsEl, document, {"], calls
+    assert "onDetail:" in page.text  # 每张有 id 的图都能打开详情弹窗
     assert "img.src" not in page.text  # 不许把渲染再内联回页面
     assert "/images/" not in page.text  # 自己拼 /images/N 就会在命中时 422 破图
     assert "CENSORED" in page.text

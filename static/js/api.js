@@ -142,6 +142,17 @@ export async function deleteImage(id) {
   }
 }
 
+/** 图片详情与生成参数（#52）。返回 `{id, url, download_url, …, prompt, seed, …}`。 */
+export async function imageDetail(id) {
+  const result = await requestJson(
+    '/api/images/' + encodeURIComponent(id) + '/detail'
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.image;
+}
+
 // ---- 消息（#53）：只读，打开消息页即全部标已读；没有删除 / 清空接口 ----
 
 /** 我的消息（最新在前）与未读数，返回 `{messages, unread}`。 */

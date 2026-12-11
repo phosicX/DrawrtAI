@@ -35,6 +35,15 @@
     dialog form { margin-bottom: .75rem; }
     dialog label { min-width: 5rem; }
     dialog input[type="email"], dialog input[type="password"], dialog input[type="text"] { flex: 1 1 14rem; padding: .3rem .4rem; }
+    /* 详情弹窗（#52）：放大图直接用展示图原尺寸，元数据两栏排开。 */
+    #detail-dialog { max-width: min(46rem, 92vw); }
+    #detail-dialog .detail-image { max-width: 100%; height: auto; border-radius: .3rem; background: #f4f4f4; }
+    #detail-dialog .detail-meta { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: .75rem 0; }
+    #detail-dialog .detail-meta dt { color: #444; }
+    #detail-dialog .detail-meta dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
+    #detail-dialog .detail-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    /* 详情入口（#52）：图片本身也可点（AC「点任意一张图」），按钮是显式兜底。 */
+    figure img.detail-trigger { cursor: pointer; }
   </style>
 </head>
 <body>
@@ -148,6 +157,9 @@
     <button id="auth-cancel" type="button">取消</button>
   </dialog>
 
+  <!-- 图片详情弹窗（#52）：结果页 / 历史 / 收藏共用；内容由 detail.js 构造。 -->
+  <dialog id="detail-dialog"></dialog>
+
   <script type="module">
     import { renderImages } from '/js/results.js';
     import { formatTaskStatus, isTerminal } from '/js/queue.js';
@@ -157,12 +169,15 @@
     import {
       ApiError,
       currentUser,
+      imageDetail,
       logout,
+      setFavorite,
       submitGeneration,
       unreadForNav
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { landingPath, mountAuthPanel } from '/js/auth.js';
+    import { mountDetailDialog, reuseFormValues, reuseImageId } from '/js/detail.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -338,6 +353,93 @@
     modeEl.addEventListener('change', syncMode);
     customSizeEl.addEventListener('change', syncMode);
 
+    /** 「复用参数」（#52）：切高级模式，把详情里的每个参数写回表单（seed 保留原值）。 */
+    function reuseDetail(detail) {
+      const values = reuseFormValues(detail);
+      const missing = [];
+      modeEl.value = values.mode;
+      promptEl.value = values.prompt;
+      // 清单里还有这个模型才回填；清单被改过时如实提示，别假装"全部回填成功"。
+      if (selectHas(modelEl, values.model)) {
+        modelEl.value = values.model;
+      } else {
+        missing.push('模型 ' + values.model);
+      }
+      syncSelection(); // 分辨率白名单与默认采样参数随模型刷新（会覆盖 sampler / scheduler）
+      // 尺寸一律走自定义分辨率：原图尺寸未必还在当前白名单里，但它一定是合法尺寸。
+      customSizeEl.checked = values.customSize;
+      customWidthEl.value = values.customWidth;
+      customHeightEl.value = values.customHeight;
+      negativeEl.value = values.negativePrompt;
+      seedEl.value = values.seed;
+      stepsEl.value = values.steps;
+      cfgEl.value = values.cfg;
+      denoiseEl.value = values.denoise;
+      if (selectHas(samplerEl, values.samplerName)) {
+        samplerEl.value = values.samplerName;
+      } else {
+        missing.push('采样器 ' + values.samplerName);
+      }
+      if (selectHas(schedulerEl, values.scheduler)) {
+        schedulerEl.value = values.scheduler;
+      } else {
+        missing.push('调度器 ' + values.scheduler);
+      }
+      // 图数不属于一张图的参数：回填后按 1 张，先把这一张复现出来。
+      countEl.value = '1';
+      syncMode();
+      showError('');
+      statusEl.textContent = missing.length
+        ? '参数已回填，但这些选项不在当前清单，请重新选择：' + missing.join('、') + '。'
+        : '已回填参数（保留原种子），可直接微调后生成。';
+    }
+
+    /** 下拉框里有没有这个选项：没有就不写 value（写进去只会得到空值）。 */
+    function selectHas(selectEl, value) {
+      return Array.prototype.some.call(selectEl.options, function (option) {
+        return option.value === value;
+      });
+    }
+
+    /** 从空间页带着 `?reuse=<id>` 回来：取一次详情再回填（登录后重放也走这里）。 */
+    async function reuseFromSearch() {
+      const imageId = reuseImageId(location.search);
+      if (imageId === null) {
+        return;
+      }
+      if (!account) {
+        pendingReuse = true;
+        statusEl.textContent = '登录后可复用这张图的参数。';
+        openAuth();
+        return;
+      }
+      try {
+        await modelsReady;
+        reuseDetail(await imageDetail(imageId));
+      } catch (err) {
+        if (err && err.status === 401) {
+          // 取详情时会话过期：保留地址栏里的 ?reuse=，登录成功后由 onLoggedIn 重放。
+          pendingReuse = true;
+          statusEl.textContent = '登录后可复用这张图的参数。';
+          openAuth();
+          return;
+        }
+        statusEl.textContent = err && err.status === 410
+          ? '这张图已过期，无法复用参数。'
+          : '复用参数失败：' + (err && err.message ? err.message : err);
+      }
+      pendingReuse = false;
+      clearReuseParam();
+    }
+
+    /** 回填成功或失败后都清掉地址栏的 `?reuse=`：刷新页面不该再回填一次。 */
+    function clearReuseParam() {
+      const query = new URLSearchParams(location.search);
+      query.delete('reuse');
+      const rest = query.toString();
+      history.replaceState(null, '', location.pathname + (rest ? '?' + rest : ''));
+    }
+
     // 新任务/新链接会顶掉旧的轮询：否则刷新恢复的那个循环会和刚提交的循环抢着写页面。
     let pollToken = 0;
 
@@ -374,7 +476,10 @@
           if (task.error) {
             showError('生成失败：' + task.error.code + ' — ' + task.error.message);
           }
-          renderImages(task, resultsEl);
+          renderImages(task, resultsEl, document, {
+            // 任何一张有 id 的图都能开详情；命中图的 id 是 null，results.js 不会给入口（#52）。
+            onDetail: function (id) { detailPanel.open(id); }
+          });
           return;
         }
         await new Promise(function (resolve) { setTimeout(resolve, POLL_MS); });
@@ -397,6 +502,8 @@
     let account = null;
     let unread = 0;
     let pendingSubmit = null;
+    // 空间页点「复用参数」 → 登录 → 回来继续回填（#52）。
+    let pendingReuse = false;
 
     function renderBar() {
       renderNav(navEl, { user: account, unread: unread, onLogin: openAuth, onLogout: doLogout });
@@ -415,6 +522,10 @@
         }
         // 登录后补一次未读数（被冻结过的账号可能已经有消息）。
         refreshNav();
+        // 从空间页带着 ?reuse= 过来、先被要求登录的：登录成功后继续回填（#52）。
+        if (pendingReuse) {
+          reuseFromSearch();
+        }
         const resume = pendingSubmit;
         pendingSubmit = null;
         if (resume) {
@@ -575,8 +686,18 @@
 
     loadHealth();
     loadErrors();
-    loadModels();
-    refreshNav();
+    // 模型清单要先到：复用参数时模型与采样器都是下拉框里的选项。
+    const modelsReady = loadModels();
+
+    // 详情弹窗（#52）：结果页每张有 id 的图都能打开它；「复用参数」回填的就是上面那个表单。
+    const detailPanel = mountDetailDialog(document.getElementById('detail-dialog'), {
+      loadDetail: imageDetail,
+      setFavorite: setFavorite,
+      onReuse: function (detail) { reuseDetail(detail); }
+    });
+
+    // 身份就绪后再看地址栏：既恢复上次任务，也处理从空间页带回来的 ?reuse=<id>。
+    refreshNav().then(reuseFromSearch);
 
     const rememberedTaskId = taskIdFromSearch(location.search);
     if (rememberedTaskId) {

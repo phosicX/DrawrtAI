@@ -1,0 +1,256 @@
+// 图片详情弹窗（#52）：历史、收藏、任务结果页共用的同一个弹窗。
+//
+// 这里只做三件事，且都只做一次：
+// 1. 元数据行的字段与顺序（`detailRows`）——页面不再各抄一份标签；
+// 2. 详情 DOM 的构造（`renderDetail` / `mountDetailDialog`），渲染一律 createElement / textContent；
+// 3. 「复用参数」翻译成高级模式表单值（`reuseFormValues`）——seed 保留原值，尺寸走自定义分辨率。
+//
+// 收藏开关仍然复用 gallery.js 的 `toggleFavorite` / `favoriteLabel`：详情不另写一套实现。
+// 详情入口的判定与按钮也归 gallery.js（`canOpenDetail` / `detailButton`），三个入口共用一份。
+
+import { favoriteLabel, toggleFavorite } from './gallery.js';
+
+const EMPTY = '（无）';
+
+/** 详情弹窗的元数据行（固定顺序）。负向词只展示后端给的那份，不含服务端强制词。 */
+export function detailRows(detail) {
+  return [
+    { label: '模型', value: detail.model_name || detail.model || EMPTY },
+    { label: '尺寸', value: detail.width + '×' + detail.height },
+    { label: '模式', value: detail.mode === 'advanced' ? '高级' : '普通' },
+    { label: '步数', value: String(detail.steps) },
+    { label: 'CFG', value: String(detail.cfg) },
+    { label: '采样器', value: detail.sampler },
+    { label: '调度器', value: detail.scheduler },
+    { label: '降噪', value: String(detail.denoise) },
+    { label: '种子', value: String(detail.seed) },
+    { label: '正向提示词', value: detail.prompt || EMPTY },
+    { label: '负向提示词', value: detail.negative_prompt || EMPTY },
+  ];
+}
+
+/**
+ * 详情 → 高级模式表单值（页面只负责把值写进控件）。
+ * 尺寸一律走自定义分辨率：原图的尺寸未必还在当前清单的白名单里，但它一定合法（64–1536、8 的倍数）。
+ */
+export function reuseFormValues(detail) {
+  return {
+    mode: 'advanced',
+    prompt: detail.prompt || '',
+    model: detail.model || '',
+    negativePrompt: detail.negative_prompt || '',
+    customSize: true,
+    customWidth: String(detail.width),
+    customHeight: String(detail.height),
+    seed: String(detail.seed),
+    steps: String(detail.steps),
+    cfg: String(detail.cfg),
+    denoise: String(detail.denoise),
+    samplerName: detail.sampler || '',
+    scheduler: detail.scheduler || '',
+  };
+}
+
+/** 把详情写进弹窗（或任何给定的元素组）；不读全局 document，测试可注入假节点。 */
+export function renderDetail(detail, els, doc = globalThis.document) {
+  els.img.hidden = false;
+  els.img.src = detail.url;
+  els.img.alt = '生成图片 ' + detail.id;
+
+  els.meta.replaceChildren();
+  detailRows(detail).forEach(function (row) {
+    const term = doc.createElement('dt');
+    term.textContent = row.label;
+    const value = doc.createElement('dd');
+    value.textContent = row.value;
+    els.meta.appendChild(term);
+    els.meta.appendChild(value);
+  });
+
+  els.download.href = detail.download_url;
+  els.download.hidden = !detail.download_url;
+  els.favorite.textContent = favoriteLabel(detail.favorited === true);
+  els.favorite.hidden = false;
+}
+
+/** 弹窗骨架：页面只放一个空的 `<dialog id="detail-dialog">`，内容与行为都归本模块。 */
+export function buildDetailContent(dialog, doc = globalThis.document) {
+  dialog.replaceChildren();
+
+  const title = doc.createElement('h2');
+  title.textContent = '图片详情';
+
+  const status = doc.createElement('p');
+  status.className = 'muted';
+
+  const img = doc.createElement('img');
+  img.className = 'detail-image';
+  img.alt = '图片详情';
+  img.hidden = true;
+
+  const meta = doc.createElement('dl');
+  meta.className = 'detail-meta';
+
+  const actions = doc.createElement('div');
+  actions.className = 'detail-actions';
+
+  const download = doc.createElement('a');
+  download.textContent = '查看原图';
+  download.target = '_blank';
+  download.rel = 'noopener';
+
+  const favorite = doc.createElement('button');
+  favorite.type = 'button';
+
+  const reuse = doc.createElement('button');
+  reuse.type = 'button';
+  reuse.textContent = '复用参数';
+
+  const close = doc.createElement('button');
+  close.type = 'button';
+  close.textContent = '关闭';
+
+  actions.appendChild(download);
+  actions.appendChild(favorite);
+  actions.appendChild(reuse);
+  actions.appendChild(close);
+
+  dialog.appendChild(title);
+  dialog.appendChild(status);
+  dialog.appendChild(img);
+  dialog.appendChild(meta);
+  dialog.appendChild(actions);
+
+  return {
+    img: img,
+    meta: meta,
+    status: status,
+    download: download,
+    favorite: favorite,
+    reuse: reuse,
+    close: close,
+  };
+}
+
+/**
+ * 挂一个详情弹窗，返回 `{open, close, elements}`。
+ *
+ * `options.loadDetail(id)` / `options.setFavorite(id, next)` 由页面注入（api.js 的两个函数），
+ * `options.onReuse(detail)` 在弹窗关闭之后调用，`options.onFavoriteChanged(updated)` 供页面
+ * 刷新自己的列表。模块不直接 fetch，也不认识页面上的表单。
+ */
+export function mountDetailDialog(dialog, options) {
+  const doc = options.doc || globalThis.document;
+  const els = buildDetailContent(dialog, doc);
+  let current = null;
+  let favoriteBusy = false;
+
+  function close() {
+    if (typeof dialog.close === 'function') {
+      dialog.close();
+    }
+    dialog.open = false;
+  }
+
+  function openDialog() {
+    if (dialog.open === true) {
+      return;
+    }
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+    } else {
+      dialog.open = true;
+    }
+  }
+
+  function reset() {
+    current = null;
+    els.img.hidden = true;
+    els.img.src = '';
+    els.meta.replaceChildren();
+    els.download.hidden = true;
+    els.download.href = '';
+    els.favorite.hidden = true;
+    els.favorite.disabled = false;
+    els.reuse.disabled = true;
+    els.status.textContent = '';
+  }
+
+  async function open(id) {
+    reset();
+    els.status.textContent = '加载中…';
+    openDialog();
+    try {
+      const detail = await options.loadDetail(id);
+      current = detail;
+      renderDetail(detail, els, doc);
+      els.reuse.disabled = false;
+      els.status.textContent = '';
+    } catch (err) {
+      els.status.textContent = err && err.status === 410
+        ? '这张图已过期，无法查看详情。'
+        : '详情加载失败，请稍后再试。';
+    }
+  }
+
+  els.close.addEventListener('click', close);
+
+  // 详情取到了、但原图在打开弹窗的过程中被清理：不留一个坏图标（与卡片同一降级口径）。
+  els.img.addEventListener('error', function () {
+    if (!current) {
+      return;
+    }
+    els.img.hidden = true;
+    els.status.textContent = '图片已不可用（可能已过期）。';
+  });
+
+  els.favorite.addEventListener('click', async function () {
+    if (!current || favoriteBusy) {
+      return;
+    }
+    const detail = current;
+    favoriteBusy = true;
+    els.favorite.disabled = true;
+    try {
+      // 唯一开关：新状态由 gallery.js 判定，不在这里写 `!favorited`。
+      const next = toggleFavorite(detail.favorited === true);
+      const updated = await options.setFavorite(detail.id, next);
+      detail.favorited = updated.favorited === true;
+      els.favorite.textContent = favoriteLabel(detail.favorited);
+      if (options.onFavoriteChanged) {
+        options.onFavoriteChanged(updated);
+      }
+    } catch (err) {
+      els.status.textContent = err && err.status === 410
+        ? '这张图已过期，无法收藏。'
+        : '收藏失败，请稍后再试。';
+    } finally {
+      favoriteBusy = false;
+      els.favorite.disabled = false;
+    }
+  });
+
+  els.reuse.addEventListener('click', function () {
+    if (!current) {
+      return;
+    }
+    const detail = current;
+    // AC：关弹窗 → 再切高级模式并回填（页面负责后两步）。
+    close();
+    if (options.onReuse) {
+      options.onReuse(detail);
+    }
+  });
+
+  return { open: open, close: close, elements: els };
+}
+
+/** 地址栏里的 `?reuse=<id>`：只认正整数图片 id，其余一律当作没有。 */
+export function reuseImageId(search) {
+  const raw = new URLSearchParams(search || '').get('reuse');
+  if (raw === null || !/^\d+$/.test(raw)) {
+    return null;
+  }
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}

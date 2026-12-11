@@ -8,6 +8,7 @@ from app.models.api import (
     AdminUserInfo,
     ErrorInfo,
     ImageCardInfo,
+    ImageDetailInfo,
     ImageInfo,
     MessageInfo,
     RewrittenPromptsInfo,
@@ -16,7 +17,7 @@ from app.models.api import (
 )
 from app.services.accounts import Account
 from app.services.admin import AdminUser
-from app.services.images import ImageSummary
+from app.services.images import ImageDetail, ImageSummary
 from app.services.messages import MessageItem
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
@@ -25,6 +26,7 @@ from app.services.queue import ImageRecord, QueuePosition, Task
 Role = Literal["user", "admin"]
 Status = Literal["active", "frozen"]
 MessageKind = Literal["frozen", "unfrozen"]
+Mode = Literal["normal", "advanced"]
 
 # 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。
 CENSORED_IMAGE_URL = "/censored.jpg"
@@ -78,6 +80,33 @@ def image_card_info(image: ImageSummary) -> ImageCardInfo:
         width=image.width,
         height=image.height,
         model_name=image.model_name,
+    )
+
+
+def image_detail_info(image: ImageDetail) -> ImageDetailInfo:
+    """详情弹窗的一张图 → 对外字段。URL 与取图端点同源，不另拼一套（#52）。"""
+
+    url, download_url = image_urls(image.id)
+    return ImageDetailInfo(
+        id=image.id,
+        url=url,
+        download_url=download_url,
+        created_at=image.created_at,
+        favorited=image.favorited,
+        width=image.width,
+        height=image.height,
+        model=image.model,
+        model_name=image.model_name,
+        prompt=image.positive_prompt,
+        negative_prompt=image.negative_prompt,
+        steps=image.steps,
+        cfg=image.cfg,
+        sampler=image.sampler,
+        scheduler=image.scheduler,
+        denoise=image.denoise,
+        seed=image.seed,
+        # `mode` 受库里的 CHECK 约束，cast 只是把"已经校验过"告诉类型检查器。
+        mode=cast(Mode, image.mode),
     )
 
 

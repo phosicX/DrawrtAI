@@ -3,7 +3,8 @@
 // 只做视图与"点一下应该变成什么"的判定，不自己拼取图地址、不碰 innerHTML：
 // 卡片字段全部来自后端列表（url / download_url / created_at / 尺寸 / 收藏状态），
 // 收藏开关只有 `toggleFavorite` + `favoriteLabel` 这一份实现（历史与收藏页共用，
-// #52 的详情页也复用它）。抽成模块是为了 tests/test_static_js.py 能用 node 真跑（#20/#47）。
+// #52 的详情弹窗也复用它）；详情入口的判定与按钮同理只有 `canOpenDetail` + `detailButton`。
+// 抽成模块是为了 tests/test_static_js.py 能用 node 真跑（#20/#47）。
 
 import { formatTime } from './format.js';
 
@@ -15,6 +16,28 @@ export function toggleFavorite(favorited) {
 /** 收藏按钮文案也只有一个来源，历史与收藏页不会各写一套。 */
 export function favoriteLabel(favorited) {
   return favorited ? '取消收藏' : '收藏';
+}
+
+/**
+ * 详情入口的唯一判定（#52）：必须真的落过库（有 id），且不是命中审核的占位图。
+ * 任务结果页里被拦的图 `id=null`、`blocked=true`，两种判据都指向"没有入口"。
+ */
+export function canOpenDetail(image) {
+  if (!image || image.blocked === true) {
+    return false;
+  }
+  return image.id !== null && image.id !== undefined;
+}
+
+/** 「查看详情」按钮的唯一构造：历史 / 收藏 / 结果页都从这张卡片打开同一个弹窗。 */
+export function detailButton(doc, imageId, onDetail) {
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.textContent = '查看详情';
+  button.addEventListener('click', function () {
+    onDetail(imageId);
+  });
+  return button;
 }
 
 /** 删除确认的固定文案：用户必须知道收藏会一起没（不是只删这一页的卡片）。 */
@@ -74,20 +97,34 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
     img.alt = view.alt;
     img.loading = 'lazy';
 
+    // AC 是"点任意一张图打开详情"：图本身可点，同时保留显式的「查看详情」按钮。
+    const openable = Boolean(actions.onDetail) && canOpenDetail(view);
+    if (openable) {
+      img.className = 'detail-trigger';
+      img.title = '点击查看详情';
+      img.addEventListener('click', function () {
+        actions.onDetail(view.id);
+      });
+    }
+
     const notice = doc.createElement('p');
     notice.textContent = '图片已过期或不可用';
     notice.hidden = true;
     let download = null;
     let favorite = null;
+    let detail = null;
     img.addEventListener('error', function () {
       img.hidden = true;
       notice.hidden = false;
-      // 取不到的图也不该留一个会 410 的下载 / 收藏入口。
+      // 取不到的图也不该留一个会 410 的下载 / 收藏 / 详情入口。
       if (download) {
         download.hidden = true;
       }
       if (favorite) {
         favorite.hidden = true;
+      }
+      if (detail) {
+        detail.hidden = true;
       }
     });
 
@@ -110,6 +147,11 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
     figure.appendChild(caption);
     figure.appendChild(download);
     figure.appendChild(favorite);
+    // 详情入口（#52）：历史与收藏打开同一个弹窗；没有 id 的图不给入口（防一个空弹窗）。
+    if (openable) {
+      detail = detailButton(doc, view.id, actions.onDetail);
+      figure.appendChild(detail);
+    }
     // 删除只在调用方给了 handler 时出现：票面（#50）只要求历史有删除，收藏页保持"下载 / 取消收藏"。
     if (actions.onDelete) {
       const remove = doc.createElement('button');

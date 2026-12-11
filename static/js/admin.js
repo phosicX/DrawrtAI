@@ -7,7 +7,7 @@
 
 import { formatTime } from './format.js';
 
-// 时间格式只有一份实现（#50 起放在 format.js）；这里转出去，页面与测试仍从 admin.js 取。
+// 时间格式只有一份实现（#50 起放在 format.js）；这里转出去，测试仍从 admin.js 取。
 export { formatTime };
 
 export const FREEZE_REASON_MAX_CHARS = 200;
@@ -35,8 +35,6 @@ export function canModerate(selfId, user) {
 export function statusLabel(user) {
   return user && user.status === 'frozen' ? '已冻结' : '正常';
 }
-
-/** 后端时间统一是 naive UTC（ADR-0006 §5）：实现见 format.js，管理页与用户页同一口径。 */
 
 function cell(doc, text) {
   const td = doc.createElement('td');

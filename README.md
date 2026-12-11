@@ -161,6 +161,7 @@ scripts/
   demo.ps1           起服务 → 预热 → 冒烟，失败即停
   gen_schema.py      从模型生成 db/schema.sql 的建表段（v0.2）
   init_dev_db.py     造一份本地 SQLite 开发库，让没有 MySQL 的机器也能起服务（v0.2）
+  reset_dev_data.py  清空开发库的图片 / 消息 / 会话，默认保留账号、默认 dry-run（v0.2）
   create_admin.py    建管理员账号（v0.2）
   verify/            四个 ComfyUI-Nudenet 验证脚本
 assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）
@@ -170,7 +171,7 @@ db/                  schema.sql（建库建表，人工执行）+ migrations/NNN
 
 校验脚本的参数化说明见 [`scripts/verify/README.md`](scripts/verify/README.md)。
 
-## 已知限制（v0.1 骨架阶段）
+## 已知限制（v0.2）
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片与元数据落库（`image` 表）、文件按 id 落在 `var/`
   （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与墓碑（ADR-0006 §5）已接上：

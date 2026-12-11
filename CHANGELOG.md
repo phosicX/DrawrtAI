@@ -26,8 +26,8 @@ ADR：[`docs/adr/0006-accounts-and-mysql.md`](docs/adr/0006-accounts-and-mysql.m
 ### 开发者体验
 
 - `scripts/init_dev_db.py`（#55）：没有 MySQL 的机器也能造一份本地 SQLite 开发库把页面点起来。
-- `scripts/reset_dev_data.py`：清空开发库的图片 / 消息 / 会话（默认保留账号，默认 dry-run）。
-- `scripts/gen_schema.py`：从模型生成建库 SQL 的生成段。
+- `scripts/reset_dev_data.py`（#65）：清空开发库的图片 / 消息 / 会话（默认保留账号，默认 dry-run）。
+- `scripts/gen_schema.py`（#46）：从模型生成建库 SQL 的生成段。
 
 ### 变更
 
@@ -38,5 +38,24 @@ ADR：[`docs/adr/0006-accounts-and-mysql.md`](docs/adr/0006-accounts-and-mysql.m
 
 ## [v0.1.0] — 2026-12-09
 
-文生图跑通：普通 / 高级模式、串行队列、L1 文本闸 + L2 图像闸、CENSORED 占位图、ComfyUI 侧产物清理。
+文生图跑通：普通 / 高级模式、串行队列、L1 + L2 双闸、CENSORED 占位图、ComfyUI 侧产物清理。
+
+### 新增
+
+- **骨架与契约**（#11）：`app/` 分层、假 ComfyUI 服务、`docs/api.md` 契约、CI 四道门。
+- **最小出图链路**（#2）：提交 → 轮询 → 取图；模型清单驱动的选择器（#3）。
+- **高级模式参数面板**（#5）：模型、正负提示词、种子、步数、CFG、采样器、调度器、降噪、数量。
+- **队列语义**（#8）：单 worker 串行，`queue_position` + `estimated_wait_s`，满员 `429 E_QUEUE_FULL`。
+- **一次多图**（#9）：`count` 1–4，一次 ComfyUI 调用出完。
+- **L1 文本闸**（#6）：本地规则 + 云端纯文本复核，命中即 `422 E_BLOCKED_TEXT`；negative 语义见 #27 修订。
+- **L2 图像闸**（#2 / #14 / #15）：读 `nudenet_verdict` 判定，命中**不下载、不落盘**，展示位指向 `/censored.jpg`。
+- **展示图与下载图**（#4）：展示用 WEBP、下载用 PNG 原件。
+- **提示词改写与强制负向词**（#7）：普通模式白话 → 提示词，服务端追加强制 negative。
+- **产物清理、真机冒烟与演示脚本**（#10）：任务终态清 ComfyUI 侧产物，`demo.ps1` 一键起服务 → 预热 → 冒烟。
+- **工作流模板结构校验**（#13）：启动时 dry-run build，模板坏了拒绝启动。
+
+### 变更
+
+- **错误码**：内部错误统一兜底 `E_COMFY_DOWN`，不新增 `E_INTERNAL`（#16，ADR-0004）。
+
 审核红线的取舍见 [`docs/adr/0002-moderation-gates.md`](docs/adr/0002-moderation-gates.md)。

@@ -4,10 +4,12 @@
 所以「把所有图的 src 覆盖成占位图」这种回归（#14 的失效形态）它是绿的。这里把渲染逻辑
 放进可导入的模块，由 node 配一个假 document 真执行一遍，再断言**产出的 src**。
 
-同一套做法覆盖八个模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
+同一套做法覆盖每个可测模块：`results.js`（图片卡片，转义与占位图）、`queue.js`
 （排队文案与终态判定，#8）、`form.js`（高级模式提交体与本地校验，#5）、
 `prompt.js`（普通模式的改写结果只读展示，#7）、`task_link.js`（刷新后按任务号恢复，#35）
-与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项）、`api.js`（错误体映射，#47）。
+与 v0.2 的 `auth.js`（邮箱/密码/昵称的本地口径）、`nav.js`（导航项）、`api.js`（错误体映射，#47）、
+`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）与 `gallery.js`
+（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -1198,6 +1200,13 @@ process.stdout.write(JSON.stringify({
   clicks: clicks,
   labels: [gallery.favoriteLabel(false), gallery.favoriteLabel(true)],
   toggles: [gallery.toggleFavorite(false), gallery.toggleFavorite(true)],
+  // pendingReset 的合并：加载中连点「加载更多」（append + append）必须仍是 append。
+  merges: [
+    gallery.mergePendingReset(false, false),
+    gallery.mergePendingReset(false, true),
+    gallery.mergePendingReset(true, false),
+    gallery.mergePendingReset(true, true),
+  ],
   empty: [
     gallery.emptyMessage('history', false),
     gallery.emptyMessage('history', true),
@@ -1314,7 +1323,20 @@ def test_space_page_renders_history_and_favorites_through_the_gallery_module() -
     assert "emptyMessage(state.scope, account !== null)" in text
     # 删除只在历史里出现：收藏页保持票面的"下载 / 取消收藏"。
     assert "state.scope === 'history'" in text
+    # 复审 blocker 1：加载中禁用「加载更多」，补跑按调用方意图而不是硬编码重拉第一页。
+    assert "state.moreEl.disabled = state.loading" in text
+    assert "loadGallery(state, resetNext)" in text
     # 与主页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
     assert "img.src" not in text
     assert "/images/" not in text
     assert "innerHTML" not in text
+
+
+@requires_node
+def test_a_second_load_more_while_loading_still_pages_forward(tmp_path: Path) -> None:
+    """复审 blocker 1：连点两次「加载更多」时，补跑的那轮不能变成"重拉第一页"。"""
+
+    rendered = _gallery([], tmp_path)
+
+    # (pending, 新请求) → 是否重载：append+append 仍是 append；任何一次 reset 都保留 reset。
+    assert rendered["merges"] == [False, True, True, True]

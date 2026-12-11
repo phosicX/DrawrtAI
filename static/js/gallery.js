@@ -33,6 +33,16 @@ export function emptyMessage(scope, signedIn) {
   return '还没有图片：回主页生成一张吧。';
 }
 
+/**
+ * 加载中被再次请求时的合并规则（#50 复审 blocker 1）。
+ *
+ * 页面的 `loadGallery` 只允许一个请求在飞；新请求排队到本轮结束后补跑。补跑必须保留
+ * 调用方原本的意图：任何一次是 reset 才重拉第一页，否则（连点「加载更多」）接着翻页。
+ */
+export function mergePendingReset(pendingReset, reset) {
+  return Boolean(pendingReset) || Boolean(reset);
+}
+
 /** 一张列表图片 → DOM 需要的字段。URL 原样用后端给的，页面不自己拼。 */
 export function cardView(image) {
   const size = image.width + '×' + image.height;

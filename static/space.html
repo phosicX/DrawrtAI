@@ -79,7 +79,7 @@
     import { renderNav } from '/js/nav.js';
     import { nicknameProblem, passwordProblem } from '/js/auth.js';
     import {
-      renderGallery, emptyMessage, deleteConfirmText
+      renderGallery, emptyMessage, deleteConfirmText, mergePendingReset
     } from '/js/gallery.js';
 
     const navEl = document.getElementById('site-nav');
@@ -122,6 +122,8 @@
         exhausted: false,
         loading: false,
         pending: false,
+        // 补跑的那一轮是"重载第一页"还是"接着翻页"：连点「加载更多」不能退化成重拉第一页。
+        pendingReset: false,
         error: '',
         el: document.getElementById(scope + '-gallery'),
         statusEl: document.getElementById(scope + '-status'),
@@ -145,6 +147,8 @@
       const hasImages = state.images.length > 0;
       // 卡片被删光时仍要能翻到更早的页：只有"确实没有下一页"才收起按钮。
       state.moreEl.hidden = state.exhausted || (state.cursor === null && !state.loading);
+      // 加载中禁用：连点两次会把第一页的结果当成第二次请求，列表跳回第一页（#50 复审 blocker 1）。
+      state.moreEl.disabled = state.loading;
       if (state.error) {
         state.statusEl.textContent = state.error;
       } else if (state.loading) {
@@ -159,7 +163,9 @@
     async function loadGallery(state, reset) {
       if (state.loading) {
         // 正在加载时又来了新请求（例如刚收藏就切页）：本轮结束后补一次，不能把请求丢掉。
+        // 补跑保留调用方原本的意图：reset 才是重拉第一页，append 仍接着当前游标翻。
         state.pending = true;
+        state.pendingReset = mergePendingReset(state.pendingReset, reset);
         return;
       }
       state.loading = true;
@@ -190,8 +196,10 @@
         state.loading = false;
         paint(state);
         if (state.pending) {
+          const resetNext = state.pendingReset;
           state.pending = false;
-          loadGallery(state, true);
+          state.pendingReset = false;
+          loadGallery(state, resetNext);
         }
       }
     }

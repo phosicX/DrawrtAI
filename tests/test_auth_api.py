@@ -1,4 +1,4 @@
-"""账号与会话的契约测试（#47，ADR-0006 §2/§3/§6）。
+﻿"""账号与会话的契约测试（#47，ADR-0006 §2/§3/§6）。
 
 守住的点：注册/登录/登出/me 的稳定错误码、cookie 属性、7 天滑动、改密码撤销其它会话、
 冻结账号只能读、登录限流，以及"生成需要登录"这条 v0.2 的入口闸。
@@ -7,16 +7,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from app.core.clock import FrozenClock
 from app.core.config import Settings
-from app.db.models import AppUser, UserSession
-from tests.helpers import TEST_EMAIL, TEST_PASSWORD, make_client
+from app.db.models import UserSession
+from tests.helpers import TEST_EMAIL, TEST_PASSWORD, freeze_user, make_client
 
 
 def _error_code(response) -> str:
@@ -27,23 +27,6 @@ def _user(client: TestClient) -> dict:
     response = client.get("/api/auth/me")
     assert response.status_code == 200, response.text
     return dict(response.json()["user"])
-
-
-def _freeze(client: TestClient, email: str) -> None:
-    """测试里没有 admin 端点（#51），直接改库把账号冻结。"""
-
-    database = client.app.state.runtime.db
-    with database.session_factory() as session:
-        session.execute(
-            update(AppUser)
-            .where(AppUser.email == email)
-            .values(
-                status="frozen",
-                frozen_reason="测试冻结",
-                frozen_at=datetime.now(UTC).replace(tzinfo=None),
-            )
-        )
-        session.commit()
 
 
 def test_register_logs_in_and_sets_the_session_cookie(anon_client: TestClient) -> None:
@@ -202,7 +185,7 @@ def test_nickname_can_be_updated_and_is_trimmed(client: TestClient) -> None:
 
 def test_frozen_account_can_read_but_not_write(settings: Settings) -> None:
     with make_client(settings) as client:
-        _freeze(client, TEST_EMAIL)
+        freeze_user(client, TEST_EMAIL)
         # 还能登录、还能看自己与历史。
         assert client.get("/api/auth/me").status_code == 200
         assert client.get("/api/auth/me").json()["user"]["status"] == "frozen"

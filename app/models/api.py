@@ -301,6 +301,17 @@ class PasswordChange(BaseModel):
     new_password: str = Field(min_length=1, max_length=256)
 
 
+class AccountDeletion(BaseModel):
+    """注销账号：重输密码 + 输入确认词「删除」（ADR-0006 §5）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=256, description="重输当前密码")
+    confirmation: str = Field(
+        min_length=1, max_length=16, description="确认词，必须原样输入「删除」"
+    )
+
+
 class ModelTypeInfo(BaseModel):
     """一个模型家族：共享分辨率白名单，内部若干模型。"""
 

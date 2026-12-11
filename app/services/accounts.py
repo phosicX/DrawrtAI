@@ -20,7 +20,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 import bcrypt
 from sqlalchemy import delete, select
@@ -50,7 +50,19 @@ SESSION_TTL = timedelta(days=7)
 #: token 随机字节数；base64url 后 43 个字符，cookie 里就是这个串。
 TOKEN_BYTES = 32
 
+#: 注销的确认词：用户必须原样输入它（ADR-0006 §5）。
+DELETE_CONFIRMATION = "删除"
+
 logger = logging.getLogger("drawrtai")
+
+
+class OwnedImages(Protocol):
+    """注销账号时要清掉的图片（行 + 文件）；`ImageLibrary` 满足它。
+
+    账号服务不自己写 `image` 表：删图归 `ImageLibrary`，它才是那张表的所有者。
+    """
+
+    def delete_all_for_owner(self, owner_id: int) -> int: ...
 
 
 class CookieKwargs(TypedDict):
@@ -176,12 +188,15 @@ class Accounts:
         bcrypt_rounds: int = 12,
         session_ttl: timedelta = SESSION_TTL,
         cleanup_interval_s: float = 300.0,
+        images: OwnedImages,
     ) -> None:
         self._db = db
         self._clock = clock
         self._rounds = bcrypt_rounds
         self._ttl = session_ttl
         self._cleanup_interval_s = cleanup_interval_s
+        # 注销要连图片行与文件一起销毁（#49）；只依赖"清掉这个用户名下全部图片"这一个能力。
+        self._images = images
         # 限流状态：键是 (ip, 小写邮箱)，值是窗口内的失败时刻。进程内、不落库。
         self._failures: dict[tuple[str, str], deque[datetime]] = {}
         self._failure_lock = threading.Lock()
@@ -389,6 +404,36 @@ class Accounts:
                 )
             )
             session.commit()
+
+    # ---- 注销 -------------------------------------------------------------
+
+    def delete_account(self, user_id: int, *, password: str, confirmation: str) -> None:
+        """注销 = 硬删除：用户行、图片行与文件、会话、消息一起没（ADR-0006 §5）。
+
+        用户明确要求销毁，所以**不做墓碑**。顺序是「先验密码 → 再删图片（行 + 文件）
+        → 最后删用户行」：图片行会随用户行级联消失，之后再想删文件就找不到 id 了。
+        冻结账号也能注销：不能把人永久困在账号里（ADR-0006 §6）。
+        """
+
+        if confirmation.strip() != DELETE_CONFIRMATION:
+            raise ApiError(
+                ErrorCode.E_BAD_REQUEST, f"请输入「{DELETE_CONFIRMATION}」以确认注销"
+            )
+        self._require_password(user_id, password)
+        self._images.delete_all_for_owner(user_id)
+        with self._db.session_factory() as session:
+            user = session.get(AppUser, user_id)
+            if user is not None:  # 并发注销时可能已经被删掉：结果一样，算成功。
+                session.delete(user)
+                session.commit()
+
+    def _require_password(self, user_id: int, password: str) -> None:
+        with self._db.session_factory() as session:
+            user = session.get(AppUser, user_id)
+            if user is None:
+                raise ApiError(ErrorCode.E_AUTH_REQUIRED)
+            if not verify_password(password, user.password_hash):
+                raise ApiError(ErrorCode.E_LOGIN_FAILED, "密码不正确")
 
     # ---- 登录限流 -------------------------------------------------------------
 

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from app.core.config import Settings
 from app.core.logging import setup_logging
 from app.db.engine import Database
@@ -41,16 +43,24 @@ class Runtime:
         )
         # v0.2：数据库句柄。构造不连接；`start()` 里才校验"连得上 + 表在"（ADR-0006 §1）。
         self.db = Database(settings)
-        # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程。
+        # v0.2 图片文件（#48）：按 id 拼路径，转码 / 删除 / 清理都从这里走。
+        self.images = ImageStore(settings)
+        # v0.2 图片归属与生命周期（#48、#49）：`image` 表 + 按 id 取图 + 保留期清理。
+        self.image_library = ImageLibrary(
+            self.db,
+            self.images,
+            settings.clock,
+            retention=timedelta(days=settings.image_retention_days),
+            cleanup_interval_s=settings.image_cleanup_interval_s,
+        )
+        # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程；注销时由它清图片。
         self.accounts = Accounts(
             self.db,
             settings.clock,
             bcrypt_rounds=settings.bcrypt_rounds,
             cleanup_interval_s=settings.session_cleanup_interval_s,
+            images=self.image_library,
         )
-        self.images = ImageStore(settings)
-        # v0.2 图片归属（#48）：`image` 表 + 按 id 取图。行与文件同生共死，见 `services/images.py`。
-        self.image_library = ImageLibrary(self.db, self.images, settings.clock)
         self.tasks = TaskService(
             settings,
             self.comfy,
@@ -65,12 +75,15 @@ class Runtime:
         setup_logging()
         # 数据库先于一切后台线程：缺库/缺表时立刻拒绝启动，不启动 worker 与清理线程。
         self.db.start()
+        # 图片清理线程第一件事是清无主文件：必须在 worker 开始写文件之前跑完。
+        self.image_library.start()
         self.accounts.start()
         self._validate_workflow_templates()
         self.tasks.start()
 
     def stop(self) -> None:
         self.tasks.stop()
+        self.image_library.stop()
         self.accounts.stop()
         self.db.stop()
 

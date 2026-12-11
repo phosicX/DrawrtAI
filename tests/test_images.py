@@ -1,4 +1,4 @@
-"""#48 图片落库与归属：按 id 取图（只认属主）、展示图懒转码、行与文件同生共死。
+﻿"""#48 图片落库与归属：按 id 取图（只认属主）、展示图懒转码、行与文件同生共死。
 
 全部在 HTTP 接缝上测（页面拿到的字节与状态码），另有一处直接查 `image` 表：
 "一行记录带元数据"没有读接口（图片详情是 #52），只有库是它的观察面。
@@ -14,29 +14,14 @@ from PIL import Image
 
 from app.core.config import Settings
 from app.services import images as images_module
-from tests.fake_comfy import HIT_PARTIAL, SUCCESS, VERDICT_MISSING, FakeComfyServer
-from tests.helpers import image_rows, make_client, wait_for_terminal
-
-
-def _run_task(
-    client: TestClient, fake_comfy: FakeComfyServer, *, scenario: str = SUCCESS, **payload: Any
-) -> dict[str, Any]:
-    fake_comfy.fake.reset(scenario)
-    body: dict[str, Any] = {"prompt": "a cat reading a book in a library", "count": 1}
-    body.update(payload)
-    response = client.post("/api/generate", json=body)
-    assert response.status_code == 202, response.text
-    task = wait_for_terminal(client, response.json()["task_id"])
-    assert task["status"] in {"completed", "blocked"}, task
-    return task
-
-
-def _original(settings: Settings, image_id: int) -> Path:
-    return settings.data_dir / "images" / f"{image_id}.png"
-
-
-def _cached(settings: Settings, image_id: int) -> Path:
-    return settings.data_dir / "cache" / f"{image_id}.webp"
+from tests.fake_comfy import HIT_PARTIAL, VERDICT_MISSING, FakeComfyServer
+from tests.helpers import (
+    generate_task,
+    image_display_path,
+    image_original_path,
+    image_rows,
+    make_client,
+)
 
 
 def _rows(client: TestClient) -> list[dict[str, Any]]:
@@ -54,10 +39,10 @@ def _me(client: TestClient) -> dict[str, Any]:
 def test_display_image_is_webp_and_leaves_the_png_original_alone(
     client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
 ) -> None:
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     image_id = task["images"][0]["id"]
     assert isinstance(image_id, int)
-    original = _original(settings, image_id)
+    original = image_original_path(settings, image_id)
     before = original.read_bytes()
 
     response = client.get(task["images"][0]["url"])
@@ -70,7 +55,7 @@ def test_display_image_is_webp_and_leaves_the_png_original_alone(
     assert original.read_bytes() == before
     assert original.read_bytes().startswith(b"\x89PNG")
 
-    cached = _cached(settings, image_id)
+    cached = image_display_path(settings, image_id)
     assert cached.is_file()
     with Image.open(cached) as image:
         assert image.format == "WEBP"
@@ -83,10 +68,10 @@ def test_second_request_reuses_the_cache(
     settings: Settings,
     monkeypatch: Any,
 ) -> None:
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     image_id = task["images"][0]["id"]
     # 落库时就预热过展示图；删掉它再验"第一次重建、第二次命中"。
-    _cached(settings, image_id).unlink()
+    image_display_path(settings, image_id).unlink()
     transcodes: list[Path] = []
     real = images_module._transcode_to_webp
 
@@ -97,11 +82,11 @@ def test_second_request_reuses_the_cache(
     monkeypatch.setattr(images_module, "_transcode_to_webp", spy)
 
     first = client.get(task["images"][0]["url"])
-    webp = _cached(settings, image_id)
+    webp = image_display_path(settings, image_id)
     stamp = webp.stat().st_mtime_ns
     second = client.get(task["images"][0]["url"])
 
-    assert transcodes == [_original(settings, image_id)]
+    assert transcodes == [image_original_path(settings, image_id)]
     assert second.content == first.content
     assert webp.stat().st_mtime_ns == stamp  # 第二次没有重写缓存
 
@@ -111,11 +96,11 @@ def test_each_image_gets_its_own_original_and_display_copy(
 ) -> None:
     """AC：通过审核的图 = 一行 + PNG 原件 + WEBP 展示图（落库时就把展示图物化出来）。"""
 
-    task = _run_task(client, fake_comfy, count=3)
+    task = generate_task(client, fake_comfy, count=3)
 
     for image in task["images"]:
-        assert _original(settings, image["id"]).is_file()
-        assert _cached(settings, image["id"]).is_file()
+        assert image_original_path(settings, image["id"]).is_file()
+        assert image_display_path(settings, image["id"]).is_file()
         assert client.get(image["url"]).status_code == 200
 
 
@@ -124,7 +109,7 @@ def test_clean_image_is_stored_as_a_row_with_the_metadata_it_was_generated_with(
 ) -> None:
     """AC：通过审核的图 → 一行记录（元数据 + 任务号 + 序号），负向词只存用户可见的那份。"""
 
-    task = _run_task(
+    task = generate_task(
         client,
         fake_comfy,
         mode="advanced",
@@ -162,8 +147,8 @@ def test_clean_image_is_stored_as_a_row_with_the_metadata_it_was_generated_with(
     assert row["negative_prompt"] == "low quality"
     assert "nsfw" not in row["negative_prompt"]
     # AC：行、PNG 原件与 WEBP 展示图一次生成就都在。
-    assert _original(settings, image_id).is_file()
-    assert _cached(settings, image_id).is_file()
+    assert image_original_path(settings, image_id).is_file()
+    assert image_display_path(settings, image_id).is_file()
 
 
 def test_blocked_image_has_no_row_no_file_and_no_id(
@@ -171,7 +156,9 @@ def test_blocked_image_has_no_row_no_file_and_no_id(
 ) -> None:
     """AC：被拦的图不落库、不落盘，任务响应里 `id` 为 `null`。"""
 
-    task = _run_task(client, fake_comfy, scenario=HIT_PARTIAL, count=4)
+    task = generate_task(
+        client, fake_comfy, scenario=HIT_PARTIAL, count=4, expected_status="blocked"
+    )
 
     assert task["status"] == "blocked"
     assert [image["ordinal"] for image in task["images"]] == [0, 1, 2, 3]
@@ -197,9 +184,9 @@ def test_missing_original_is_gone_for_display_and_download(
 ) -> None:
     """行还在但文件没了（本机清理 / 手工删除）→ 410，不是 404、也不是 500。"""
 
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     image = task["images"][0]
-    _original(settings, image["id"]).unlink()
+    image_original_path(settings, image["id"]).unlink()
 
     for suffix in ("", "/download"):
         response = client.get(image["url"] + suffix)
@@ -213,7 +200,7 @@ def test_other_users_image_is_not_found(
 ) -> None:
     """AC：别人的图与不存在的图统一 404（防枚举，ADR-0006 §4）。"""
 
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     image = task["images"][0]
 
     with make_client(settings, email="intruder@example.com") as other:
@@ -252,10 +239,10 @@ def test_original_removed_mid_transcode_is_gone_not_an_internal_error(
     这条守住 AGENTS §5 的"不许裸抛 500"：真实竞态窗口很小，只能靠注入复现。
     """
 
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     image = task["images"][0]
     # 预热过的展示图先删掉：只有在需要重建缓存时才会碰原件，竞态窗口也在这里。
-    _cached(settings, image["id"]).unlink()
+    image_display_path(settings, image["id"]).unlink()
     real = images_module._transcode_to_webp
 
     def vanish_then_transcode(png: Path, dest: Path) -> None:
@@ -274,9 +261,9 @@ def test_transcode_failure_is_comfy_down(
 ) -> None:
     """本机转码失败（坏文件 / IO 错误）→ 503 E_COMFY_DOWN（八码里没有内部错误，ADR-0004）。"""
 
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     # 展示图在落库时预热过；删掉缓存才会触发转码（失败路径正是它）。
-    _cached(settings, task["images"][0]["id"]).unlink()
+    image_display_path(settings, task["images"][0]["id"]).unlink()
 
     def boom(_png: Path, _dest: Path) -> None:
         raise OSError("disk on fire")
@@ -292,13 +279,13 @@ def test_transcode_failure_is_comfy_down(
 def test_download_is_the_png_original_named_after_the_image_id(
     client: TestClient, fake_comfy: FakeComfyServer, settings: Settings
 ) -> None:
-    task = _run_task(client, fake_comfy)
+    task = generate_task(client, fake_comfy)
     image = task["images"][0]
     response = client.get(image["url"] + "/download")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
-    assert response.content == _original(settings, image["id"]).read_bytes()
+    assert response.content == image_original_path(settings, image["id"]).read_bytes()
     assert response.content.startswith(b"\x89PNG")
     assert "attachment" in response.headers["content-disposition"]
     assert f'drawrtai-{image["id"]}.png' in response.headers["content-disposition"]
@@ -309,10 +296,14 @@ def test_a_failed_batch_writes_no_rows_and_no_files(
 ) -> None:
     """判定拿不到就一张都不放行（ADR-0002）：行与文件都不能留下。"""
 
-    fake_comfy.fake.reset(VERDICT_MISSING)
-    submitted = client.post("/api/generate", json={"prompt": "a cat", "count": 2})
-    assert submitted.status_code == 202, submitted.text
-    task = wait_for_terminal(client, submitted.json()["task_id"])
+    task = generate_task(
+        client,
+        fake_comfy,
+        scenario=VERDICT_MISSING,
+        count=2,
+        prompt="a cat",
+        expected_status="failed",
+    )
 
     assert task["status"] == "failed"
     assert _rows(client) == []

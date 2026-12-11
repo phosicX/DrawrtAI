@@ -6,14 +6,17 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import text, update
 
 from app.core.config import Settings
+from app.db.models import AppUser
 from app.main import create_app
+from tests.fake_comfy import SUCCESS
 
 TERMINAL = {"completed", "failed", "blocked"}
 
@@ -81,6 +84,58 @@ def image_rows(client: TestClient) -> list[dict[str, Any]]:
     with client.app.state.runtime.db.engine.connect() as connection:
         result = connection.execute(text("SELECT * FROM image ORDER BY ordinal, id"))
         return [dict(row._mapping) for row in result]
+
+
+def image_original_path(settings: Settings, image_id: int) -> Path:
+    """PNG 原件的磁盘路径（`var/images/<id>.png`）——与 `ImageStore` 的布局同源。"""
+
+    return settings.data_dir / "images" / f"{image_id}.png"
+
+
+def image_display_path(settings: Settings, image_id: int) -> Path:
+    """展示图的磁盘路径（`var/cache/<id>.webp`）。"""
+
+    return settings.data_dir / "cache" / f"{image_id}.webp"
+
+
+def generate_task(
+    client: TestClient,
+    fake_comfy: Any,
+    *,
+    scenario: str = SUCCESS,
+    count: int = 1,
+    expected_status: str | None = "completed",
+    prompt: str = "a cat reading a book in a library",
+    **payload: Any,
+) -> dict[str, Any]:
+    """跑一次生成到终态并返回任务响应。
+
+    默认断言 `completed`；命中审核的剧本用 `expected_status="blocked"`，只关心终态时传 `None`。
+    """
+
+    fake_comfy.fake.reset(scenario)
+    body: dict[str, Any] = {"prompt": prompt, "count": count}
+    body.update(payload)
+    response = client.post("/api/generate", json=body)
+    assert response.status_code == 202, response.text
+    task = wait_for_terminal(client, response.json()["task_id"])
+    if expected_status is not None:
+        assert task["status"] == expected_status, task
+    return task
+
+
+def freeze_user(
+    client: TestClient, email: str, *, frozen_at: datetime | None = None
+) -> None:
+    """测试里没有管理端点（#51）：直接改库把账号冻结。"""
+
+    with client.app.state.runtime.db.session_factory() as session:
+        session.execute(
+            update(AppUser)
+            .where(AppUser.email == email)
+            .values(status="frozen", frozen_reason="测试冻结", frozen_at=frozen_at)
+        )
+        session.commit()
 
 
 def authenticate(

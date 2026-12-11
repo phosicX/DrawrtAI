@@ -5,7 +5,16 @@
 1. **行与文件同生共死**：worker 先拿到 id 再按 id 落盘；落盘失败就回滚行并删掉已写的文件。
    命中审核的图既不建行也不落盘——没有 id，也就没有能取回来的入口（AGENTS §6）。
 2. **按 id 取图只认属主**：别人的图与不存在的图回同一种 404（`ImageNotFound`）；行还在但
-   文件没了才是 410（`ImageGone`）。路由只翻译异常，不自己判断归属。
+   已过保留期、或者文件没了才是 410（`ImageGone`）。路由只翻译异常，不自己判断归属。
+
+#49 起本模块还负责图片的**生命周期**（ADR-0006 §5）：
+
+- 未收藏的图从 `created_at` 起保留 `retention`（默认 7 天）；过期后取图立刻 410，
+  行留作**墓碑**——判定看行不看文件，所以墓碑窗口内恒为 410；
+- 清理（启动 + 周期）删文件并清空正负提示词；墓碑期满（2 倍保留期）再由清理线程整行硬删，
+  硬删之后 404（墓碑期里始终 410，不因清理线程跑到哪一步而变码）；
+- 用户显式删除（`delete`）= 立刻删行 + 文件，不做墓碑；
+- 启动时清掉 `var/` 里不在库的无主文件（v0.1 遗留 / `.part` 残片）。
 
 磁盘布局只在本模块拼：`var/images/<id>.png` 放 PNG 原件（下载图，也是 ComfyUI 给的字节），
 `var/cache/<id>.webp` 放展示图，首次请求时从原件转码，之后直接命中。派生文件与原件分开放，
@@ -20,12 +29,14 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image as PILImage
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
 
 from app.core.clock import Clock
 from app.core.config import Settings
@@ -35,6 +46,9 @@ from app.db.models import Image as ImageRow
 logger = logging.getLogger("drawrtai")
 
 WEBP_QUALITY = 80
+
+#: 墓碑期 = 保留期：过期后行再留一个保留期才硬删（ADR-0006 §5：满 7 天仍 410，满 14 天清理线程删行）。
+TOMBSTONE_FACTOR = 2
 
 
 class ImageNotFound(Exception):
@@ -112,6 +126,33 @@ class ImageStore:
             self.original_path(image_id).unlink(missing_ok=True)
             self.display_path(image_id).unlink(missing_ok=True)
 
+    def remove_orphans(self, known_ids: Container[int]) -> int:
+        """删掉磁盘上不在库里的文件（无属主）：返回删除个数。
+
+        只认 `<id>.png` / `<id>.webp` 且 id 在库里；其余一律算无主——包括 `.part` 残片
+        （上一次进程在改名前崩掉留下的半个文件）和 v0.1 遗留文件。只删文件，不删目录。
+        调用点只有启动清理：那时任务还没开始，不存在"正在写的文件"这种竞态。
+        """
+
+        removed = 0
+        with self._lock:
+            for directory, suffix in ((self._images_dir, ".png"), (self._cache_dir, ".webp")):
+                if not directory.is_dir():
+                    continue
+                for path in directory.iterdir():
+                    if not path.is_file():
+                        continue
+                    owned = (
+                        path.suffix == suffix
+                        and path.stem.isdigit()
+                        and int(path.stem) in known_ids
+                    )
+                    if owned:
+                        continue
+                    path.unlink(missing_ok=True)
+                    removed += 1
+        return removed
+
     # ---- 取用（路由）------------------------------------------------------
     def read_display(self, image_id: int) -> bytes:
         """展示图（WEBP）字节；缓存缺失或过期时从原件重建。"""
@@ -161,16 +202,62 @@ class ImageStore:
             partial.unlink(missing_ok=True)
 
 
+@dataclass(frozen=True, slots=True)
+class PurgeResult:
+    """一轮清理做了什么：`tombstoned` 清空提示词的行数，`removed` 整行硬删的行数。"""
+
+    tombstoned: int
+    removed: int
+
+
 class ImageLibrary:
-    """`image` 表 + `ImageStore`：worker 存图、路由取图都走这里。
+    """`image` 表 + `ImageStore`：worker 存图、路由取图、清理线程过期回收都走这里。
 
     线程安全边界与账号服务一致：每个方法各自开一个短事务会话，不跨请求持有。
     """
 
-    def __init__(self, db: Database, store: ImageStore, clock: Clock) -> None:
+    def __init__(
+        self,
+        db: Database,
+        store: ImageStore,
+        clock: Clock,
+        *,
+        retention: timedelta,
+        cleanup_interval_s: float = 300.0,
+    ) -> None:
         self._db = db
         self._store = store
         self._clock = clock
+        #: 未收藏的图从 `created_at` 起可被取回的固定时长（ADR-0006 §5）。
+        self._retention = retention
+        self._cleanup_interval_s = cleanup_interval_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---- 生命周期 ---------------------------------------------------------
+    def start(self) -> None:
+        """启动：先清无主文件、再清一次过期行，然后起周期清理线程（ADR-0006 §5）。"""
+
+        self.purge_orphans()
+        self.purge_expired()
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._cleanup_loop, name="image-cleanup", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=5)
+
+    def _cleanup_loop(self) -> None:
+        while not self._stop.wait(self._cleanup_interval_s):
+            try:
+                self.purge_expired()
+            except Exception:  # noqa: BLE001 - 清理线程不能因为一次 DB 抖动就死掉
+                logger.exception("image cleanup failed")
 
     # ---- 写入（worker）----------------------------------------------------
     def store_batch(self, items: Sequence[tuple[ImageMetadata, bytes]]) -> list[StoredImage]:
@@ -225,12 +312,165 @@ class ImageLibrary:
         return self._store.read_original(image_id)
 
     def _require_owner(self, image_id: int, owner_id: int) -> None:
-        """没有这一行、或者不是你的：同一种 `ImageNotFound`（防枚举，ADR-0006 §4）。"""
+        """没有这一行、或者不是你的：同一种 `ImageNotFound`（防枚举，ADR-0006 §4）。
+
+        行是你的但已过保留期 → `ImageGone`（410）。**判据是库里的行，不是文件在不在**：
+        清理线程删文件、甚至墓碑期满，只要行还没被硬删，同一张过期图就恒定回 410
+        （ADR-0006 §5："取消收藏后立刻 410、下一次清理后硬删，没有宽限"）。
+        404 只出现在行真的没了之后。
+        """
+
+        now = self._clock.now()
+        with self._db.session_factory() as session:
+            row = self._owned_row(session, image_id, owner_id)
+            if self._is_expired(row, now):
+                raise ImageGone(str(image_id))
+
+    def _owned_row(self, session: Session, image_id: int, owner_id: int) -> ImageRow:
+        """按 id 取属于 `owner_id` 的行；没有或不是他的，都是同一种 `ImageNotFound`。"""
+
+        row = session.get(ImageRow, image_id)
+        if row is None or row.owner_id != owner_id:
+            raise ImageNotFound(str(image_id))
+        return row
+
+    def _is_expired(self, row: ImageRow, now: datetime) -> bool:
+        """未收藏且超过保留期：取图 410，行保留（墓碑）。"""
+
+        return row.favorited_at is None and row.created_at + self._retention < now
+
+    # ---- 用户显式删除 -----------------------------------------------------
+    def delete(self, image_id: int, owner_id: int) -> None:
+        """手动删除 = 立刻硬删（行 + 文件），之后 404；用户明确要求销毁，不做墓碑。
+
+        只认属主：别人的图与不存在的图同一种 `ImageNotFound`（防枚举）。
+        过期图（行还在墓碑里）属主也可以提前删掉——那是他自己的东西；行一删，取图就变 404。
+        行一定删掉；文件删除是 best-effort，失败只记日志（启动清理会收走无主文件）。
+        """
 
         with self._db.session_factory() as session:
-            row = session.get(ImageRow, image_id)
-            if row is None or row.owner_id != owner_id:
-                raise ImageNotFound(str(image_id))
+            row = self._owned_row(session, image_id, owner_id)
+            session.delete(row)
+            session.commit()
+        self._remove_files_quietly([image_id])
+
+    def delete_all_for_owner(self, owner_id: int) -> int:
+        """注销账号：删掉这个用户名下的全部图片行与文件，返回删掉的行数。
+
+        归 `ImageLibrary` 管是因为 `image` 表只属于它（账号服务不该自己写这张表）。
+        行在事务里删掉，文件在提交后 best-effort 删——文件没删掉也不会让图重新可取回。
+        """
+
+        with self._db.session_factory() as session:
+            ids = list(
+                session.scalars(select(ImageRow.id).where(ImageRow.owner_id == owner_id))
+            )
+            if not ids:
+                return 0
+            session.execute(delete(ImageRow).where(ImageRow.id.in_(ids)))
+            session.commit()
+        self._remove_files_quietly(ids)
+        return len(ids)
+
+    def _remove_files_quietly(self, image_ids: Sequence[int]) -> None:
+        """行已经删了：文件删不掉只记一条 warning，不再把错误抛给用户。"""
+
+        for image_id in image_ids:
+            try:
+                self._store.remove(image_id)
+            except OSError as exc:
+                logger.warning(
+                    "image file cleanup failed image=%d error=%s",
+                    image_id,
+                    type(exc).__name__,
+                )
+
+    # ---- 清理（后台线程与启动）--------------------------------------------
+    def purge_expired(self) -> PurgeResult:
+        """过期两段：先删文件并清空提示词（行留作墓碑），墓碑期满再整行硬删。
+
+        两段都只看 `created_at`，**收藏的行完全不参与**（`favorited_at` 非空）。
+        取消收藏不重置保留期：取消的那一刻就回到"原本该过期"的状态，没有宽限。
+
+        先动文件、后动库：中途崩掉时行里的提示词还在，下一轮会重新扫到并补完
+        （删文件对不存在的文件是幂等的），不会留下"行说图还在、文件其实没了"又没人收尾的洞。
+        """
+
+        now = self._clock.now()
+        retention_cutoff = now - self._retention
+        #: 墓碑期满的截止点：`created_at` 早于它就该整行消失（404）。
+        hard_cutoff = now - self._retention * TOMBSTONE_FACTOR
+        tombstoned = self._tombstone(retention_cutoff, hard_cutoff)
+        removed = self._remove_rows(hard_cutoff)
+        if tombstoned or removed:
+            logger.info("image purge tombstoned=%d removed=%d", tombstoned, removed)
+        return PurgeResult(tombstoned=tombstoned, removed=removed)
+
+    def purge_orphans(self) -> int:
+        """启动清理：删掉 `var/` 里不在库的文件（v0.1 遗留 / 崩溃残片），日志记数量。"""
+
+        with self._db.session_factory() as session:
+            known = set(session.scalars(select(ImageRow.id)))
+        removed = self._store.remove_orphans(known)
+        if removed:
+            logger.info("image orphan sweep removed=%d", removed)
+        return removed
+
+    def _tombstone(self, expired_before: datetime, hard_cutoff: datetime) -> int:
+        """删文件 + 清空正负提示词；窗口是 [hard_cutoff, expired_before)。
+
+        **"提示词已清空"就是墓碑标记**：它只由本方法写入（`positive_prompt` 创建时必非空），
+        所以"非空 = 还没墓碑"是自洽的，也省掉了每轮对同一批行重复 UPDATE。
+        """
+
+        with self._db.session_factory() as session:
+            ids = list(
+                session.scalars(
+                    select(ImageRow.id).where(
+                        ImageRow.favorited_at.is_(None),
+                        ImageRow.created_at < expired_before,
+                        ImageRow.created_at >= hard_cutoff,
+                        ImageRow.positive_prompt != "",
+                    )
+                )
+            )
+        if not ids:
+            return 0
+        self._remove_files(ids)
+        with self._db.session_factory() as session:
+            session.execute(
+                update(ImageRow)
+                .where(ImageRow.id.in_(ids))
+                .values(positive_prompt="", negative_prompt="")
+            )
+            session.commit()
+        return len(ids)
+
+    def _remove_rows(self, hard_cutoff: datetime) -> int:
+        """墓碑期满：删文件 + 整行硬删（之后按 id 取图只有 404）。"""
+
+        with self._db.session_factory() as session:
+            ids = list(
+                session.scalars(
+                    select(ImageRow.id).where(
+                        ImageRow.favorited_at.is_(None),
+                        ImageRow.created_at < hard_cutoff,
+                    )
+                )
+            )
+        if not ids:
+            return 0
+        self._remove_files(ids)
+        with self._db.session_factory() as session:
+            session.execute(delete(ImageRow).where(ImageRow.id.in_(ids)))
+            session.commit()
+        return len(ids)
+
+    def _remove_files(self, image_ids: Sequence[int]) -> None:
+        """过期回收里删文件要抛错：删不掉就让这一轮停下，下一轮按提示词 / 时间再补一次。"""
+
+        for image_id in image_ids:
+            self._store.remove(image_id)
 
 
 def _to_row(metadata: ImageMetadata, *, created_at: datetime) -> ImageRow:

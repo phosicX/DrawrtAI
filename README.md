@@ -1,7 +1,18 @@
-# DrawrtAI v0.1
+# DrawrtAI v0.2
 
 本机 ComfyUI 出图 + 云端 LLM 改写/审核 + 一个带队列的 Web 前端。课程期末作业，
 四人四 agent 轮班开发；开发约定见 [`AGENTS.md`](AGENTS.md)，术语见 [`GLOSSARY.md`](GLOSSARY.md)。
+
+## v0.2 有什么
+
+- **账号与会话**：注册 / 登录 / 登出 / 改昵称 / 改密码 / 注销；密码 bcrypt，会话 7 天滑动续期。
+  游客能打开页面，**做动作才要求登录**。
+- **用户空间**：历史（保留 7 天，可下载 / 收藏 / 删除）、收藏（永久保留）、消息（冻结 / 解冻通知）。
+- **图片详情**：放大图 + 完整生成元数据（模型、正负提示词、steps、cfg、sampler、scheduler、denoise、seed、尺寸），
+  一键「复用参数」回填高级模式。
+- **归属与鉴权**：图片按「图片 id + 属主」取，别人的图与不存在的图统一 404；过期图 410；
+  被拦下的图没有行、没有 id，因此只会 404。
+- **后台**：管理员登录后进 `/admin.html`，看用户列表、按原因冻结 / 解冻；看不到任何用户的图片与提示词。
 
 ## 环境要求
 
@@ -150,6 +161,7 @@ scripts/
   demo.ps1           起服务 → 预热 → 冒烟，失败即停
   gen_schema.py      从模型生成 db/schema.sql 的建表段（v0.2）
   init_dev_db.py     造一份本地 SQLite 开发库，让没有 MySQL 的机器也能起服务（v0.2）
+  reset_dev_data.py  清空开发库的图片 / 消息 / 会话，默认保留账号、默认 dry-run（v0.2）
   create_admin.py    建管理员账号（v0.2）
   verify/            四个 ComfyUI-Nudenet 验证脚本
 assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）
@@ -159,7 +171,7 @@ db/                  schema.sql（建库建表，人工执行）+ migrations/NNN
 
 校验脚本的参数化说明见 [`scripts/verify/README.md`](scripts/verify/README.md)。
 
-## 已知限制（v0.1 骨架阶段）
+## 已知限制（v0.2）
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片与元数据落库（`image` 表）、文件按 id 落在 `var/`
   （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与墓碑（ADR-0006 §5）已接上：

@@ -97,7 +97,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "comfy": {"configured": true, "reachable": true, "detail": null},
   "moderation": {
     "builtin_entries": 11,

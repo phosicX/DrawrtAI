@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "drawrtai"
-version = "0.1.0"
+version = "0.2.0"
 description = "DrawrtAI v0.1 — FastAPI backend + one serial ComfyUI worker"
 readme = "README.md"
 requires-python = ">=3.11"

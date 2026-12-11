@@ -285,7 +285,7 @@ static/            无构建链前端：index.html（主页）+ space.html（用
                    （由 FastAPI 挂载在 /）
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /
-                   gen_schema.py / init_dev_db.py / create_admin.py（v0.2）
+                   gen_schema.py / init_dev_db.py / reset_dev_data.py / create_admin.py（v0.2）
 docs/              agents/, adr/, api.md
 db/                schema.sql（建库建表，人工执行）+ migrations/NNN-*.sql（ADR-0006）
 ```

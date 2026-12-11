@@ -11,7 +11,7 @@
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
   **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图与删图（§3.5 / §3.6 /
-  §3.6.2），以及 §3.9 里除注册 / 登录 / 登出之外的账号端点。**匿名可用的端点**：`/api/health`、
+  §3.6.2）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4），以及 §3.9 里除注册 / 登录 / 登出之外的账号端点。**匿名可用的端点**：`/api/health`、
   `/api/errors`、`/api/models`、`POST /api/auth/register` / `login` / `logout`，以及静态页
   （含 `/censored.jpg`）。取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
 

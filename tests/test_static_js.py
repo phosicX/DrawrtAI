@@ -1149,6 +1149,10 @@ gallery.renderGallery(cases.images, container, {
   onDelete: (id) => clicks.push('delete:' + id),
 }, doc);
 
+// 收藏页只给 onFavorite（票面 #50 的收藏 AC 只有下载 / 取消收藏），不该冒出删除按钮。
+const viewOnly = makeNode('div');
+gallery.renderGallery(cases.images, viewOnly, { onFavorite: () => {} }, doc);
+
 function childrenOf(index) {
   return container.children[index].children;
 }
@@ -1201,6 +1205,9 @@ process.stdout.write(JSON.stringify({
   ],
   confirm: gallery.deleteConfirmText(),
   afterError: afterError,
+  buttonsWhenDeleteIsAbsent: viewOnly.children.map(
+    (figure) => figure.children.filter((child) => child.tag === 'button').length
+  ),
 }));
 """
 
@@ -1257,6 +1264,8 @@ def test_gallery_cards_use_the_api_fields_and_one_favorite_toggle(
     assert rendered["rendered"][1]["favoriteText"] == "取消收藏"
     assert rendered["rendered"][0]["deleteText"] == "删除"
     assert rendered["clicks"] == ["favorite:7:true"]
+    # 收藏页不传 onDelete → 每格只有"下载 / 收藏"两个按钮，不出现删除。
+    assert rendered["buttonsWhenDeleteIsAbsent"] == [1, 1]
 
 
 @requires_node
@@ -1301,6 +1310,10 @@ def test_space_page_renders_history_and_favorites_through_the_gallery_module() -
     ):
         assert f'id="{element}"' in text, element
     assert "/js/gallery.js" in text
+    # 游客两格都走同一个空态出口（登录后查看），而不是一张白板。
+    assert "emptyMessage(state.scope, account !== null)" in text
+    # 删除只在历史里出现：收藏页保持票面的"下载 / 取消收藏"。
+    assert "state.scope === 'history'" in text
     # 与主页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
     assert "img.src" not in text
     assert "/images/" not in text

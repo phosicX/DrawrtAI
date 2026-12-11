@@ -5,21 +5,7 @@
 // 收藏开关只有 `toggleFavorite` + `favoriteLabel` 这一份实现（历史与收藏页共用，
 // #52 的详情页也复用它）。抽成模块是为了 tests/test_static_js.py 能用 node 真跑（#20/#47）。
 
-/** 后端时间统一是 naive UTC（ADR-0006 §5）：补 Z 再按浏览器时区展示到分钟。 */
-export function formatTime(value) {
-  if (!value) {
-    return '—';
-  }
-  const text = String(value);
-  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(text);
-  const date = new Date(hasZone ? text : text + 'Z');
-  if (Number.isNaN(date.getTime())) {
-    return text;
-  }
-  const pad = function (n) { return String(n).padStart(2, '0'); };
-  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
-    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
-}
+import { formatTime } from './format.js';
 
 /** 收藏开关的唯一判定：点一下之后应该是什么状态（不是"取反按钮文案"）。 */
 export function toggleFavorite(favorited) {
@@ -109,19 +95,21 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
       actions.onFavorite(view.id, toggleFavorite(view.favorited));
     });
 
-    const remove = doc.createElement('button');
-    remove.type = 'button';
-    remove.textContent = '删除';
-    remove.addEventListener('click', function () {
-      actions.onDelete(view.id);
-    });
-
     figure.appendChild(img);
     figure.appendChild(notice);
     figure.appendChild(caption);
     figure.appendChild(download);
     figure.appendChild(favorite);
-    figure.appendChild(remove);
+    // 删除只在调用方给了 handler 时出现：票面（#50）只要求历史有删除，收藏页保持"下载 / 取消收藏"。
+    if (actions.onDelete) {
+      const remove = doc.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '删除';
+      remove.addEventListener('click', function () {
+        actions.onDelete(view.id);
+      });
+      figure.appendChild(remove);
+    }
     container.appendChild(figure);
   });
 }

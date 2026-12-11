@@ -5,6 +5,11 @@
 //
 // 红线（AGENTS §6 / ADR-0006 §6）：管理端只展示账号状态，**不展示任何图片或提示词**。
 
+import { formatTime } from './format.js';
+
+// 时间格式只有一份实现（#50 起放在 format.js）；这里转出去，页面与测试仍从 admin.js 取。
+export { formatTime };
+
 export const FREEZE_REASON_MAX_CHARS = 200;
 
 /** 返回 '' 表示可用，否则是给管理员看的一句话；与后端 `freeze_reason_problem` 同口径。 */
@@ -31,21 +36,7 @@ export function statusLabel(user) {
   return user && user.status === 'frozen' ? '已冻结' : '正常';
 }
 
-/** 后端时间统一是 naive UTC（ADR-0006 §5）：补 Z 再按浏览器时区展示到分钟。 */
-export function formatTime(value) {
-  if (!value) {
-    return '—';
-  }
-  const text = String(value);
-  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(text);
-  const date = new Date(hasZone ? text : text + 'Z');
-  if (Number.isNaN(date.getTime())) {
-    return text;
-  }
-  const pad = function (n) { return String(n).padStart(2, '0'); };
-  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
-    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
-}
+/** 后端时间统一是 naive UTC（ADR-0006 §5）：实现见 format.js，管理页与用户页同一口径。 */
 
 function cell(doc, text) {
   const td = doc.createElement('td');

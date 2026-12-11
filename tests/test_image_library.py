@@ -144,8 +144,16 @@ def test_favorited_image_survives_the_retention_period_but_unfavorited_one_disap
         assert _ids(history) == [kept["id"]]
         assert _ids(_list(client, scope="favorites")) == [kept["id"]]
         assert client.get(kept["url"]).status_code == 200
-        # 未收藏的图过期后不出现在历史里——列表里的每张都点得开。
+        # 未收藏的图过期后不出现在历史里——列表里的每张都点得开；先看墓碑期内的 410。
         assert client.get(dropped["url"]).status_code == 410
+        # 清理线程真的跑过一轮：收藏行完全不参与（不删文件、不硬删），未收藏的过期行被硬删。
+        purge = client.app.state.runtime.image_library.purge_expired()
+        assert purge.tombstoned == 0
+        assert purge.removed == 1
+        assert client.get(kept["url"]).status_code == 200
+        assert _ids(_list(client)) == [kept["id"]]
+        # 墓碑期满被硬删之后是 404（与"从来没有过"同形，ADR-0006 §5）。
+        assert client.get(dropped["url"]).status_code == 404
 
         # 取消收藏 = 立刻过期，没有宽限（ADR-0006 §5）。
         assert client.delete(f"/api/images/{kept['id']}/favorite").status_code == 200

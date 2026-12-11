@@ -99,6 +99,7 @@ class Account:
     nickname: str
     role: str
     status: str
+    frozen_reason: str | None = None
 
     @property
     def frozen(self) -> bool:
@@ -174,6 +175,7 @@ def _to_account(user: AppUser) -> Account:
         nickname=user.nickname,
         role=user.role,
         status=user.status,
+        frozen_reason=user.frozen_reason,
     )
 
 

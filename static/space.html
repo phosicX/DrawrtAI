@@ -101,7 +101,10 @@
       roleEl.textContent = account.role;
       nicknameInputEl.value = account.nickname || '';
       if (account.status === 'frozen') {
-        statusEl.textContent = '账号已冻结：可以查看，不能生成或修改。';
+        // 顶部直接显示管理员填的原因（#51）；原因只在本人接口里返回。
+        statusEl.textContent = account.frozen_reason
+          ? '账号已冻结：' + account.frozen_reason + '（可以查看，不能生成或修改）'
+          : '账号已冻结：可以查看，不能生成或修改。';
         statusEl.className = 'bad';
       } else {
         statusEl.textContent = '已登录。';

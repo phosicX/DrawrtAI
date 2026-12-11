@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal, cast
 
 from app.models.api import (
+    AdminUserInfo,
     ErrorInfo,
     ImageInfo,
     RewrittenPromptsInfo,
@@ -12,6 +13,7 @@ from app.models.api import (
     UserInfo,
 )
 from app.services.accounts import Account
+from app.services.admin import AdminUser
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
 
@@ -61,6 +63,23 @@ def user_info(account: Account) -> UserInfo:
         # 两个值都受库里的 CHECK 约束，cast 只是把"已经校验过"告诉类型检查器。
         role=cast(Role, account.role),
         status=cast(Status, account.status),
+        frozen_reason=account.frozen_reason,
+    )
+
+
+def admin_user_info(user: AdminUser) -> AdminUserInfo:
+    """管理列表的一行。角色/状态受库里的 CHECK 约束，cast 只告诉类型检查器。"""
+
+    return AdminUserInfo(
+        id=user.id,
+        email=user.email,
+        nickname=user.nickname,
+        role=cast(Role, user.role),
+        status=cast(Status, user.status),
+        frozen_reason=user.frozen_reason,
+        frozen_at=user.frozen_at,
+        created_at=user.created_at,
+        last_login_at=user.last_login_at,
     )
 
 

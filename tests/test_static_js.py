@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,10 @@ TASK_LINK_JS = STATIC_DIR / "js" / "task_link.js"
 API_JS = STATIC_DIR / "js" / "api.js"
 AUTH_JS = STATIC_DIR / "js" / "auth.js"
 NAV_JS = STATIC_DIR / "js" / "nav.js"
+ADMIN_JS = STATIC_DIR / "js" / "admin.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
+ADMIN_HTML = STATIC_DIR / "admin.html"
 NODE = shutil.which("node")
 
 # 只有真正要执行 JS 的用例依赖 node；页面接线那条用纯 Python 断言，不该被一起跳过。
@@ -931,3 +934,176 @@ def test_index_page_wires_the_login_dialog_and_gated_submit() -> None:
         assert f'id="{field}"' in text
     assert "pendingSubmit" in text
     assert "refreshNav()" in text
+
+
+ADMIN_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { freezeReasonProblem, canModerate, formatTime, renderUserRows } = await import(moduleUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    disabled: false,
+    type: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const clicked = [];
+const tbody = makeNode('tbody');
+renderUserRows(tbody, [
+  {
+    id: 7,
+    email: 'me@example.com',
+    nickname: '我',
+    role: 'admin',
+    status: 'active',
+    frozen_reason: null,
+    created_at: '2026-12-10T09:05:00',
+    last_login_at: null,
+  },
+  {
+    id: 8,
+    email: 'bad@example.com',
+    nickname: '坏',
+    role: 'user',
+    status: 'frozen',
+    frozen_reason: '发布违规内容',
+    created_at: '2026-12-09T01:02:03',
+    last_login_at: '2026-12-10T10:00:00',
+  },
+], {
+  selfId: 7,
+  onFreeze: (user) => clicked.push('freeze:' + user.id),
+  onUnfreeze: (user) => clicked.push('unfreeze:' + user.id),
+}, doc);
+
+const rows = tbody.children.map((row) => {
+  const cells = row.children.slice(0, 7).map((cell) => cell.textContent);
+  const action = row.children[7].children[0];
+  return { cells, actionTag: action.tag, actionText: action.textContent };
+});
+tbody.children[1].children[7].children[0].listeners.click.forEach((fn) => fn());
+
+process.stdout.write(JSON.stringify({
+  problems: [
+    freezeReasonProblem(''),
+    freezeReasonProblem('   '),
+    freezeReasonProblem('x'.repeat(201)),
+    freezeReasonProblem('  发布违规内容  '),
+  ],
+  canModerate: [canModerate(7, { id: 7 }), canModerate(7, { id: 8 }), canModerate(null, { id: 8 })],
+  times: [formatTime(null), formatTime('2026-12-10T09:05:00')],
+  rows,
+  clicked,
+}));
+"""
+
+
+@requires_node
+def test_admin_module_validates_reasons_and_renders_accounts(tmp_path: Path) -> None:
+    """#51：原因必填且不超 200 字；自己不可操作；行里只有账号字段，没有图片/提示词。"""
+
+    if not ADMIN_JS.is_file():
+        pytest.fail("管理页逻辑应当在可测模块 static/js/admin.js 里（#51）")
+
+    rendered = _run_harness(ADMIN_HARNESS, ADMIN_JS, tmp_path)
+    problems = rendered["problems"]
+    assert problems[0] != "" and problems[1] != ""
+    assert problems[2] != ""
+    assert problems[3] == ""
+    assert rendered["canModerate"] == [False, True, False]
+    # 后端给的是 naive UTC；页面必须换成本地时区（ADR-0006 §5），不能截字符串。
+    local = datetime.fromisoformat("2026-12-10T09:05:00+00:00").astimezone()
+    assert rendered["times"] == ["—", local.strftime("%Y-%m-%d %H:%M")]
+
+    rows = rendered["rows"]
+    assert rows[0]["cells"][0] == "me@example.com"
+    assert rows[0]["cells"][2] == "管理员"
+    assert rows[0]["cells"][3] == "正常"
+    assert rows[0]["actionTag"] == "span"
+    assert rows[0]["actionText"] == "（当前账号）"
+    assert rows[1]["cells"][0] == "bad@example.com"
+    assert rows[1]["cells"][2] == "用户"
+    assert rows[1]["cells"][3] == "已冻结"
+    assert rows[1]["cells"][4] == "发布违规内容"
+    assert rows[1]["actionTag"] == "button"
+    assert rows[1]["actionText"] == "解冻"
+    assert rendered["clicked"] == ["unfreeze:8"]
+
+
+def test_admin_page_lists_accounts_without_any_image_or_prompt_surface() -> None:
+    """#51 的落点：管理页只读账号状态；不构造 img、不引用图片端点、不出现提示词。"""
+
+    assert ADMIN_HTML.is_file(), "管理页 static/admin.html 应当在 #51 建出来"
+    text = ADMIN_HTML.read_text(encoding="utf-8")
+    for element in (
+        "admin-status",
+        "admin-users",
+        "admin-prev",
+        "admin-next",
+        "freeze-dialog",
+        "freeze-target",
+        "freeze-reason",
+        "freeze-confirm",
+    ):
+        assert f'id="{element}"' in text
+    assert 'maxlength="200"' in text
+    # 与用户页面同一条红线：管理端也看不到图片与提示词（ADR-0006 §6）。
+    assert "img.src" not in text
+    assert "<img" not in text.lower()
+    assert "/images/" not in text
+    assert "innerHTML" not in text
+    assert "prompt" not in text.lower()
+
+
+def test_admin_login_lands_on_the_admin_page(tmp_path: Path) -> None:
+    """#51：管理员登录后直接落到 /admin.html，普通用户留在主页（可测的纯函数）。"""
+
+    harness = """
+const [, , moduleUrl] = process.argv;
+const { landingPath } = await import(moduleUrl);
+process.stdout.write(JSON.stringify({
+  admin: landingPath({ role: 'admin' }),
+  user: landingPath({ role: 'user' }),
+  guest: landingPath(null),
+}));
+"""
+    rendered = _run_harness(harness, AUTH_JS, tmp_path)
+    assert rendered == {"admin": "/admin.html", "user": None, "guest": None}
+
+    index = INDEX_HTML.read_text(encoding="utf-8")
+    assert "landingPath(user)" in index
+    assert "window.location.href = landing" in index
+
+
+@requires_node
+def test_user_pages_never_link_to_the_admin_page(tmp_path: Path) -> None:
+    """ADR-0006 §6：`/admin.html` 只由登录跳转进入，导航条（含管理员）不挂管理入口。"""
+
+    harness = """
+const [, , moduleUrl] = process.argv;
+const { navItems } = await import(moduleUrl);
+process.stdout.write(JSON.stringify({
+  admin: navItems({ nickname: '老板', email: 'boss@example.com', role: 'admin', status: 'active' }),
+  user: navItems({ nickname: '小明', email: 'a@b.c', role: 'user', status: 'active' }),
+}));
+"""
+    rendered = _run_harness(harness, NAV_JS, tmp_path)
+    for who in ("admin", "user"):
+        links = [item for item in rendered[who] if item["kind"] == "link"]
+        assert all(item["href"] != "/admin.html" for item in links)
+        assert all(item["label"] != "管理页" for item in rendered[who])

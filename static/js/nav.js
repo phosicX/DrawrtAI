@@ -12,6 +12,8 @@ export function navItems(user) {
     { kind: 'text', label: '你好，' + (user.nickname || user.email) },
     { kind: 'link', label: '用户空间', href: '/space.html' }
   ];
+  // 管理端只认 /admin.html 一个入口（ADR-0006 §6）：导航条不挂管理链接，
+  // 管理员登录时由 index.html 直接落到管理页，用户页不出现管理入口。
   if (user.status === 'frozen') {
     items.push({ kind: 'text', label: '账号已冻结（只能查看）' });
   }

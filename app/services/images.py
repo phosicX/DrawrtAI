@@ -47,7 +47,7 @@ logger = logging.getLogger("drawrtai")
 
 WEBP_QUALITY = 80
 
-#: 墓碑期 = 保留期：过期后行再留一个保留期才硬删（ADR-0006 §5：满 7 天仍 410，满 14 天清理线程删行）。
+#: 墓碑期 = 保留期：过期后再留一个保留期才硬删（ADR-0006 §5：满 7 天 410，满 14 天删行）。
 TOMBSTONE_FACTOR = 2
 
 

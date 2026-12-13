@@ -191,6 +191,71 @@ def test_forced_hit_produces_the_censored_placeholder(
         assert report.history_deleted
 
 
+def test_upscale_widens_a_real_image_4x(
+    live_settings: Settings,
+    catalogue: ModelCatalogue,
+    tmp_path: Path,
+) -> None:
+    """#72 AC：真机超分一次——产物是 4 倍 PNG，展示图长边 2048，详情回报已有产物 id。
+
+    真机这一段同时验了三件只有真机才能验的事：`POST /upload/image` 通、超分模板的四个节点
+    能跑、产物又被 `/history` + `/view` 正常取回（ADR-0008 的开工前置在票里已经单独验过一次）。
+    """
+
+    choice = _choice_for(catalogue, WorkflowKind.MERGE)
+    _require_live_database(live_settings)
+    settings = replace(
+        live_settings,
+        data_dir=tmp_path / "var-upscale",
+        comfy_poll_timeout_s=TIMEOUT_S,
+    )
+    with make_client(settings) as client:
+        submitted = _submit_advanced(client, choice)
+        task = wait_for_terminal(client, submitted["task_id"], timeout=TIMEOUT_S)
+        assert task["status"] == "completed", task
+        source = task["images"][0]
+        source_detail = client.get(f"/api/images/{source['id']}/detail").json()["image"]
+        assert source_detail["upscalable"] is True
+        assert source_detail["upscale_image_id"] is None
+
+        response = client.post(f"/api/images/{source['id']}/upscale")
+        assert response.status_code == 202, response.text
+        upscale_task = wait_for_terminal(
+            client, response.json()["task_id"], timeout=TIMEOUT_S
+        )
+        assert upscale_task["status"] == "completed", upscale_task
+        assert upscale_task["kind"] == "upscale"
+        product = upscale_task["images"][0]
+        # AC：产物没有超分入口。
+        assert product["upscalable"] is False
+
+        download = client.get(product["download_url"])
+        assert download.status_code == 200, download.text
+        with Image.open(BytesIO(download.content)) as image:
+            assert image.format == "PNG"
+            # 源图是 1024（或清单默认尺寸），产物正好 4 倍。
+            assert image.size == (
+                source_detail["width"] * 4,
+                source_detail["height"] * 4,
+            )
+
+        display = client.get(product["url"])
+        assert display.status_code == 200, display.text
+        with Image.open(BytesIO(display.content)) as image:
+            assert image.format == "WEBP"
+            assert max(image.size) == 2048
+
+        # 详情回报已有产物 id：页面的主要动作从「超分 4 倍」变成「查看超分产物」。
+        after = client.get(f"/api/images/{source['id']}/detail").json()["image"]
+        assert after["upscale_image_id"] == product["id"]
+
+        # 幂等：再请求一次不排队，直接给同一个产物 id。
+        again = client.post(f"/api/images/{source['id']}/upscale")
+        assert again.status_code == 202, again.text
+        assert again.json()["image_id"] == product["id"]
+        assert again.json()["task_id"] is None
+
+
 def _first_output_image(entry: dict) -> dict:
     outputs = entry.get("outputs")
     assert isinstance(outputs, dict), entry

@@ -8,9 +8,19 @@
 // 收藏开关仍然复用 gallery.js 的 `toggleFavorite` / `favoriteLabel`：详情不另写一套实现。
 // 详情入口的判定与按钮也归 gallery.js（`canOpenDetail` / `detailButton`），三个入口共用一份。
 // #71 的「加入资产」复用 asset.js 的文案与判定，详情不另写一套。
+//
+// #72 起弹窗里还挂着「超分 4 倍」：入口判定来自服务端的 `upscalable` / `upscale_image_id`
+// （见 upscale.js），提交与轮询由页面注入，弹窗自己不 fetch，也不认识页面上的列表。
 
 import { assetButtonLabel, assetErrorText } from './asset.js';
 import { favoriteLabel, toggleFavorite } from './gallery.js';
+import {
+  hasProduct,
+  hasUpscaleProduct,
+  upscaleButtonLabel,
+  upscaleDoneText,
+  upscaleSubmittedText,
+} from './upscale.js';
 
 const EMPTY = '（无）';
 
@@ -79,6 +89,12 @@ export function renderDetail(detail, els, doc = globalThis.document) {
     els.asset.disabled = detail.in_asset === true;
     els.asset.hidden = false;
   }
+
+  // 超分入口（#72）：产物自己没有入口（`upscalable=false` 且没有产物 id）；
+  // 源图已经有产物时按钮变成「查看超分产物」，不再重复跑一次。
+  els.upscale.hidden = detail.upscalable !== true && !hasUpscaleProduct(detail);
+  els.upscale.textContent = upscaleButtonLabel(detail);
+  els.upscale.disabled = false;
 }
 
 /** 弹窗骨架：页面只放一个空的 `<dialog id="detail-dialog">`，内容与行为都归本模块。 */
@@ -123,6 +139,13 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
   reuse.className = 'btn btn--primary';
   reuse.textContent = '复用参数';
 
+  // #72：超分按钮与详情同生命周期；显隐与文案由 renderDetail 按服务端字段决定。
+  const upscale = doc.createElement('button');
+  upscale.type = 'button';
+  upscale.className = 'btn';
+  upscale.textContent = upscaleButtonLabel(null);
+  upscale.hidden = true;
+
   const close = doc.createElement('button');
   close.type = 'button';
   close.className = 'btn';
@@ -131,6 +154,7 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
   actions.appendChild(download);
   actions.appendChild(favorite);
   actions.appendChild(asset);
+  actions.appendChild(upscale);
   actions.appendChild(reuse);
   actions.appendChild(close);
 
@@ -147,6 +171,7 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
     download: download,
     favorite: favorite,
     asset: asset,
+    upscale: upscale,
     reuse: reuse,
     close: close,
   };
@@ -165,6 +190,7 @@ export function mountDetailDialog(dialog, options) {
   let current = null;
   let favoriteBusy = false;
   let assetBusy = false;
+  let upscaleBusy = false;
 
   function close() {
     if (typeof dialog.close === 'function') {
@@ -195,6 +221,8 @@ export function mountDetailDialog(dialog, options) {
     els.favorite.disabled = false;
     els.asset.hidden = true;
     els.asset.disabled = false;
+    els.upscale.hidden = true;
+    els.upscale.disabled = false;
     els.reuse.disabled = true;
     els.status.textContent = '';
   }
@@ -276,6 +304,45 @@ export function mountDetailDialog(dialog, options) {
     } finally {
       assetBusy = false;
       els.asset.disabled = detail.in_asset === true;
+    }
+  });
+
+  els.upscale.addEventListener('click', async function () {
+    if (!current || upscaleBusy) {
+      return;
+    }
+    const detail = current;
+    // 已有产物：按钮就是"看它"，不再提交一次（幂等由服务端兜底，但没必要来回一趟）。
+    if (hasUpscaleProduct(detail)) {
+      await open(detail.upscale_image_id);
+      return;
+    }
+    if (!options.upscale || !options.waitForTask) {
+      els.status.textContent = '当前页面没有接超分（#72）。';
+      return;
+    }
+    upscaleBusy = true;
+    els.upscale.disabled = true;
+    try {
+      const result = await options.upscale(detail.id);
+      els.status.textContent = upscaleSubmittedText(result);
+      if (hasProduct(result)) {
+        await open(result.image_id);
+        return;
+      }
+      const task = await options.waitForTask(result.task_id);
+      els.status.textContent = upscaleDoneText(task);
+      const product = task && task.images ? task.images[0] : null;
+      if (product && product.id !== null && product.id !== undefined) {
+        await open(product.id);
+      }
+    } catch (err) {
+      els.status.textContent = err && err.status === 410
+        ? '源图已过期，无法超分。'
+        : (err && err.status === 429 ? '队列已满，请稍后再试。' : '超分失败，请稍后再试。');
+    } finally {
+      upscaleBusy = false;
+      els.upscale.disabled = false;
     }
   });
 

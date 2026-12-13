@@ -1,8 +1,12 @@
 """工作流模板：按**节点角色**（class_type + 图连线）定位，不写死节点 id。
 
-两套模板由模型清单的 `workflow` 字段选择（#3）：
+两套出图模板由模型清单的 `workflow` 字段选择（#3）：
 - `merge`：单一 checkpoint，CLIP/VAE 由 checkpoint 自带；
 - `unet`：checkpoint + 清单里专属的 CLIP / VAE（Anima）。
+
+第三套是超分（#72，ADR-0008）：`LoadImage → ImageUpscaleWithModel(UpscaleModelLoader) →
+SaveImageAdvanced`。它不是"按模型选"的，而是任务种类选的（`kind=upscale`），所以不走
+`TEMPLATE_NAMES`，由 `build_upscale_workflow()` 单独灌参——超分没有提示词、采样器与种子。
 
 模型与采样默认值也在这里注入，保证模板里不会残留上一个模型的名字或参数。
 """
@@ -17,6 +21,8 @@ from app.services.model_catalogue import ModelSpec, SamplerDefaults, WorkflowKin
 
 MERGE_TEMPLATE_NAME = "[API] Txt2Img (Merge).json"
 UNET_TEMPLATE_NAME = "[API] Txt2Img (UNet).json"
+#: 超分模板（#72）。与两个出图模板一样用 `SaveImageAdvanced`：`_SAVE_CLASS_PREFIXES` 是前缀匹配。
+UPSCALE_TEMPLATE_NAME = "[API] RealESRGAN.json"
 TEMPLATE_NAMES: dict[WorkflowKind, str] = {
     WorkflowKind.MERGE: MERGE_TEMPLATE_NAME,
     WorkflowKind.UNET: UNET_TEMPLATE_NAME,
@@ -29,6 +35,7 @@ _SAFETENSORS_SUFFIX = ".safetensors"
 # 启动自检用的占位值：只校验模板结构，不会被提交给 ComfyUI。
 _VALIDATION_TEXT = "drawrtai startup self-check"
 _VALIDATION_PREFIX = "drawrtai_selfcheck"
+_VALIDATION_IMAGE = "drawrtai_selfcheck.png"
 
 
 class WorkflowTemplateError(Exception):
@@ -79,6 +86,21 @@ def validate_template(
         sampler=sampler,
         width=width,
         height=height,
+    )
+
+
+def validate_upscale_template(template_path: Path) -> None:
+    """超分模板的启动自检：用占位文件名 dry-run 一次（#72）。
+
+    与出图模板同理——模板缺失 / 少了某个节点 / 保存节点被改成预览节点，都应当在启动时
+    拒绝启动，而不是等第一次超分才由 `build_upscale_workflow()` 抛错、再被队列映射成
+    `E_COMFY_DOWN`。超分没有模型清单参与，所以这里的参数只有一个占位文件名。
+    """
+
+    build_upscale_workflow(
+        template_path,
+        image_name=_VALIDATION_IMAGE,
+        filename_prefix=_VALIDATION_PREFIX,
     )
 
 
@@ -149,6 +171,37 @@ def model_filename(name: str) -> str:
     """清单里写的是不带后缀的文件名；ComfyUI 要带 `.safetensors`，且不能补两遍。"""
 
     return name if name.lower().endswith(_SAFETENSORS_SUFFIX) else f"{name}{_SAFETENSORS_SUFFIX}"
+
+
+def build_upscale_workflow(
+    template_path: Path,
+    *,
+    image_name: str,
+    filename_prefix: str,
+) -> dict[str, Any]:
+    """把一次超分的两个参数灌进模板，返回可直接 POST 给 ComfyUI 的工作流（#72）。
+
+    - `image_name` 是 `POST /upload/image` **返回**的文件名（源图已经送进 ComfyUI 的 input
+      目录）：用返回值而不是请求里的固定名，覆盖行为由 ComfyUI 说了算（ADR-0008 决定 1）；
+    - `filename_prefix` 与出图共用 `task_prefix(task_id)`：ADR-0005 的产物清理按它兜底删文件，
+      两处前缀必须同源（`app/services/artifacts.py`）。
+
+    超分**没有**提示词、采样器、种子与判定节点：模板里少一个角色就是部署配置错误。
+    """
+
+    workflow = load_template(template_path)
+    _find_single_node(workflow, "UpscaleModelLoader")
+    _find_single_node(workflow, "ImageUpscaleWithModel")
+    _, loader_node = _find_single_node(workflow, "LoadImage")
+    _node_inputs(loader_node, "LoadImage")["image"] = image_name
+
+    saves = save_node_ids(workflow)
+    if not saves:
+        raise WorkflowTemplateError("超分模板里没有保存节点（SaveImage*）")
+    for node_id in saves:
+        inputs = _node_inputs(workflow[node_id], f"SaveImage({node_id})")
+        inputs["filename_prefix"] = filename_prefix
+    return workflow
 
 
 def _apply_model(workflow: dict[str, Any], model: ModelSpec) -> None:

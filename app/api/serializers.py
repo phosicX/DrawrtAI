@@ -59,6 +59,7 @@ def image_info(image: ImageRecord) -> ImageInfo:
             url=CENSORED_IMAGE_URL,
             download_url=None,
             blocked=True,
+            upscalable=False,
         )
     url, download_url = image_urls(image.id)
     return ImageInfo(
@@ -66,6 +67,8 @@ def image_info(image: ImageRecord) -> ImageInfo:
         ordinal=image.ordinal,
         url=url,
         download_url=download_url,
+        # #72 AC：超分产物本身没有超分入口，只有普通生成图有。
+        upscalable=image.upscalable,
     )
 
 
@@ -83,6 +86,7 @@ def image_card_info(image: ImageSummary) -> ImageCardInfo:
         width=image.width,
         height=image.height,
         model_name=image.model_name,
+        upscalable=image.upscalable,
     )
 
 
@@ -100,6 +104,8 @@ def asset_info(item: AssetItem) -> AssetInfo:
         width=item.image.width,
         height=item.image.height,
         model_name=item.image.model_name,
+        # #72：资产列表也是超分入口之一，判据与历史/收藏同一份（服务端按 kind 算好）。
+        upscalable=item.image.upscalable,
         added_at=item.added_at,
     )
 
@@ -129,6 +135,8 @@ def image_detail_info(image: ImageDetail) -> ImageDetailInfo:
         seed=image.seed,
         # `mode` 受库里的 CHECK 约束，cast 只是把"已经校验过"告诉类型检查器。
         mode=cast(Mode, image.mode),
+        upscalable=image.upscalable,
+        upscale_image_id=image.upscale_image_id,
     )
 
 
@@ -180,6 +188,7 @@ def task_response(task: Task, queue: QueuePosition) -> TaskResponse:
     return TaskResponse(
         task_id=task.id,
         status=task.status,
+        kind=task.kind,
         queue_position=queue.position,
         estimated_wait_s=queue.estimated_wait_s,
         created_at=task.created_at,

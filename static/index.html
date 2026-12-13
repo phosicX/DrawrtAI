@@ -135,11 +135,14 @@
       logout,
       setFavorite,
       submitGeneration,
-      unreadForNav
+      upscaleImage,
+      unreadForNav,
+      waitForTask
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { landingPath, mountAuthPanel } from '/js/auth.js';
     import { mountDetailDialog, reuseFormValues, reuseImageId } from '/js/detail.js';
+    import { hasProduct, upscaleSubmittedText } from '/js/upscale.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -440,7 +443,9 @@
           }
           renderImages(task, resultsEl, document, {
             // 任何一张有 id 的图都能开详情；命中图的 id 是 null，results.js 不会给入口（#52）。
-            onDetail: function (id) { detailPanel.open(id); }
+            onDetail: function (id) { detailPanel.open(id); },
+            // 结果区也是超分入口之一（#72）：产物与命中图由 upscale.js 的 canUpscale 挡掉。
+            onUpscale: function (id) { startUpscale(id); }
           });
           return;
         }
@@ -456,6 +461,33 @@
         await pollTask(taskId);
       } catch (err) {
         showRequestFailure(err);
+      }
+    }
+
+    // 超分（#72）：提交 → 已有产物就直接打开它；否则把任务号写进地址栏，用同一个轮询渲染结果。
+    // 产物图的 `upscalable=false`，所以结果区不会再出现一个"再超分一次"的按钮。
+    async function startUpscale(imageId) {
+      showError('');
+      statusEl.textContent = '正在提交超分…';
+      try {
+        const result = await upscaleImage(imageId);
+        statusEl.textContent = upscaleSubmittedText(result);
+        if (hasProduct(result)) {
+          detailPanel.open(result.image_id);
+          return;
+        }
+        history.replaceState(
+          null, '', hrefWithTask(location.pathname, location.search, result.task_id)
+        );
+        await pollTask(result.task_id);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          openAuth();
+          statusEl.textContent = '';
+          return;
+        }
+        showError('超分失败：' + (err && err.message ? err.message : err));
+        statusEl.textContent = '';
       }
     }
 
@@ -657,7 +689,10 @@
       loadDetail: imageDetail,
       setFavorite: setFavorite,
       addAsset: addAsset,
-      onReuse: function (detail) { reuseDetail(detail); }
+      onReuse: function (detail) { reuseDetail(detail); },
+      // 超分（#72）：弹窗自己不 fetch，提交与轮询都由页面注入。
+      upscale: upscaleImage,
+      waitForTask: waitForTask
     });
 
     // 身份就绪后再看地址栏：既恢复上次任务，也处理从空间页带回来的 ?reuse=<id>。

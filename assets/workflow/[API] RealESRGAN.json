@@ -24,25 +24,29 @@
       "title": "使用模型放大图像"
     }
   },
-  "3": {
+  "4": {
     "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像"
+    }
+  },
+  "5": {
+    "inputs": {
+      "filename_prefix": "ComfyUI",
+      "format": "png",
+      "format.bit_depth": "8-bit",
+      "format.input_color_space": "sRGB",
       "images": [
         "2",
         0
       ]
     },
-    "class_type": "PreviewImage",
+    "class_type": "SaveImageAdvanced",
     "_meta": {
-      "title": "预览图像"
-    }
-  },
-  "4": {
-    "inputs": {
-      "image": "Emilia_LN_character_design.png"
-    },
-    "class_type": "LoadImage",
-    "_meta": {
-      "title": "加载图像"
+      "title": "保存图像（高级）"
     }
   }
 }

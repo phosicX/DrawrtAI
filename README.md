@@ -101,6 +101,10 @@ v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 
 [`docs/adr/0005-comfy-artifact-cleanup.md`](docs/adr/0005-comfy-artifact-cleanup.md)）。
 不填只清 `/history`，图片会留在 ComfyUI 输出目录。
 
+**超分（#72）会往 ComfyUI 的 input 目录推源图**：文件名固定 `drawrtai_up_<图片id>.png` + 覆盖，
+所以每张被超分过的源图最多留一个文件。v0.3 不自动清理它（ADR-0008 决定 1；ADR-0005 的产物清理
+只管 output 目录），要清就在 ComfyUI 那台机器上删 `<--input-directory>/drawrtai_up_*.png`。
+
 ## 检查与测试
 
 ```powershell
@@ -115,7 +119,8 @@ v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 
 却忘了重新生成 `db/schema.sql`，CI 会直接红。
 
 `pytest` 的 ComfyUI 部分同样只用假服务：`tests/fake_comfy.py` 会在后台线程里起一个真的 HTTP 假服务
-（uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats`，并支持六种剧本：
+（uvicorn），实现 `/prompt`、`/history/{id}`、`/view`、`/system_stats` 与 `/upload/image`（超分推图，
+#72），并支持六种剧本：
 `success` / `hit` / `hit_partial` / `timeout` / `http_500` / `verdict_missing`。
 
 端到端闭环（提交 → 轮询 → 取图）由 `tests/test_e2e_fake.py` 覆盖，全程只走假服务。

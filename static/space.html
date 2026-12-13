@@ -70,7 +70,8 @@
     import {
       currentUser, changeNickname, changePassword, imageDetail, listImages, listMessages,
       addAsset, listAssets, removeAsset,
-      logout, markMessagesRead, setFavorite, deleteImage, unreadForNav
+      logout, markMessagesRead, setFavorite, deleteImage, unreadForNav,
+      upscaleImage, waitForTask
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { renderMessageList } from '/js/messages.js';
@@ -83,6 +84,7 @@
       applyAssetFlag, assetEmptyMessage, assetErrorText, removeAssetErrorText
     } from '/js/asset.js';
     import { mountDetailDialog } from '/js/detail.js';
+    import { hasProduct, upscaleDoneText, upscaleSubmittedText } from '/js/upscale.js';
 
     const navEl = document.getElementById('site-nav');
     const statusEl = document.getElementById('space-status');
@@ -185,6 +187,8 @@
         // 补跑的那一轮是"重载第一页"还是"接着翻页"：连点「加载更多」不能退化成重拉第一页。
         pendingReset: false,
         error: '',
+        // 超分（#72）这类"一次动作的结果"：不是错误，但要留在状态行上，重画也不该被抹掉。
+        notice: '',
         el: document.getElementById(scope + '-gallery'),
         statusEl: document.getElementById(scope + '-status'),
         moreEl: document.getElementById(scope + '-more')
@@ -212,7 +216,10 @@
       onAssetChanged: function (updated) {
         syncAssetFlag(updated.id, true);
         loadGallery(galleries.assets, true);
-      }
+      },
+      // 超分（#72）：弹窗只认注入的两个函数，自己不 fetch。
+      upscale: upscaleImage,
+      waitForTask: waitForTask
     });
 
     /** 每个分区的按钮集合：历史多「删除」，历史/收藏多「加入资产」，资产面板多「移出资产」。 */
@@ -220,7 +227,9 @@
       const actions = {
         onFavorite: function (id, next) { return changeFavorite(state, id, next); },
         // 历史 / 收藏 / 资产打开的是同一个弹窗（#52）。
-        onDetail: function (id) { detailPanel.open(id); }
+        onDetail: function (id) { detailPanel.open(id); },
+        // 超分（#72）：卡片上的入口；产物卡片由服务端的 upscalable 挡掉。
+        onUpscale: function (id) { return submitUpscale(state, id); }
       };
       if (state.scope === 'history') {
         // 票面只要求历史能删；收藏页保持「下载 / 取消收藏」（#50 的收藏 AC 里没有删除）。
@@ -252,6 +261,9 @@
         state.statusEl.textContent = state.scope === 'assets'
           ? assetEmptyMessage(account !== null)
           : emptyMessage(state.scope, account !== null);
+      } else if (state.notice) {
+        // 超分这类动作的结果：列表刷新完也留着，直到下一次动作改写它。
+        state.statusEl.textContent = state.notice;
       } else {
         state.statusEl.textContent = '';
       }
@@ -331,6 +343,39 @@
         applyFavorite(await setFavorite(id, next));
       } catch (err) {
         state.error = err.message || '收藏失败，请稍后再试。';
+        paint(state);
+      }
+    }
+
+    /** 超分（#72）：提交 → 已有产物就直接打开；否则等任务结束，再重拉两格（产物是新卡片）。 */
+    async function submitUpscale(state, imageId) {
+      state.error = '';
+      state.notice = '正在提交超分…';
+      paint(state);
+      try {
+        const result = await upscaleImage(imageId);
+        state.notice = upscaleSubmittedText(result);
+        if (hasProduct(result)) {
+          paint(state);
+          detailPanel.open(result.image_id);
+          return;
+        }
+        const task = await waitForTask(result.task_id);
+        state.notice = upscaleDoneText(task);
+        if (task.status !== 'completed') {
+          state.error = state.notice;
+          state.notice = '';
+          paint(state);
+          return;
+        }
+        // 产物是历史里的新卡片：两格都重拉第一页（收藏页可能没有它，重拉也无害）。
+        loadGallery(galleries.history, true);
+        loadGallery(galleries.favorites, true);
+      } catch (err) {
+        state.notice = '';
+        state.error = err && err.status === 410
+          ? '这张图已过期，无法超分。'
+          : (err && err.message ? err.message : '超分失败，请稍后再试。');
         paint(state);
       }
     }

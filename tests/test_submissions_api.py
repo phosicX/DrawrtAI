@@ -1,0 +1,458 @@
+"""#73 投稿：从资产进待审、配额 / 锁定、撤回、L1 与审阅副本。
+
+接缝与 #71 资产一致：**应用 HTTP 行为 + 文件型 SQLite**；不 sleep，不碰真实 ComfyUI。
+拒绝 / 通过由测试直接改库模拟（审批流是 #74 的票）。
+"""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
+
+from app.core.config import Settings
+from app.db.models import Submission
+from app.services.submissions import SubmissionLimit
+from app.services.text_gate import CloudReviewerUnavailable
+from tests.fake_comfy import FakeComfyServer
+from tests.helpers import (
+    TEST_EMAIL,
+    TEST_PASSWORD,
+    error_code,
+    freeze_user,
+    generate_task,
+    image_display_path,
+    make_client,
+    promote_to_admin,
+)
+
+
+class _UnavailableReviewer:
+    """云端复核不可用的桩：只用于 `text_degraded`（ADR-0007 §8）。"""
+
+    def review(self, _text: str) -> None:
+        raise CloudReviewerUnavailable("timeout")
+
+
+def _asset(client: TestClient, fake_comfy: FakeComfyServer, count: int = 1) -> list[int]:
+    """生成 `count` 张图并全部加入资产，返回资产 id 列表。"""
+
+    task = generate_task(client, fake_comfy, count=count)
+    asset_ids: list[int] = []
+    for image in task["images"]:
+        response = client.put(f"/api/assets/{image['id']}")
+        assert response.status_code == 200, response.text
+        asset_ids.append(int(response.json()["asset"]["id"]))
+    return asset_ids
+
+
+def _submit(
+    client: TestClient,
+    asset_id: int,
+    *,
+    title: str = "晚风里的图书馆",
+    description: str | None = "一张安静的插画",
+    hide_prompt: bool = False,
+):
+    return client.post(
+        "/api/submissions",
+        json={
+            "asset_id": asset_id,
+            "title": title,
+            "description": description,
+            "hide_prompt": hide_prompt,
+        },
+    )
+
+
+def _submissions(client: TestClient) -> list[dict[str, object]]:
+    response = client.get("/api/submissions")
+    assert response.status_code == 200, response.text
+    return list(response.json()["submissions"])
+
+
+def _rows(client: TestClient) -> list[Submission]:
+    with client.app.state.runtime.db.session_factory() as session:
+        return list(session.scalars(select(Submission).order_by(Submission.id)).all())
+
+
+def _set_status(
+    client: TestClient,
+    submission_id: int,
+    status: str,
+    reason: str | None = None,
+) -> None:
+    with client.app.state.runtime.db.session_factory() as session:
+        session.execute(
+            update(Submission)
+            .where(Submission.id == submission_id)
+            .values(status=status, reason=reason)
+        )
+        session.commit()
+
+
+def test_create_pending_copies_display_bytes_and_lists_it(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：资产投稿成功即 pending；审阅副本是展示图字节直拷；我的投稿能读回。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        response = _submit(client, asset_id)
+
+        assert response.status_code == 201, response.text
+        submission = response.json()["submission"]
+        assert submission["status"] == "pending"
+        assert submission["asset_id"] == asset_id
+        assert submission["attempt_no"] == 1
+        assert submission["text_degraded"] is False
+        assert submission["work_id"] is None
+        assert submission["url"] == f"/api/images/{submission['image_id']}"
+        assert datetime.fromisoformat(submission["created_at"])
+
+        rows = _rows(client)
+        assert len(rows) == 1
+        row = rows[0]
+        # 审阅副本：展示图字节直拷（ADR-0007 §5），不是重新转码。
+        assert row.review_image_path is not None
+        copy = settings.data_dir / "works" / "pending" / f"{row.id}.webp"
+        assert Path(row.review_image_path) == copy
+        assert copy.read_bytes() == image_display_path(settings, row.image_id).read_bytes()
+        # 元数据快照抄进投稿行，供审批页与作品详情使用。
+        assert row.model and row.model_name
+        assert row.positive_prompt and row.negative_prompt is not None
+        assert row.steps >= 1 and row.width == 1024 and row.height == 1024
+
+        listed = _submissions(client)
+        assert [item["id"] for item in listed] == [submission["id"]]
+        assert listed[0]["title"] == "晚风里的图书馆"
+
+
+def test_hide_prompt_never_stores_the_prompts(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：`hide_prompt=true` 时快照里的正负提示词是 NULL，不是"存着不返回"。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        response = _submit(client, asset_id, hide_prompt=True)
+
+        assert response.status_code == 201, response.text
+        assert response.json()["submission"]["hide_prompt"] is True
+        row = _rows(client)[0]
+        assert row.hide_prompt is True
+        assert row.positive_prompt is None
+        assert row.negative_prompt is None
+
+
+def test_submission_requires_a_live_owned_asset(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：只投资产里的自产图；没入资产 / 别人的 / 已移出的资产都是 404。"""
+
+    with make_client(settings) as client:
+        task = generate_task(client, fake_comfy)
+        image_id = int(task["images"][0]["id"])
+
+        # 没入资产：不能投。
+        not_asset = _submit(client, image_id)
+        assert not_asset.status_code == 404
+        assert error_code(not_asset) == "E_NOT_FOUND"
+
+        asset_id = _asset(client, fake_comfy)[0]
+        # 别人看不到、也不能投我的资产。
+        with make_client(settings, email="other@example.com", password=TEST_PASSWORD) as other:
+            assert other.get("/api/submissions").json()["submissions"] == []
+            assert _submit(other, asset_id).status_code == 404
+
+        # 移出资产后同样不能投。
+        removed = client.delete(f"/api/assets/{asset_id}")
+        assert removed.status_code == 204
+        assert _submit(client, asset_id).status_code == 404
+        assert _rows(client) == []
+
+
+def test_l1_blocked_title_creates_no_row_and_no_copy(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：标题 / 描述过 L1；命中 422，不落行、不落副本、不耗次数。"""
+
+    blocklist = settings.data_dir / "moderation" / "blocklist.txt"
+    blocklist.parent.mkdir(parents=True, exist_ok=True)
+    blocklist.write_text("sexual\tsyntheticword\n", encoding="utf-8")
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        response = _submit(client, asset_id, title="syntheticword 的午后")
+
+        assert response.status_code == 422
+        assert error_code(response) == "E_BLOCKED_TEXT"
+        assert _rows(client) == []
+        works = settings.data_dir / "works" / "pending"
+        assert not works.exists() or list(works.iterdir()) == []
+
+
+def test_text_gate_degraded_is_recorded(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：云端复核不可用时放行，但 `text_degraded` 落库（审批页必须标出）。"""
+
+    with make_client(settings, reviewer=_UnavailableReviewer()) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        response = _submit(client, asset_id)
+
+        assert response.status_code == 201, response.text
+        assert response.json()["submission"]["text_degraded"] is True
+        assert _rows(client)[0].text_degraded is True
+
+
+def test_admin_cannot_submit_but_frozen_user_can_still_read(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """ADR-0007 §2：管理员不能投稿；冻结账号只能读不能写。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+
+        promote_to_admin(client)
+        forbidden = _submit(client, asset_id)
+        assert forbidden.status_code == 403
+        assert error_code(forbidden) == "E_FORBIDDEN"
+
+        freeze_user(client, TEST_EMAIL)
+        frozen = _submit(client, asset_id)
+        assert frozen.status_code == 403
+        assert error_code(frozen) == "E_ACCOUNT_FROZEN"
+        assert client.get("/api/submissions").status_code == 200
+
+
+def test_pending_limit_and_one_active_submission_per_asset(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：pending ≤ `SUBMIT_PENDING_MAX`；同一资产同时只能有一条 pending。"""
+
+    with make_client(replace(settings, submit_pending_max=1)) as client:
+        asset_ids = _asset(client, fake_comfy, count=2)
+        assert _submit(client, asset_ids[0]).status_code == 201
+
+        duplicate = _submit(client, asset_ids[0])
+        assert duplicate.status_code == 409
+        assert error_code(duplicate) == "E_SUBMIT_LIMIT"
+        assert duplicate.json()["error"]["detail"]["reason"] == "duplicate"
+
+        limited = _submit(client, asset_ids[1])
+        assert limited.status_code == 409
+        assert error_code(limited) == "E_SUBMIT_LIMIT"
+        assert limited.json()["error"]["detail"]["reason"] == "pending"
+
+
+def test_approved_limit_blocks_new_submissions(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：已上架作品达 `SUBMIT_APPROVED_MAX` 后不能再投（409，reason=approved）。"""
+
+    with make_client(replace(settings, submit_approved_max=1)) as client:
+        asset_ids = _asset(client, fake_comfy, count=2)
+        first = _submit(client, asset_ids[0]).json()["submission"]
+        _set_status(client, first["id"], "approved")
+
+        limited = _submit(client, asset_ids[1])
+        assert limited.status_code == 409, limited.text
+        assert error_code(limited) == "E_SUBMIT_LIMIT"
+        assert limited.json()["error"]["detail"]["reason"] == "approved"
+
+
+def test_concurrent_duplicate_submissions_leave_exactly_one_row(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：并发重复提交也不能出现两条 pending；服务层的锁负责这个窗口。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        owner_id = int(client.get("/api/auth/me").json()["user"]["id"])
+        runtime = client.app.state.runtime
+        barrier = threading.Barrier(2)
+
+        def attempt() -> str:
+            barrier.wait(timeout=5)
+            try:
+                runtime.submissions.create(
+                    owner_id,
+                    role="user",
+                    asset_id=asset_id,
+                    title="并发投稿",
+                    description=None,
+                    hide_prompt=False,
+                )
+            except SubmissionLimit as exc:
+                return exc.reason
+            return "created"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = sorted(pool.map(lambda _: attempt(), range(2)))
+
+        assert outcomes == ["created", "duplicate"]
+        assert len(_rows(client)) == 1
+
+
+def test_rejected_submission_must_change_before_resubmitting(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：被拒后可重投，但必须改标题或描述；改了就能再进 pending。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        first = _submit(client, asset_id).json()["submission"]
+        _set_status(client, first["id"], "rejected", "构图不合适")
+
+        unchanged = _submit(client, asset_id)
+        assert unchanged.status_code == 400
+        assert error_code(unchanged) == "E_BAD_REQUEST"
+
+        changed = _submit(client, asset_id, description="换了一个更安静的构图")
+        assert changed.status_code == 201, changed.text
+        assert changed.json()["submission"]["attempt_no"] == 2
+        assert changed.json()["submission"]["status"] == "pending"
+
+
+def test_three_rejections_lock_the_asset_but_withdraw_does_not(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：同一资产累计被拒 3 次后锁定；withdrawn 不算被拒。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+
+        # 先投一次再撤回：撤回不算拒绝，也不会锁。
+        first = _submit(client, asset_id).json()["submission"]
+        assert (
+            client.post(f"/api/submissions/{first['id']}/withdraw").status_code == 200
+        )
+        again = _submit(client, asset_id)
+        assert again.status_code == 201
+        second = again.json()["submission"]
+
+        for index in range(2):
+            _set_status(client, second["id"], "rejected", f"理由 {index}")
+            changed = _submit(client, asset_id, title=f"第 {index + 2} 次投稿")
+            assert changed.status_code == 201, changed.text
+            second = changed.json()["submission"]
+
+        # 第三次拒绝后到达上限：再投直接被锁。
+        _set_status(client, second["id"], "rejected", "第三次拒绝")
+        locked = _submit(client, asset_id, title="第四次投稿")
+        assert locked.status_code == 409
+        assert locked.json()["error"]["detail"]["reason"] == "locked"
+
+
+def test_withdraw_only_pending_deletes_the_review_copy(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：只有 pending 能撤回；撤回删审阅副本；重复撤回幂等；别人的投稿 404。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        submission = _submit(client, asset_id).json()["submission"]
+        copy = settings.data_dir / "works" / "pending" / f"{submission['id']}.webp"
+        assert copy.is_file()
+
+        first = client.post(f"/api/submissions/{submission['id']}/withdraw")
+        assert first.status_code == 200, first.text
+        assert first.json()["submission"]["status"] == "withdrawn"
+        assert not copy.exists()
+
+        second = client.post(f"/api/submissions/{submission['id']}/withdraw")
+        assert second.status_code == 200
+        assert second.json()["submission"]["status"] == "withdrawn"
+
+        approved = _submit(client, asset_id, title="再来一次").json()["submission"]
+        _set_status(client, approved["id"], "approved")
+        refused = client.post(f"/api/submissions/{approved['id']}/withdraw")
+        assert refused.status_code == 400
+        assert error_code(refused) == "E_BAD_REQUEST"
+
+        with make_client(settings, email="other@example.com", password=TEST_PASSWORD) as other:
+            assert (
+                other.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 404
+            )
+
+
+def test_list_is_owned_and_newest_first(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：我的投稿只含自己的；最新在前（状态字段完整）。"""
+
+    with make_client(settings) as client:
+        asset_ids = _asset(client, fake_comfy, count=2)
+        first = _submit(client, asset_ids[0]).json()["submission"]
+        second = _submit(client, asset_ids[1], title="第二张").json()["submission"]
+
+        rows = _submissions(client)
+        assert [item["id"] for item in rows] == [second["id"], first["id"]]
+        assert {item["status"] for item in rows} == {"pending"}
+
+        with make_client(settings, email="other@example.com", password=TEST_PASSWORD) as other:
+            assert other.get("/api/submissions").json()["submissions"] == []
+
+
+@pytest.mark.parametrize(
+    ("title", "description", "field"),
+    [
+        ("   ", None, "title"),
+        ("x" * 41, None, "title"),
+        ("正常标题", "x" * 301, "description"),
+    ],
+)
+def test_invalid_text_is_rejected(
+    settings: Settings,
+    fake_comfy: FakeComfyServer,
+    title: str,
+    description: str | None,
+    field: str,
+) -> None:
+    """空白标题 / 超长标题 / 超长描述：400 `E_BAD_REQUEST`，不落行。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        response = _submit(client, asset_id, title=title, description=description)
+
+        assert response.status_code == 400
+        assert error_code(response) == "E_BAD_REQUEST"
+        assert field in response.text
+        with client.app.state.runtime.db.session_factory() as session:
+            assert session.scalar(select(func.count()).select_from(Submission)) == 0
+
+
+def test_surrounding_whitespace_does_not_count_toward_the_title_limit(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """标题先去空白再判长度：40 字正文带首尾空格仍是合法标题（docs/api.md §5.2）。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        title = "x" * 40
+        response = _submit(client, asset_id, title="  " + title + "  ")
+
+        assert response.status_code == 201, response.text
+        assert response.json()["submission"]["title"] == title
+
+
+def test_extra_fields_are_forbidden(settings: Settings, fake_comfy: FakeComfyServer) -> None:
+    """请求体严格（`extra="forbid"`）：前端不能偷偷传 image_id 绕过资产入口。"""
+
+    with make_client(settings) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        response = client.post(
+            "/api/submissions",
+            json={"asset_id": asset_id, "title": "标题", "image_id": 1},
+        )
+        # 应用的异常处理器把 pydantic 校验失败统一映射成 400 E_BAD_REQUEST。
+        assert response.status_code == 400
+        assert error_code(response) == "E_BAD_REQUEST"

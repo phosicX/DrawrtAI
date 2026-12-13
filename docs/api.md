@@ -701,10 +701,11 @@ ComfyUI 侧留下的东西：
   `<ComfyUI 的 --input-directory>/drawrtai_up_*.png`；那个目录只在 ComfyUI 那台机器上存在，
   所以不做成配置项（`COMFY_OUTPUT_DIR` 那套自动清理对它不适用）。
 
-## 5. v0.3 端点（§5.1 / §5.5 已落地，其余为占位）
+## 5. v0.3 端点（§5.1 / §5.2 / §5.5 已落地，其余为占位）
 
 本节立"**有哪些端点、谁能用、成功与主要失败状态码**"；行为与字段细节由各功能票补进来：
-资产 #71（已补，§5.1）、超分 #72（已补，§5.5）、投稿 #73、审批与公开列表 #74、公开面完整化 #75。
+资产 #71（已补，§5.1）、投稿 #73（已补，§5.2）、超分 #72（已补，§5.5）、
+审批与公开列表 #74、公开面完整化 #75。
 后续实现落地时把细节补进对应小节，**路径与权限不许变**（变了就是契约变更，要走 PR）。
 
 角色：`游客` = 不登录；`本人` = 登录且是资源属主；`管理员` = `role='admin'`。
@@ -768,11 +769,70 @@ ComfyUI 侧留下的东西：
 
 ### 5.2 投稿（#73）
 
+投稿 = 把**资产里**的一张自产图送进审批队列（ADR-0007）。作者只能看到自己的投稿；
+审批（#74）另行处理，本节的 `status` 是审批流写给作者看的结果。
+
 | 方法 | 路径 | 权限 | 成功 | 主要错误 |
 |---|---|---|---|---|
-| POST | `/api/submissions` | 本人（管理员不得投稿） | `201` | `422 E_BLOCKED_TEXT`（标题 / 描述命中 L1）、`404 E_NOT_FOUND`（资产不是自己的）、`409 E_SUBMIT_LIMIT`（待审 5 / 已通过 20 / 被拒 3 次锁定） |
+| POST | `/api/submissions` | 本人（管理员不得投稿） | `201` | `422 E_BLOCKED_TEXT`（标题 / 描述命中 L1）、`404 E_NOT_FOUND`（资产不是自己的 / 已移出资产）、`410 E_IMAGE_GONE`（加入资产后像素又被清理）、`400 E_BAD_REQUEST`（标题空白或超长 / 被拒后未改文案）、`409 E_SUBMIT_LIMIT`（待审 5 / 已通过 20 / 同一资产已有在审或已上架 / 被拒 3 次锁定） |
 | GET | `/api/submissions` | 本人 | `200` | — |
-| POST | `/api/submissions/{id}/withdraw` | 作者（`pending` 才可撤回） | `200` | `404 E_NOT_FOUND` |
+| POST | `/api/submissions/{id}/withdraw` | 作者（`pending` 才可撤回，重复撤回幂等） | `200` | `404 E_NOT_FOUND`（不是自己的 / 不存在）、`400 E_BAD_REQUEST`（已通过等不可撤回状态） |
+
+请求体（`extra="forbid"`，不能传 `image_id` 绕过资产入口）：
+
+```json
+{
+  "asset_id": 128,
+  "title": "晚风里的图书馆",
+  "description": "一张安静的插画",
+  "hide_prompt": false
+}
+```
+
+- `title` 必填、去空白后 1–40 字；`description` 选填、≤300 字；`hide_prompt=true` 时**正负提示词
+  快照写 NULL**（不是"存着不返回"，ADR-0007 §3）。
+- 服务端在投稿时把生成元数据（模型 / 正负提示词 / steps / cfg / sampler / scheduler / denoise /
+  seed / 宽高 / `source_created_at`）**快照**进投稿行，供审批页与作品详情使用。
+- `status` 状态机：`pending → approved | rejected`；作者 `pending → withdrawn`。被拒后重投必须
+  改标题或描述（`400 E_BAD_REQUEST`），同一资产累计被拒 3 次后锁定（`409`，
+  `detail.reason="locked"`）；`withdrawn` / 下架不算被拒。
+- `E_SUBMIT_LIMIT` 的 `detail` 形如 `{"reason": "pending" | "approved" | "duplicate" | "locked", "max": 5}`：
+  前端按 `reason` 分支，不解析文案。
+- 标题 / 描述走与生成侧同一个 L1 文本闸（ADR-0002）：命中 `422 E_BLOCKED_TEXT`，**不建行、不落副本、
+  不计投稿次数**；云端复核不可用时放行，但 `text_degraded=true` 落库并在响应里返回，#74 的审批页必须标出。
+- 审阅副本 = 源图**展示图 WEBP 字节直拷**（不缩放、不重编码），先写 `var/works/pending/{submission_id}.webp`；
+  拒绝 / 撤回 / 下架时删除，#74 通过时移到作品路径（ADR-0007 §5）。投稿行只记路径，不记字节。
+- 管理员不能投稿（`403 E_FORBIDDEN`）：审批作品的人不能同时是作者；冻结账号可以 `GET`，写操作
+  `403 E_ACCOUNT_FROZEN`。
+- 别人的投稿、不存在的投稿同回 `404 E_NOT_FOUND`（同形，防枚举）。
+
+`GET /api/submissions` 返回最新在前的完整列表（不分页）：
+
+```json
+{
+  "submissions": [
+    {
+      "id": 31,
+      "asset_id": 128,
+      "image_id": 302,
+      "url": "/api/images/302",
+      "title": "晚风里的图书馆",
+      "description": "一张安静的插画",
+      "hide_prompt": false,
+      "status": "pending",
+      "attempt_no": 1,
+      "text_degraded": false,
+      "work_id": null,
+      "created_at": "2026-12-12T10:00:00",
+      "reviewed_at": null,
+      "reason": null
+    }
+  ]
+}
+```
+
+`POST` 与 `POST .../withdraw` 返回 `200/201 {"submission": <同上>}`；错误体沿用 §1
+（`detail` 在 `error.detail` 下）。
 
 ### 5.3 作品墙（#74 / #75，公开）
 

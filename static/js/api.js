@@ -7,17 +7,19 @@ import { isTerminal } from './queue.js';
 
 /** 业务错误：`code` 是后端错误码（E_AUTH_REQUIRED / E_LOGIN_FAILED / …）。 */
 export class ApiError extends Error {
-  constructor(code, message, status) {
+  constructor(code, message, status, detail) {
     super(message || code || '请求失败');
     this.name = 'ApiError';
     this.code = code || 'E_BAD_REQUEST';
     this.status = status;
+    // `detail` 是后端错误体里的结构化提示（例如 E_SUBMIT_LIMIT.reason），调用方按它分支。
+    this.detail = detail || null;
   }
 }
 
 function parseError(status, data) {
   const error = data && data.error ? data.error : {};
-  return new ApiError(error.code, error.message, status);
+  return new ApiError(error.code, error.message, status, error.detail);
 }
 
 /** 发一次 JSON 请求，永远返回 `{ok, status, data}`；网络异常照常抛出。 */
@@ -257,6 +259,38 @@ export async function markMessagesRead(ids) {
     throw parseError(result.status, result.data);
   }
   return result.data;
+}
+
+// ---- 投稿（#73）：只有资产里的自产图能投；同一资产同时只能有一条在审 / 已上架 ----
+
+/** 我的投稿（最新在前）；每条带状态、源图地址（`/api/images/<image_id>`）与 `text_degraded`。 */
+export async function listSubmissions() {
+  const result = await requestJson('/api/submissions');
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.submissions;
+}
+
+/** 从资产投稿。成功返回 pending 行；配额 / 锁定 / 被拒后未改文案由调用方按 `err.code` 分支。 */
+export async function createSubmission(payload) {
+  const result = await requestJson('/api/submissions', jsonBody(payload));
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.submission;
+}
+
+/** 撤回自己的 pending 投稿；已撤回的重复请求也成功（幂等）。 */
+export async function withdrawSubmission(id) {
+  const result = await requestJson(
+    '/api/submissions/' + encodeURIComponent(id) + '/withdraw',
+    { method: 'POST' }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.submission;
 }
 
 // ---- 管理端（#51）：只有 admin 能调；非 admin / 冻结的 admin 一律 403 ----

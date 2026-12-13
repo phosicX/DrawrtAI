@@ -362,6 +362,12 @@ class Submission(Base):
         nullable=True,
         comment="通过后指向 work.id；与 work.submission_id 互为反向指针（不加外键，避免循环）",
     )
+    text_degraded: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("0"),
+        comment="1 = 投稿时云端复核不可用（只过了本地闸），审批页必须标出（ADR-0007 §3）",
+    )
 
 
 class Work(Base):

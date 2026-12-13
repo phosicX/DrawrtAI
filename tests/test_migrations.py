@@ -64,6 +64,13 @@ V020_COLUMNS: dict[str, frozenset[str]] = {
 
 _STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 
+#: v0.2 两张被改的表原有的约束；迁移必须补上"模型有、这里没有"的那些。
+V020_CONSTRAINTS: dict[str, frozenset[str]] = {
+    "image": frozenset({"ck_image_mode", "fk_image_owner"}),
+    # ck_message_kind 在 v0.2 就存在，但枚举要换宽，单独由 CHECK 子句断言守。
+    "message": frozenset({"ck_message_kind", "fk_message_user"}),
+}
+
 
 def _migration_sql() -> str:
     return MIGRATION_PATH.read_text(encoding="utf-8")
@@ -138,6 +145,26 @@ def test_new_tables_match_the_fresh_install_script() -> None:
         )
         assert block is not None, f"生成段里没有 {table} 的 CREATE TABLE"
         assert block.group(0) in migration, f"{table} 的建表语句与 db/schema.sql 生成段不一致"
+
+
+def test_changed_tables_gain_every_new_constraint() -> None:
+    """不只列：索引 / CHECK / 外键也要进迁移，否则升级库少约束而 CI 仍绿。"""
+
+    sql = _migration_sql().replace("''", "'")
+
+    for table, baseline in V020_CONSTRAINTS.items():
+        new_names = {
+            constraint.name
+            for constraint in Base.metadata.tables[table].constraints
+            if constraint.name
+        } - baseline
+        assert new_names, f"{table} 没有任何新增约束？票面要求 image 有幂等索引与父子外键"
+        for name in sorted(new_names):
+            assert f"CONSTRAINT {name}" in sql, f"迁移没有给 {table} 加 {name}"
+
+    # 两个枚举被改宽：CHECK 子句本身也要跟着换（只加列不改 CHECK 会让 work_review 插不进去）。
+    assert "CHECK (kind IN ('normal', 'upscale'))" in sql
+    assert "CHECK (kind IN ('frozen', 'unfrozen', 'work_review'))" in sql
 
 
 def test_migration_is_rerunnable() -> None:

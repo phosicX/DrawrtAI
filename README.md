@@ -140,7 +140,7 @@ app/
   main.py            FastAPI 入口（应用工厂 create_app）
   api/               thin 路由：health / errors / auth / account / messages / generate / tasks /
                      images / queue
-  core/              config（只读环境变量）、errors（十三码单一来源，v0.2）、logging（只记指纹）、
+  core/              config（只读环境变量）、errors（十五码单一来源，v0.3）、logging（只记指纹）、
                      clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、

@@ -172,7 +172,7 @@ class ImageFavoriteResponse(BaseModel):
 class ErrorInfo(BaseModel):
     """任务级失败原因，错误码与 HTTP 错误体同源。"""
 
-    code: ErrorCode = Field(description="稳定错误码之一（v0.2 共十三个，见 docs/api.md §1）")
+    code: ErrorCode = Field(description="稳定错误码之一（v0.3 共十五个，见 docs/api.md §1）")
     message: str = Field(description="可直接展示给用户的中文文案")
 
 

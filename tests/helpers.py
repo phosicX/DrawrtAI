@@ -163,6 +163,25 @@ def freeze_user(
         session.commit()
 
 
+def travel(
+    client: TestClient,
+    clock: Any,
+    seconds: float,
+    *,
+    email: str = TEST_EMAIL,
+    password: str = TEST_PASSWORD,
+) -> None:
+    """推进注入时钟并重新登录一次。
+
+    会话本身也是 7 天滑动过期（ADR-0006 §3）：时间跳得太远时下一个请求会先撞 401。
+    需要断言保留期 / 墓碑的用例都先走这里，让断言只盯图片生命周期。
+    """
+
+    clock.advance(seconds)
+    response = client.post("/api/auth/login", json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+
+
 def authenticate(
     client: TestClient, *, email: str = TEST_EMAIL, password: str = TEST_PASSWORD
 ) -> dict[str, Any]:

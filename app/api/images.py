@@ -31,7 +31,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
-from app.api.deps import AccountDep, ActiveAccountDep, get_runtime
+from app.api.deps import (
+    AccountDep,
+    ActiveAccountDep,
+    get_runtime,
+    image_gone,
+    image_not_found,
+)
 from app.api.serializers import image_card_info, image_detail_info
 from app.core.errors import ApiError, ErrorCode
 from app.models.api import (
@@ -122,9 +128,9 @@ def _set_favorited(
             image_id, account.id, favorited=favorited
         )
     except ImageNotFound as exc:
-        raise _not_found(image_id) from exc
+        raise image_not_found(image_id) from exc
     except ImageGone as exc:
-        raise _image_gone(image_id) from exc
+        raise image_gone(image_id) from exc
     return ImageFavoriteResponse(image=image_card_info(image))
 
 
@@ -142,9 +148,9 @@ def get_image_detail(
     try:
         detail = runtime.image_library.get_detail(image_id, account.id)
     except ImageNotFound as exc:
-        raise _not_found(image_id) from exc
+        raise image_not_found(image_id) from exc
     except ImageGone as exc:
-        raise _image_gone(image_id) from exc
+        raise image_gone(image_id) from exc
     return ImageDetailResponse(image=image_detail_info(detail))
 
 
@@ -154,9 +160,9 @@ def get_display_image(image_id: int, request: Request, account: AccountDep) -> R
     try:
         payload = runtime.image_library.read_display(image_id, account.id)
     except ImageNotFound as exc:
-        raise _not_found(image_id) from exc
+        raise image_not_found(image_id) from exc
     except ImageGone as exc:
-        raise _image_gone(image_id) from exc
+        raise image_gone(image_id) from exc
     except OSError as exc:
         # 转码失败是本机文件的问题，不是审核结论；只记图片 id，不记图片内容（§5）。
         logger.exception("display transcode failed image=%d", image_id)
@@ -170,9 +176,9 @@ def download_image(image_id: int, request: Request, account: AccountDep) -> Resp
     try:
         payload = runtime.image_library.read_original(image_id, account.id)
     except ImageNotFound as exc:
-        raise _not_found(image_id) from exc
+        raise image_not_found(image_id) from exc
     except ImageGone as exc:
-        raise _image_gone(image_id) from exc
+        raise image_gone(image_id) from exc
     return Response(
         content=payload,
         media_type="image/png",
@@ -191,12 +197,4 @@ def delete_image(image_id: int, request: Request, account: ActiveAccountDep) -> 
     try:
         runtime.image_library.delete(image_id, account.id)
     except ImageNotFound as exc:
-        raise _not_found(image_id) from exc
-
-
-def _not_found(image_id: int) -> ApiError:
-    return ApiError(ErrorCode.E_NOT_FOUND, detail={"image_id": image_id})
-
-
-def _image_gone(image_id: int) -> ApiError:
-    return ApiError(ErrorCode.E_IMAGE_GONE, detail={"image_id": image_id})
+        raise image_not_found(image_id) from exc

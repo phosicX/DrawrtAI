@@ -79,3 +79,15 @@ def require_admin(request: Request, response: Response) -> Account:
 AccountDep = Annotated[Account, Depends(require_account)]
 ActiveAccountDep = Annotated[Account, Depends(require_active_account)]
 AdminDep = Annotated[Account, Depends(require_admin)]
+
+
+def image_not_found(image_id: int) -> ApiError:
+    """按图片 id 操作的 404：取图 / 收藏 / 详情 / 资产共用同一种回答（防枚举，ADR-0006 §4）。"""
+
+    return ApiError(ErrorCode.E_NOT_FOUND, detail={"image_id": image_id})
+
+
+def image_gone(image_id: int) -> ApiError:
+    """行还在但像素已不可取回（过期 / 文件被清理）：410 `E_IMAGE_GONE`。"""
+
+    return ApiError(ErrorCode.E_IMAGE_GONE, detail={"image_id": image_id})

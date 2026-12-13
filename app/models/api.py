@@ -117,6 +117,10 @@ class ImageCardInfo(BaseModel):
     download_url: str = Field(description="下载图 URL（相对路径，PNG 原件）")
     created_at: datetime = Field(description="出图时间（naive UTC）")
     favorited: bool = Field(description="是否已收藏；收藏中的图不受保留期限制")
+    in_asset: bool = Field(
+        default=False,
+        description="是否在资产里（§5.1）；入资产的图同样不受保留期限制",
+    )
     width: int = Field(description="宽（像素）")
     height: int = Field(description="高（像素）")
     model_name: str = Field(description="出图模型名")
@@ -129,6 +133,27 @@ class ImageListResponse(BaseModel):
     next_cursor: int | None = Field(
         default=None, description="下一页游标（本页最后一张的 id）；为 null 时没有更多"
     )
+
+
+class AssetInfo(ImageCardInfo):
+    """资产列表的一项（§5.1）：卡片字段 + 本次加入资产的时间。
+
+    `in_asset` 恒为 `true`；`added_at` 是**本次**加入的时间（移出后重新加入会刷新它）。
+    """
+
+    added_at: datetime = Field(description="本次加入资产的时间（naive UTC）")
+
+
+class AssetResponse(BaseModel):
+    """加入资产（`PUT /api/assets/{image_id}`）的结果：加入之后这一项的卡片字段。"""
+
+    asset: AssetInfo
+
+
+class AssetListResponse(BaseModel):
+    """当前在资产里的图，最新加入在前、不分页（上限由 `ASSET_MAX` 兜底）。"""
+
+    assets: list[AssetInfo]
 
 
 class ImageDetailInfo(BaseModel):
@@ -144,6 +169,9 @@ class ImageDetailInfo(BaseModel):
     download_url: str = Field(description="下载图 URL（相对路径，PNG 原件）")
     created_at: datetime = Field(description="出图时间（naive UTC）")
     favorited: bool = Field(description="是否已收藏；收藏中的图不受保留期限制")
+    in_asset: bool = Field(
+        default=False, description="是否在资产里（§5.1）；详情弹窗据此显示「已在资产」"
+    )
     width: int = Field(description="宽（像素）")
     height: int = Field(description="高（像素）")
     model: str = Field(description="生成时用的模型 key（取自 GET /api/models 的 name）")

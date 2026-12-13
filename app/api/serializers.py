@@ -6,6 +6,7 @@ from typing import Literal, cast
 
 from app.models.api import (
     AdminUserInfo,
+    AssetInfo,
     ErrorInfo,
     ImageCardInfo,
     ImageDetailInfo,
@@ -18,6 +19,7 @@ from app.models.api import (
 )
 from app.services.accounts import Account
 from app.services.admin import AdminUser
+from app.services.assets import AssetItem
 from app.services.images import ImageDetail, ImageSummary
 from app.services.messages import MessageItem
 from app.services.prompt import RewrittenPrompts
@@ -77,9 +79,28 @@ def image_card_info(image: ImageSummary) -> ImageCardInfo:
         download_url=download_url,
         created_at=image.created_at,
         favorited=image.favorited,
+        in_asset=image.in_asset,
         width=image.width,
         height=image.height,
         model_name=image.model_name,
+    )
+
+
+def asset_info(item: AssetItem) -> AssetInfo:
+    """资产列表 / 加入结果的一项：卡片字段与 §3.6.3 同源，另加 `added_at`（#71）。"""
+
+    url, download_url = image_urls(item.image.id)
+    return AssetInfo(
+        id=item.image.id,
+        url=url,
+        download_url=download_url,
+        created_at=item.image.created_at,
+        favorited=item.image.favorited,
+        in_asset=True,
+        width=item.image.width,
+        height=item.image.height,
+        model_name=item.image.model_name,
+        added_at=item.added_at,
     )
 
 
@@ -93,6 +114,7 @@ def image_detail_info(image: ImageDetail) -> ImageDetailInfo:
         download_url=download_url,
         created_at=image.created_at,
         favorited=image.favorited,
+        in_asset=image.in_asset,
         width=image.width,
         height=image.height,
         model=image.model,

@@ -18,6 +18,7 @@
   <div role="tablist" aria-label="用户空间分区">
     <button role="tab" type="button" id="tab-history" aria-controls="panel-history" aria-selected="true">历史</button>
     <button role="tab" type="button" id="tab-favorites" aria-controls="panel-favorites" aria-selected="false">收藏</button>
+    <button role="tab" type="button" id="tab-assets" aria-controls="panel-assets" aria-selected="false">资产</button>
     <button role="tab" type="button" id="tab-messages" aria-controls="panel-messages" aria-selected="false">消息</button>
     <button role="tab" type="button" id="tab-account" aria-controls="panel-account" aria-selected="false">账号</button>
   </div>
@@ -33,6 +34,12 @@
     <p id="favorites-status" class="muted">加载中…</p>
     <div id="favorites-gallery" class="gallery"></div>
     <button type="button" id="favorites-more" class="btn" hidden>加载更多</button>
+  </section>
+  <section id="panel-assets" hidden>
+    <h2>资产</h2>
+    <p class="muted">资产永久保留、不受保留期约束；移出只摘标记，图仍在历史里（并重新受保留期约束）。</p>
+    <p id="assets-status" class="muted">加载中…</p>
+    <div id="assets-gallery" class="gallery"></div>
   </section>
   <section id="panel-messages" hidden>
     <h2>消息</h2>
@@ -62,6 +69,7 @@
   <script type="module">
     import {
       currentUser, changeNickname, changePassword, imageDetail, listImages, listMessages,
+      addAsset, listAssets, removeAsset,
       logout, markMessagesRead, setFavorite, deleteImage, unreadForNav
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
@@ -70,6 +78,10 @@
     import {
       renderGallery, emptyMessage, deleteConfirmText, mergePendingReset
     } from '/js/gallery.js';
+    // 资产（#71）：入口判定、文案与标记同步只有一份，页面不各写一套。
+    import {
+      applyAssetFlag, assetEmptyMessage, assetErrorText, removeAssetErrorText
+    } from '/js/asset.js';
     import { mountDetailDialog } from '/js/detail.js';
 
     const navEl = document.getElementById('site-nav');
@@ -83,7 +95,7 @@
     const messageListEl = document.getElementById('message-list');
     const messagesStatusEl = document.getElementById('messages-status');
 
-    const TABS = ['history', 'favorites', 'messages', 'account'];
+    const TABS = ['history', 'favorites', 'assets', 'messages', 'account'];
 
     let account = null;
     let unread = 0;
@@ -181,41 +193,65 @@
 
     const galleries = {
       history: galleryState('history'),
-      favorites: galleryState('favorites')
+      favorites: galleryState('favorites'),
+      // 资产面板只有一页（上限 ASSET_MAX），没有「加载更多」；moreEl 为 null。
+      assets: galleryState('assets')
     };
 
-    // 详情弹窗（#52）：历史 / 收藏共用同一个；收藏开关仍复用 api.setFavorite。
+    // 详情弹窗（#52）：历史 / 收藏 / 资产共用同一个；收藏开关仍复用 api.setFavorite。
     // 复用参数要回主页的高级模式，所以空间页只带着图片 id 跳过去，不自己造一份表单。
+    // 「加入资产」也在这个弹窗里（#71），成功之后三格一起改标记。
     const detailPanel = mountDetailDialog(document.getElementById('detail-dialog'), {
       loadDetail: imageDetail,
       setFavorite: setFavorite,
+      addAsset: addAsset,
       onReuse: function (detail) {
         window.location.href = '/?reuse=' + encodeURIComponent(detail.id);
       },
-      onFavoriteChanged: function (updated) { applyFavorite(updated); }
+      onFavoriteChanged: function (updated) { applyFavorite(updated); },
+      onAssetChanged: function (updated) {
+        syncAssetFlag(updated.id, true);
+        loadGallery(galleries.assets, true);
+      }
     });
 
-    function paint(state) {
-      renderGallery(state.images, state.el, {
+    /** 每个分区的按钮集合：历史多「删除」，历史/收藏多「加入资产」，资产面板多「移出资产」。 */
+    function galleryActions(state) {
+      const actions = {
         onFavorite: function (id, next) { return changeFavorite(state, id, next); },
-        // 票面只要求历史能删；收藏页保持「下载 / 取消收藏」（#50 的收藏 AC 里没有删除）。
-        onDelete: state.scope === 'history'
-          ? function (id) { return removeImage(state, id); }
-          : null,
-        // 历史与收藏打开的是同一个弹窗（#52）。
+        // 历史 / 收藏 / 资产打开的是同一个弹窗（#52）。
         onDetail: function (id) { detailPanel.open(id); }
-      });
+      };
+      if (state.scope === 'history') {
+        // 票面只要求历史能删；收藏页保持「下载 / 取消收藏」（#50 的收藏 AC 里没有删除）。
+        actions.onDelete = function (id) { return removeImage(state, id); };
+      }
+      if (state.scope === 'history' || state.scope === 'favorites') {
+        actions.onAddAsset = function (id) { return addToAssets(state, id); };
+      }
+      if (state.scope === 'assets') {
+        actions.onRemoveAsset = function (id) { return removeFromAssets(state, id); };
+      }
+      return actions;
+    }
+
+    function paint(state) {
+      renderGallery(state.images, state.el, galleryActions(state));
       const hasImages = state.images.length > 0;
-      // 卡片被删光时仍要能翻到更早的页：只有"确实没有下一页"才收起按钮。
-      state.moreEl.hidden = state.exhausted || (state.cursor === null && !state.loading);
-      // 加载中禁用：连点两次会把第一页的结果当成第二次请求，列表跳回第一页（#50 复审 blocker 1）。
-      state.moreEl.disabled = state.loading;
+      if (state.moreEl) {
+        // 卡片被删光时仍要能翻到更早的页：只有"确实没有下一页"才收起按钮。
+        state.moreEl.hidden = state.exhausted || (state.cursor === null && !state.loading);
+        // 加载中禁用：连点两次会把第一页的结果当成第二次请求，列表跳回第一页（#50 复审 blocker 1）。
+        state.moreEl.disabled = state.loading;
+      }
       if (state.error) {
         state.statusEl.textContent = state.error;
       } else if (state.loading) {
         state.statusEl.textContent = '加载中…';
       } else if (!hasImages) {
-        state.statusEl.textContent = emptyMessage(state.scope, account !== null);
+        state.statusEl.textContent = state.scope === 'assets'
+          ? assetEmptyMessage(account !== null)
+          : emptyMessage(state.scope, account !== null);
       } else {
         state.statusEl.textContent = '';
       }
@@ -243,10 +279,17 @@
         return;
       }
       try {
-        const page = await listImages(state.scope, PAGE_SIZE, state.cursor);
-        state.images = state.images.concat(page.images);
-        state.cursor = page.next_cursor;
-        state.exhausted = page.next_cursor === null;
+        if (state.scope === 'assets') {
+          // 资产只有一页：最新加入在前，没有游标。
+          state.images = await listAssets();
+          state.cursor = null;
+          state.exhausted = true;
+        } else {
+          const page = await listImages(state.scope, PAGE_SIZE, state.cursor);
+          state.images = state.images.concat(page.images);
+          state.cursor = page.next_cursor;
+          state.exhausted = page.next_cursor === null;
+        }
       } catch (err) {
         if (err.status === 401) {
           account = null;  // 会话过期：降级成游客态，不把错误码甩给用户。
@@ -265,15 +308,19 @@
       }
     }
 
-    /** 收藏状态变化后，两格都跟着改（收藏归属变了，过期图也可能该离开历史）。 */
+    /** 收藏状态变化后，三格都跟着改（收藏归属变了，过期图也可能该离开历史）。 */
     function applyFavorite(updated) {
-      galleries.history.images.forEach(function (item) {
-        if (item.id === updated.id) {
-          item.favorited = updated.favorited;
-        }
+      ['history', 'favorites', 'assets'].forEach(function (scope) {
+        const target = galleries[scope];
+        target.images.forEach(function (item) {
+          if (item.id === updated.id) {
+            item.favorited = updated.favorited;
+          }
+        });
       });
       galleries.history.error = '';
       paint(galleries.history);
+      paint(galleries.assets);
       loadGallery(galleries.history, true);
       loadGallery(galleries.favorites, true);
     }
@@ -302,6 +349,42 @@
         });
       } catch (err) {
         state.error = err.status === 404 ? '这张图已经不在了。' : (err.message || '删除失败，请稍后再试。');
+        paint(state);
+      }
+    }
+
+    /** 资产标记变化后同步历史 / 收藏两张卡：同一张图可能同时出现在两个列表里。 */
+    function syncAssetFlag(id, inAsset) {
+      applyAssetFlag(galleries.history.images, id, inAsset);
+      applyAssetFlag(galleries.favorites.images, id, inAsset);
+      paint(galleries.history);
+      paint(galleries.favorites);
+    }
+
+    /** 「加入资产」（#71）的唯一落点：卡片与详情都走这里，历史 / 收藏那张卡跟着变成"已在资产"。 */
+    async function addToAssets(state, id) {
+      state.error = '';
+      try {
+        await addAsset(id);
+        syncAssetFlag(id, true);
+        loadGallery(galleries.assets, true);
+      } catch (err) {
+        state.error = assetErrorText(err);
+        paint(state);
+      }
+    }
+
+    /** 「移出资产」：只摘标记，不删图；移出后重新受保留期约束，真过期了历史会自己消失。 */
+    async function removeFromAssets(state, id) {
+      state.error = '';
+      try {
+        await removeAsset(id);
+        state.images = state.images.filter(function (item) { return item.id !== id; });
+        syncAssetFlag(id, false);
+        paint(state);
+        loadGallery(galleries.history, true);
+      } catch (err) {
+        state.error = removeAssetErrorText(err);
         paint(state);
       }
     }
@@ -346,9 +429,10 @@
       } else {
         fill(account);
       }
-      // 两格都先拉第一页：切 tab 不再等请求；游客态由 paint 显示"登录后查看"。
+      // 三格都先拉第一页：切 tab 不再等请求；游客态由 paint 显示"登录后查看"。
       loadGallery(galleries.history, true);
       loadGallery(galleries.favorites, true);
+      loadGallery(galleries.assets, true);
     }
 
     document.getElementById('nickname-form').addEventListener('submit', async function (event) {

@@ -129,6 +129,7 @@
     import { hrefWithTask, taskIdFromSearch } from '/js/task_link.js';
     import {
       ApiError,
+      addAsset,
       currentUser,
       imageDetail,
       logout,
@@ -651,9 +652,11 @@
     const modelsReady = loadModels();
 
     // 详情弹窗（#52）：结果页每张有 id 的图都能打开它；「复用参数」回填的就是上面那个表单。
+    // #71：「加入资产」也在这里，结果页的详情与用户空间是同一个弹窗。
     const detailPanel = mountDetailDialog(document.getElementById('detail-dialog'), {
       loadDetail: imageDetail,
       setFavorite: setFavorite,
+      addAsset: addAsset,
       onReuse: function (detail) { reuseDetail(detail); }
     });
 

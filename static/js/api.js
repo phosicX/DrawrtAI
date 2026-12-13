@@ -153,6 +153,34 @@ export async function imageDetail(id) {
   return result.data.image;
 }
 
+// ---- 资产（#71）：加入幂等、移出只摘标记；三个端点都只认属主 ----
+
+/** 当前在资产里的图，最新加入在前；返回 `{id, url, …, added_at}` 的数组。 */
+export async function listAssets() {
+  const result = await requestJson('/api/assets');
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.assets;
+}
+
+/** 加入资产（幂等）。已在资产里时原样返回那一项，不新增条目。 */
+export async function addAsset(id) {
+  const result = await requestJson('/api/assets/' + encodeURIComponent(id), { method: 'PUT' });
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.asset;
+}
+
+/** 移出资产：只摘标记，图仍在历史里（并重新受保留期约束）。 */
+export async function removeAsset(id) {
+  const result = await requestJson('/api/assets/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (!result.ok) {
+    throw parseError(result.status, result.data);
+  }
+}
+
 // ---- 消息（#53）：只读，打开消息页即全部标已读；没有删除 / 清空接口 ----
 
 /** 我的消息（最新在前）与未读数，返回 `{messages, unread}`。 */

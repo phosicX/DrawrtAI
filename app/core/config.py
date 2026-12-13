@@ -82,6 +82,10 @@ class Settings:
     # 每用户待审投稿上限与已通过作品上限（#73，ADR-0007 §2）；超出回 `E_SUBMIT_LIMIT`。
     submit_pending_max: int = 5
     submit_approved_max: int = 20
+    # 同一资产累计投稿次数（含撤回、含被拒）与每用户保留的已终结历史条数（#84，ADR-0007 §4）；
+    # 超次数回 `E_SUBMIT_LIMIT`，超条数由 `SubmissionService` 物理删行。
+    submit_attempt_max: int = 10
+    submit_history_max: int = 20
     # 过期图的清理线程间隔（启动时必定先清一次）。
     image_cleanup_interval_s: float = 300.0
     data_dir: Path = DEFAULT_DATA_DIR
@@ -136,6 +140,8 @@ class Settings:
             asset_max=_env_int(source, "ASSET_MAX", 200),
             submit_pending_max=_env_int(source, "SUBMIT_PENDING_MAX", 5),
             submit_approved_max=_env_int(source, "SUBMIT_APPROVED_MAX", 20),
+            submit_attempt_max=_env_int(source, "SUBMIT_ATTEMPT_MAX", 10),
+            submit_history_max=_env_int(source, "SUBMIT_HISTORY_MAX", 20),
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,

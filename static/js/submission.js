@@ -63,6 +63,9 @@ export function submissionErrorText(err) {
     if (reason === 'locked') {
       return '这张图已被拒绝 3 次，不能再投稿了。换一张图试试。';
     }
+    if (reason === 'attempts') {
+      return '这张图投稿次数已达上限，不能再投了。换一张图试试。';
+    }
     return '投稿数量已达上限，或这张图已被锁定。';
   }
   if (err.code === 'E_BLOCKED_TEXT') {

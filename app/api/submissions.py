@@ -5,6 +5,7 @@
 - 只有**当前在资产里**的自产图能投；别人的资产、不存在的资产同回 `404 E_NOT_FOUND`；
 - 每用户 pending ≤5、approved ≤20，同一资产同时只能有一条 pending / approved
   → `409 E_SUBMIT_LIMIT`；
+- 同一资产累计投稿次数（撤回、被拒都算，#84）到顶 → `409`，`reason="attempts"`；
 - 同一资产累计被拒 3 次后锁定（`409`，`reason="locked"`）；被拒后重投必须改标题或描述 → `400`；
 - 标题 / 描述过 L1：命中 → `422 E_BLOCKED_TEXT`，不建行、不耗次数；
 - 管理员不能投稿 → `403 E_FORBIDDEN`；冻结账号不能写 → `403 E_ACCOUNT_FROZEN`。

@@ -75,6 +75,8 @@ class Runtime:
             self.text_gate,
             max_pending=settings.submit_pending_max,
             max_approved=settings.submit_approved_max,
+            max_attempts=settings.submit_attempt_max,
+            history_max=settings.submit_history_max,
         )
         # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程；注销时由它清图片。
         self.accounts = Accounts(

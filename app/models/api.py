@@ -627,7 +627,10 @@ class SubmissionResponse(BaseModel):
 
 
 class SubmissionListResponse(BaseModel):
-    """我的投稿，最新在前；不分页（pending ≤5、approved ≤20，其余是历史）。"""
+    """我的投稿，最新在前；不分页——条数上界由配额与历史清理兜住（`docs/api.md` §5.2）：
+    pending ≤5、approved ≤20、每资产 ≤3 条 rejected、最近 `SUBMIT_HISTORY_MAX` 条 withdrawn，
+    外加每个资产的最新一行（累计次数靠它计数）。
+    """
 
     submissions: list[SubmissionInfo]
 

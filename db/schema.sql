@@ -123,8 +123,12 @@ CREATE TABLE IF NOT EXISTS asset (
 
 -- 投稿：一张资产 + 标题 / 描述 / 是否隐藏提示词（ADR-0007 §3）。
 --
--- 状态机见 ADR-0007 §4；`review_image_path` 是待审区的审阅副本，通过时 move 到作品目录，
+-- 状态机见 ADR-0007 §4；`review_image_path` 是审阅副本的图，通过时 move 到作品目录，
 -- 全程不缩放、不重编码（审批面 = 公开面 = 留存面）。
+--
+-- 后面的「元数据快照」列与 `work` 同形：**投稿时**就从源图抄一份，审批页只认这份，
+-- 不回头读 `image`（ADR-0007 §3 "元数据快照写进记录"）。隐藏提示词时正负提示词写 NULL，
+-- 不是"存着不返回"——审批面因此也看不到它。
 CREATE TABLE IF NOT EXISTS submission (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   owner_id BIGINT UNSIGNED NOT NULL,
@@ -136,6 +140,19 @@ CREATE TABLE IF NOT EXISTS submission (
   status VARCHAR(16) NOT NULL DEFAULT 'pending',
   attempt_no SMALLINT UNSIGNED NOT NULL COMMENT '该资产第几次投稿（累计被拒 3 次后锁定）' DEFAULT 1,
   review_image_path VARCHAR(300) COMMENT '审阅副本路径；通过时 move 到作品目录，是同一份字节',
+  model VARCHAR(64) NOT NULL,
+  model_name VARCHAR(120) NOT NULL,
+  positive_prompt TEXT COMMENT 'hide_prompt=1 时写 NULL，快照里不留',
+  negative_prompt TEXT,
+  steps SMALLINT UNSIGNED NOT NULL,
+  cfg FLOAT NOT NULL,
+  sampler VARCHAR(64) NOT NULL,
+  scheduler VARCHAR(64) NOT NULL,
+  denoise FLOAT NOT NULL,
+  seed BIGINT UNSIGNED NOT NULL,
+  width SMALLINT UNSIGNED NOT NULL,
+  height SMALLINT UNSIGNED NOT NULL,
+  source_created_at DATETIME(6) NOT NULL COMMENT '源图的生成时间（详情页展示用）',
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   reviewed_at DATETIME(6),
   reviewed_by BIGINT UNSIGNED,

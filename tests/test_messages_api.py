@@ -306,6 +306,20 @@ def _seed_approved_submission(client: TestClient) -> tuple[int, int]:
             description=None,
             hide_prompt=True,
             status="approved",
+            model="anima",
+            model_name="Anima",
+            # 勾了隐藏提示词：快照里写 NULL（ADR-0007 §3）。
+            positive_prompt=None,
+            negative_prompt=None,
+            steps=20,
+            cfg=7.0,
+            sampler="euler",
+            scheduler="normal",
+            denoise=1.0,
+            seed=1,
+            width=1024,
+            height=1024,
+            source_created_at=now,
         )
         session.add(submission)
         session.flush()

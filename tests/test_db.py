@@ -120,6 +120,34 @@ def test_hidden_prompt_works_allow_null_prompts_structurally() -> None:
     assert work.c.seed.nullable is False
 
 
+def test_submission_carries_the_metadata_snapshot() -> None:
+    """ADR-0007 §3：审阅副本 = 展示图 + **元数据快照**，快照在投稿时就落库。"""
+
+    submission = Base.metadata.tables["submission"]
+
+    for column in (
+        "model",
+        "model_name",
+        "positive_prompt",
+        "negative_prompt",
+        "steps",
+        "cfg",
+        "sampler",
+        "scheduler",
+        "denoise",
+        "seed",
+        "width",
+        "height",
+        "source_created_at",
+    ):
+        assert column in submission.c, f"submission 缺快照列 {column}"
+    # 隐藏提示词时写 NULL，不是"存着不返回"；其余快照列仍必须是 NOT NULL。
+    assert submission.c.positive_prompt.nullable is True
+    assert submission.c.negative_prompt.nullable is True
+    assert submission.c.steps.nullable is False
+    assert submission.c.source_created_at.nullable is False
+
+
 def test_manual_and_generated_sections_are_both_present() -> None:
     """手工段（建库 / 账号 / 授权 / USE）不能被生成器吃掉。"""
 

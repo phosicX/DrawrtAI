@@ -10,6 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.errors import ErrorCode
 
+#: 消息类型，与库里的 `ck_message_kind` 同值。**值域只在这里定义一次**：
+#: `app/api/serializers.py` 直接导入它，避免"加一个类型要改两处"。
+MessageKind = Literal["frozen", "unfrozen", "work_review"]
+
 
 class GenerateMode(StrEnum):
     """普通模式由云端 LLM 改写提示词；高级模式原样使用用户提示词。"""
@@ -391,7 +395,7 @@ class MessageInfo(BaseModel):
     """
 
     id: int
-    kind: Literal["frozen", "unfrozen", "work_review"] = Field(
+    kind: MessageKind = Field(
         description="frozen / unfrozen / work_review，与库里的 CHECK 同值"
     )
     body: str = Field(description="消息正文；冻结消息里含管理员填写的原因")

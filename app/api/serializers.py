@@ -11,6 +11,7 @@ from app.models.api import (
     ImageDetailInfo,
     ImageInfo,
     MessageInfo,
+    MessageKind,
     RewrittenPromptsInfo,
     TaskResponse,
     UserInfo,
@@ -25,7 +26,6 @@ from app.services.queue import ImageRecord, QueuePosition, Task
 #: 与 `app/db/models.py` 的 CHECK 约束同值；cast 只是告诉类型检查器"库已经校验过"。
 Role = Literal["user", "admin"]
 Status = Literal["active", "frozen"]
-MessageKind = Literal["frozen", "unfrozen", "work_review"]
 Mode = Literal["normal", "advanced"]
 
 # 命中审核的图不返回原图 URL：展示位指向这张静态占位图（#14，GLOSSARY 的 CENSORED 占位图）。

@@ -256,8 +256,12 @@ class Asset(Base):
 class Submission(Base):
     """投稿：一张资产 + 标题 / 描述 / 是否隐藏提示词（ADR-0007 §3）。
 
-    状态机见 ADR-0007 §4；`review_image_path` 是待审区的审阅副本，通过时 move 到作品目录，
+    状态机见 ADR-0007 §4；`review_image_path` 是审阅副本的图，通过时 move 到作品目录，
     全程不缩放、不重编码（审批面 = 公开面 = 留存面）。
+
+    后面的「元数据快照」列与 `work` 同形：**投稿时**就从源图抄一份，审批页只认这份，
+    不回头读 `image`（ADR-0007 §3 "元数据快照写进记录"）。隐藏提示词时正负提示词写 NULL，
+    不是"存着不返回"——审批面因此也看不到它。
     """
 
     __tablename__ = "submission"
@@ -322,6 +326,24 @@ class Submission(Base):
         String(300),
         nullable=True,
         comment="审阅副本路径；通过时 move 到作品目录，是同一份字节",
+    )
+    # ---- 元数据快照：投稿时一次定下（ADR-0007 §3）----
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    positive_prompt: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="hide_prompt=1 时写 NULL，快照里不留"
+    )
+    negative_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    steps: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    cfg: Mapped[float] = mapped_column(Float, nullable=False)
+    sampler: Mapped[str] = mapped_column(String(64), nullable=False)
+    scheduler: Mapped[str] = mapped_column(String(64), nullable=False)
+    denoise: Mapped[float] = mapped_column(Float, nullable=False)
+    seed: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    width: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    height: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    source_created_at: Mapped[datetime] = mapped_column(
+        Timestamp, nullable=False, comment="源图的生成时间（详情页展示用）"
     )
     created_at: Mapped[datetime] = mapped_column(
         Timestamp,

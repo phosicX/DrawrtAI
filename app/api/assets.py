@@ -59,6 +59,10 @@ def add_asset(image_id: int, request: Request, account: ActiveAccountDep) -> Ass
         raise image_not_found(image_id) from exc
     except ImageGone as exc:
         raise image_gone(image_id) from exc
+    except AssetNotFound as exc:
+        # 服务层在"图片刚被并发硬删"时抛它（FK 竞态 / 标记行找不到图片行）：结论同"没有这张图"，
+        # 不能让它落到全局兜底变成 503 E_COMFY_DOWN（交叉审 B1）。
+        raise image_not_found(image_id) from exc
     except AssetFull as exc:
         raise ApiError(
             ErrorCode.E_ASSET_FULL,

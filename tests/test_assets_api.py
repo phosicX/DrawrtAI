@@ -17,12 +17,14 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.core.clock import FrozenClock
 from app.core.config import Settings
 from app.db.models import Asset
+from app.services.assets import AssetNotFound
 from tests.fake_comfy import HIT, FakeComfyServer
 from tests.helpers import (
     TEST_EMAIL,
@@ -253,6 +255,31 @@ def test_assets_are_private_to_their_owner(
         assert missing.status_code == 404
         assert missing.json()["error"]["code"] == "E_NOT_FOUND"
         assert _assets(other) == []
+
+
+def test_asset_not_found_from_the_service_becomes_404(
+    settings: Settings,
+    fake_comfy: FakeComfyServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """交叉审 B1：服务层的 `AssetNotFound`（图片被并发硬删 / 标记行找不到图片行）必须翻成 404。
+
+    这条分支落到全局兜底时是 `503 E_COMFY_DOWN`——错误码与 §5.1 的契约、以及"没有这张图"
+    的语义都不符。直接让服务层抛它，只验路由的翻译。
+    """
+
+    with make_client(settings) as client:
+        runtime = client.app.state.runtime
+
+        def boom(image_id: int, owner_id: int) -> None:
+            raise AssetNotFound(str(image_id))
+
+        monkeypatch.setattr(runtime.assets, "add", boom)
+        response = client.put("/api/assets/12345")
+
+        assert response.status_code == 404, response.text
+        assert response.json()["error"]["code"] == "E_NOT_FOUND"
+        assert response.json()["error"]["detail"] == {"image_id": 12345}
 
 
 def test_guests_cannot_list_or_change_assets(

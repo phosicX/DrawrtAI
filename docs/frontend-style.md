@@ -16,6 +16,8 @@
   用户空间是 `space.html`，后台是 `admin.html`。拆页/新增页面时同样只 link 这一份。
 - `static/theme.css` 里按顺序分四段：变量 → 基础元素 → 四类组件 → 各页面局部规则。
   新增页面把自己的局部规则放到最后一节，不要复制别页的规则。
+- 基础元素与各页局部规则不是第五类组件，而是为了满足「样式来源只有一处」才放进同一文件；
+  #77 若要把组件层单独拆出去，直接在这个文件里分节整理即可。
 
 ## 2. 变量
 
@@ -33,6 +35,10 @@
 | `--radius-sm` / `--radius-md` / `--radius-lg` / `--radius-pill` | 小圆角 / 控件 / 卡片 / 胶囊（角标） |
 | `--font-family` / `--font-size-xs` … `--font-size-xl` / `--line-height` | 字体、字号刻度、行高 |
 
+> #70 只做变量归一：后台表格的 `.95rem`、用户空间卡片图注的 `.8rem` 统一到
+> `--font-size-sm`（`.85rem`）；`.dialog` 补了边框 / 内边距 / 遮罩。若后续要求逐像素还原，
+> 把这几处改回原值即可。
+
 ## 3. 四类组件
 
 ### 按钮 `.btn`
@@ -43,7 +49,8 @@
 <button type="button" class="btn btn--danger">删除 / 冻结</button>
 ```
 
-- 一个页面里主操作最多一个（`btn--primary`），危险操作一律 `btn--danger`。
+- 主操作（`btn--primary`）按**每个表单**只给一个；同一个对话框里有多个表单（登录 / 注册）
+  时各自一个。危险操作一律 `btn--danger`。
 - 禁用用原生 `disabled`，样式已包含；不要自己写 `opacity`。
 - JS 生成按钮时也要 `className = 'btn'`（例如 `gallery.js`、`detail.js`、`admin.js`、`nav.js`）。
 
@@ -92,7 +99,7 @@
 
 ## 4. 全局导航（`static/js/nav.js`）
 
-五个入口的顺序固定在 `SITE_NAV` 里，所有页面共用：
+本版四个入口的顺序固定在 `SITE_NAV` 里，所有页面共用：
 
 | 入口 | 现状 |
 |---|---|
@@ -100,7 +107,10 @@
 | 文生图 | `/index.html`（与首页暂时共用，直到 #76） |
 | 画廊 | **占位**：渲染成带「即将上线」提示的 `span`，不是链接，点击不会 404 |
 | 用户空间 | `/space.html`（未读数角标挂在这里） |
-| 后台 | **占位**：提示「管理员登录后可用」；`/admin.html` 已存在，但导航入口的权限语义（只对管理员显示）由 #76 的导航收口切换 |
+
+第五项「后台」由 #76 的导航收口新增：#76 的 AC 是「后台入口只在管理员登录后出现」，
+所以那一版要连同 ADR-0006 §6 / `docs/api.md` 的管理入口规则一起改；#70 不放这一项，
+避免在样式票里提前改导航的权限语义。
 
 用法：
 
@@ -115,13 +125,13 @@ renderNav(document.getElementById('site-nav'), {
 });
 ```
 
-- `navItems(user, unread)` 返回站点五项 + 账号区（游客是「登录 / 注册」，登录后是昵称与「登出」）。
+- `navItems(user, unread)` 返回站点四项 + 账号区（游客是「登录 / 注册」，登录后是昵称与「登出」）。
 - 纯函数返回 `{kind, key, label, href?, hint?, badge?, action?}`；`renderNav` 只负责画 DOM，
   所以 `tests/test_static_js.py` 能在 node 里直接断言「有哪几项、哪几项是占位、角标挂在哪一项」。
 - 画廊页落地时（#73 / #76）只改 `SITE_NAV` 里画廊这一项：去掉 `placeholder`、补 `href`，
   其余页面不用动。**不要**在占位项里写一个指向不存在页面的 `href`。
-- 后台同理：#76 把 `placeholder` 换成 `href: '/admin.html'` 并加上「只对管理员出现」的过滤
-  与配套测试；#70 不提前改这条权限语义（ADR-0006 §6 仍然成立）。
+- 后台由 #76 新增：`SITE_NAV` 加 `{ key: 'admin', label: '后台', href: '/admin.html' }`
+  并按管理员身份过滤，连同 ADR-0006 §6 / `docs/api.md` 与本文件的导航表一起改。
 
 ## 5. 改动的边界
 

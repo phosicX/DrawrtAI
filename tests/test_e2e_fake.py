@@ -410,8 +410,10 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
     theme = client.get("/theme.css")
     assert theme.status_code == 200
     assert "#results" in theme.text
-    assert "display: grid" in theme.text
-    assert "grid-template-columns" in theme.text
+    # 断言必须落在 #results 这条规则里：分开 grep 全文件的话，规则丢了也照样绿。
+    results_rule = theme.text.split("#results", 1)[1].split("}", 1)[0]
+    assert "display: grid" in results_rule
+    assert "grid-template-columns" in results_rule
 
 
 def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> None:

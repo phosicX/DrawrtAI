@@ -876,20 +876,20 @@ def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path
     rendered = _run_harness(NAV_HARNESS, NAV_JS, tmp_path)
     guest = rendered["guest"]
     assert [item["kind"] for item in guest] == [
-        "link", "link", "placeholder", "link", "placeholder", "button",
+        "link", "link", "placeholder", "link", "button",
     ]
     assert [item["label"] for item in guest][-1] == "登录 / 注册"
     assert guest[-1]["action"] == "login"
 
     user = rendered["user"]
     assert [item["kind"] for item in user] == [
-        "link", "link", "placeholder", "link", "placeholder", "text", "button",
+        "link", "link", "placeholder", "link", "text", "button",
     ]
-    assert [item["label"] for item in user[:5]] == [
-        "首页", "文生图", "画廊", "用户空间", "后台",
+    assert [item["label"] for item in user[:4]] == [
+        "首页", "文生图", "画廊", "用户空间",
     ]
-    assert user[5]["label"] == "你好，小明"
-    assert user[6]["action"] == "logout"
+    assert user[4]["label"] == "你好，小明"
+    assert user[5]["action"] == "logout"
 
     labels = [item["label"] for item in rendered["frozen"]]
     assert any("冻结" in label for label in labels)
@@ -960,7 +960,7 @@ def test_nav_shows_the_unread_badge_and_caps_it(tmp_path: Path) -> None:
     rendered = _run_harness(NAV_BADGE_HARNESS, NAV_JS, tmp_path)
     assert rendered["itemBadge"] == "3"
     assert rendered["zero"] is None
-    # 游客也看到站点导航（#70 的五项），但没有未读角标，登录入口仍在。
+    # 游客也看到站点导航（#70 的四项），但没有未读角标，登录入口仍在。
     assert any(item["kind"] == "button" and item["action"] == "login" for item in rendered["guest"])
     assert [item.get("badge") for item in rendered["guest"]] == [None] * len(rendered["guest"])
     assert rendered["linkLabel"] == "用户空间"
@@ -1313,8 +1313,8 @@ process.stdout.write(JSON.stringify({
 def test_user_pages_never_link_to_the_admin_page(tmp_path: Path) -> None:
     """ADR-0006 §6：`/admin.html` 只由登录跳转进入，导航条（含管理员）不挂管理入口。
 
-    #70 把「后台」列进五项导航，但这一版仍只是占位（不可点）；#76 的导航收口才把它切成
-    「仅管理员可见」的真链接，届时由 #76 同步改 ADR 与本用例。
+    #70 只做四项（首页 / 文生图 / 画廊 / 用户空间）；「后台」第五项留给 #76 的导航收口，
+    届时由 #76 同步改 ADR / docs/api.md 与本用例。
     """
 
     harness = """
@@ -1329,7 +1329,7 @@ process.stdout.write(JSON.stringify({
     for who in ("admin", "user"):
         links = [item for item in rendered[who] if item["kind"] == "link"]
         assert all(item["href"] != "/admin.html" for item in links)
-        assert all(item["label"] != "管理页" for item in rendered[who])
+        assert all("后台" not in item["label"] for item in rendered[who])
 
 
 GALLERY_HARNESS = """
@@ -2089,37 +2089,35 @@ def test_pages_use_the_shared_button_form_card_and_dialog_components() -> None:
 
 SITE_NAV_HARNESS = """
 const [, , moduleUrl] = process.argv;
-const { navItems, siteNavItems, SITE_NAV } = await import(moduleUrl);
+const { navItems, SITE_NAV } = await import(moduleUrl);
 process.stdout.write(JSON.stringify({
   configured: SITE_NAV.map((item) => item.label),
   admin: navItems({ nickname: '老板', email: 'boss@example.com', role: 'admin', status: 'active' }),
   user: navItems({ nickname: '小明', email: 'a@b.c', role: 'user', status: 'active' }),
   guest: navItems(null),
-  guestSite: siteNavItems(null),
 }));
 """
 
 
 @requires_node
-def test_nav_lists_five_items_and_the_gallery_entry_is_a_placeholder(
+def test_nav_lists_the_current_items_and_the_gallery_entry_is_a_placeholder(
     tmp_path: Path,
 ) -> None:
-    """AC：导航五项；画廊与后台这一版都是占位，不指向不存在的页面。"""
+    """本版列出四项（后台第五项留给 #76）；画廊是占位，不指向不存在的页面。"""
 
     rendered = _run_harness(SITE_NAV_HARNESS, NAV_JS, tmp_path)
-    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间", "后台"]
+    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间"]
 
-    # 五项对三种身份都列出来；画廊与后台这一版都是占位（后台留给 #76 的导航收口）。
+    # 四种身份看到同样的四项；后台不出现（ADR-0006 §6 / docs/api.md，留给 #76）。
     for group in ("admin", "user", "guest"):
         items = rendered[group]
-        assert [item["label"] for item in items[:5]] == rendered["configured"]
+        assert [item["label"] for item in items[:4]] == rendered["configured"]
+        assert all("后台" not in item["label"] for item in items)
         placeholders = {
             item["label"]: item for item in items if item["kind"] == "placeholder"
         }
         assert placeholders["画廊"]["hint"] == "即将上线"
-        assert placeholders["后台"]["hint"] == "管理员登录后可用"
         assert "href" not in placeholders["画廊"]
-        assert "href" not in placeholders["后台"]
 
     # 导航里没有指向不存在的页面的链接：画廊是占位，不是 /gallery.html 死链。
     hrefs = {
@@ -2129,6 +2127,7 @@ def test_nav_lists_five_items_and_the_gallery_entry_is_a_placeholder(
         if "href" in item
     }
     assert all("gallery" not in href for href in hrefs)
+    assert all(href != "/admin.html" for href in hrefs)
     for href in hrefs:
         target = STATIC_DIR / ("index.html" if href == "/" else href.lstrip("/"))
         assert target.is_file(), href
@@ -2178,19 +2177,15 @@ def test_gallery_nav_entry_renders_as_a_disabled_hint_not_a_link(tmp_path: Path)
     """AC：点击不产生 404——占位项渲染成 span（带「即将上线」提示），不是 <a>。"""
 
     rendered = _run_harness(NAV_PLACEHOLDER_HARNESS, NAV_JS, tmp_path)
-    assert [item["tag"] for item in rendered] == ["a", "a", "span", "a", "span", "button"]
+    assert [item["tag"] for item in rendered] == ["a", "a", "span", "a", "button"]
     placeholder = rendered[2]
     assert "画廊" in placeholder["text"]
     assert "即将上线" in placeholder["text"]
     assert placeholder["href"] is None
     assert "nav-disabled" in placeholder["className"]
     assert "即将上线" in placeholder["title"]
-    admin_placeholder = rendered[4]
-    assert "后台" in admin_placeholder["text"]
-    assert "管理员登录后可用" in admin_placeholder["text"]
-    assert admin_placeholder["href"] is None
-    assert "nav-disabled" in admin_placeholder["className"]
     assert all("gallery" not in (item["href"] or "") for item in rendered)
+    assert all((item["href"] or "") != "/admin.html" for item in rendered)
 
 
 COMPONENT_CLASS_HARNESS = """

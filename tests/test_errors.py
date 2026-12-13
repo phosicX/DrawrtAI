@@ -1,4 +1,4 @@
-"""错误码单一来源：枚举、规格表、HTTP 端点与契约文档必须完全一致（v0.2 共 13 码）。"""
+"""错误码单一来源：枚举、规格表、HTTP 端点与契约文档必须完全一致（v0.3 共 15 码）。"""
 
 from __future__ import annotations
 
@@ -31,14 +31,17 @@ EXPECTED_HTTP_STATUS: dict[str, int] = {
     "E_FORBIDDEN": 403,
     "E_NOT_FOUND": 404,
     "E_EMAIL_TAKEN": 409,
+    # v0.3（#69，docs/v0.3-plan.md §3）：资产配额与投稿配额
+    "E_ASSET_FULL": 409,
+    "E_SUBMIT_LIMIT": 409,
 }
 
 
-def test_exactly_the_thirteen_codes_exist() -> None:
-    """v0.2：v0.1 八码 − `E_BLOCKED_IMG`（#48 随旧取图路由退役）+ 账号六码（ADR-0006 §2）。"""
+def test_exactly_the_fifteen_codes_exist() -> None:
+    """v0.3：v0.2 十三码 + `E_ASSET_FULL` / `E_SUBMIT_LIMIT`（docs/v0.3-plan.md §3）。"""
 
     assert sorted(code.value for code in ErrorCode) == sorted(EXPECTED_HTTP_STATUS)
-    assert len(ERROR_SPECS) == 13
+    assert len(ERROR_SPECS) == 15
 
 
 def test_every_code_has_specs() -> None:

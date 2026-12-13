@@ -77,6 +77,77 @@ def test_generated_section_keeps_the_v020_contract_details() -> None:
     assert "ON UPDATE CURRENT_TIMESTAMP(6)" in generated
 
 
+def test_generated_section_keeps_the_v030_contract_details() -> None:
+    """v0.3 的结构约定（#69）：超分父子指针、消息的审批列与 `work_review`、三张新表。"""
+
+    generated = gen_schema.render_section()
+
+    # 源图 1:0..1 产物靠唯一索引兜底；源图被硬删后指针置空（ADR-0008 决定 3）。
+    assert "CONSTRAINT uk_image_parent UNIQUE (parent_image_id)" in generated
+    assert (
+        "CONSTRAINT fk_image_parent FOREIGN KEY (parent_image_id) REFERENCES image (id) "
+        "ON DELETE SET NULL" in generated
+    )
+    assert "CONSTRAINT ck_image_kind CHECK (kind IN ('normal', 'upscale'))" in generated
+    assert "kind VARCHAR(16) NOT NULL" in generated
+    # 消息多一个类型与两个跳转列；body 不承载 id（ADR-0006 §7 / ADR-0007 §8）。
+    assert (
+        "CONSTRAINT ck_message_kind CHECK (kind IN ('frozen', 'unfrozen', 'work_review'))"
+        in generated
+    )
+    assert "submission_id BIGINT UNSIGNED" in generated
+    assert "work_id BIGINT UNSIGNED" in generated
+    # 新表的外键语义：注销级联删投稿，作品活下来。
+    assert (
+        "CONSTRAINT fk_work_submission FOREIGN KEY (submission_id) "
+        "REFERENCES submission (id) ON DELETE SET NULL" in generated
+    )
+    assert (
+        "CONSTRAINT fk_work_owner FOREIGN KEY (owner_id) REFERENCES app_user (id) "
+        "ON DELETE SET NULL" in generated
+    )
+
+
+def test_hidden_prompt_works_allow_null_prompts_structurally() -> None:
+    """AC：勾选隐藏提示词的作品，正负提示词列在**结构上**可空（ADR-0007 §6）。"""
+
+    work = Base.metadata.tables["work"]
+
+    assert work.c.positive_prompt.nullable is True
+    assert work.c.negative_prompt.nullable is True
+    # 其余元数据是作品详情要展示的，不能跟着变成可空。
+    assert work.c.model.nullable is False
+    assert work.c.seed.nullable is False
+
+
+def test_submission_carries_the_metadata_snapshot() -> None:
+    """ADR-0007 §3：审阅副本 = 展示图 + **元数据快照**，快照在投稿时就落库。"""
+
+    submission = Base.metadata.tables["submission"]
+
+    for column in (
+        "model",
+        "model_name",
+        "positive_prompt",
+        "negative_prompt",
+        "steps",
+        "cfg",
+        "sampler",
+        "scheduler",
+        "denoise",
+        "seed",
+        "width",
+        "height",
+        "source_created_at",
+    ):
+        assert column in submission.c, f"submission 缺快照列 {column}"
+    # 隐藏提示词时写 NULL，不是"存着不返回"；其余快照列仍必须是 NOT NULL。
+    assert submission.c.positive_prompt.nullable is True
+    assert submission.c.negative_prompt.nullable is True
+    assert submission.c.steps.nullable is False
+    assert submission.c.source_created_at.nullable is False
+
+
 def test_manual_and_generated_sections_are_both_present() -> None:
     """手工段（建库 / 账号 / 授权 / USE）不能被生成器吃掉。"""
 
@@ -89,9 +160,32 @@ def test_manual_and_generated_sections_are_both_present() -> None:
     assert document.index(gen_schema.BEGIN_MARKER) < document.index(gen_schema.END_MARKER)
 
 
-def test_models_cover_exactly_the_four_tables() -> None:
+def test_models_cover_exactly_the_seven_tables() -> None:
     assert {table.name for table in Base.metadata.tables.values()} == set(REQUIRED_TABLES)
     assert {table.name for table in Base.metadata.sorted_tables} == set(REQUIRED_TABLES)
+
+
+def test_new_tables_refuse_startup_when_absent(settings: Settings) -> None:
+    """AC：启动校验清单包含三张新表，缺表时按既有方式拒绝启动。"""
+
+    engine = build_engine(settings)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("DROP TABLE work"))
+            connection.execute(text("DROP TABLE submission"))
+            connection.execute(text("DROP TABLE asset"))
+    finally:
+        engine.dispose()
+
+    with pytest.raises(DatabaseStartupError) as exc_info:
+        Database(settings).start()
+
+    message = str(exc_info.value)
+    assert "asset" in message
+    assert "submission" in message
+    assert "work" in message
+    assert "db/schema.sql" in message
+    assert "拒绝启动" in message
 
 
 # ---- DATABASE_URL 与启动校验 ------------------------------------------------

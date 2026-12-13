@@ -10,6 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.errors import ErrorCode
 
+#: 消息类型，与库里的 `ck_message_kind` 同值。**值域只在这里定义一次**：
+#: `app/api/serializers.py` 直接导入它，避免"加一个类型要改两处"。
+MessageKind = Literal["frozen", "unfrozen", "work_review"]
+
 
 class GenerateMode(StrEnum):
     """普通模式由云端 LLM 改写提示词；高级模式原样使用用户提示词。"""
@@ -172,7 +176,7 @@ class ImageFavoriteResponse(BaseModel):
 class ErrorInfo(BaseModel):
     """任务级失败原因，错误码与 HTTP 错误体同源。"""
 
-    code: ErrorCode = Field(description="稳定错误码之一（v0.2 共十三个，见 docs/api.md §1）")
+    code: ErrorCode = Field(description="稳定错误码之一（v0.3 共十五个，见 docs/api.md §1）")
     message: str = Field(description="可直接展示给用户的中文文案")
 
 
@@ -384,16 +388,23 @@ class AccountDeletion(BaseModel):
 
 
 class MessageInfo(BaseModel):
-    """一条账号通知（ADR-0006 §7）。只有冻结 / 解冻两种，用户不能创建也不能删除。
+    """一条通知（ADR-0006 §7）：账号冻结 / 解冻，或投稿审批结果（v0.3）。用户不能创建也不能删除。
 
     `read_at` 非空 = 已读；打开消息页会把**这次看到的消息**按 id 标已读（ADR-0006 §7）。
+    `submission_id` / `work_id` 是前端跳转用的列，`body` 不承载 id（ADR-0007 §8）。
     """
 
     id: int
-    kind: Literal["frozen", "unfrozen"] = Field(
-        description="frozen / unfrozen，与库里的 CHECK 同值"
+    kind: MessageKind = Field(
+        description="frozen / unfrozen / work_review，与库里的 CHECK 同值"
     )
     body: str = Field(description="消息正文；冻结消息里含管理员填写的原因")
+    submission_id: int | None = Field(
+        default=None, description="审批结果消息关联的投稿 id；其余消息为 null"
+    )
+    work_id: int | None = Field(
+        default=None, description="审批通过 / 下架后关联的作品 id；被拒绝的投稿为 null"
+    )
     created_at: datetime
     read_at: datetime | None = Field(default=None, description="已读时间；未读为 null")
 

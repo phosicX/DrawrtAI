@@ -1,8 +1,12 @@
-"""SQLAlchemy 2.0 模型（ADR-0006 §1）：v0.2 的四张表。
+"""SQLAlchemy 2.0 模型（ADR-0006 §1 / docs/v0.3-plan.md §2）：v0.3 的七张表。
 
 单一来源：`db/schema.sql` 的**生成段**由 `scripts/gen_schema.py` 从本模块生成，CI 断言两者逐字一致
 （`tests/test_db.py`）。运行时应用**永不建表 / 改表**——应用账号只有 DML 权限，缺表就拒绝启动
 （见 `app.db.engine`）。
+
+v0.3（#69）在此加了三张表与两处改列：`asset` / `submission` / `work`；`image.parent_image_id` /
+`image.kind`（超分产物，ADR-0008）；`message.submission_id` / `message.work_id` 与 `work_review`
+消息类型（ADR-0006 §7）。已装 v0.2 的库靠 `db/migrations/001-v0.3-gallery.sql` 升级。
 
 时间：库里所有 `DATETIME(6)` 都是 UTC 的 naive datetime，应用通过 `app.core.clock.Clock` 取值。
 MySQL 用 `DATETIME(6)`，SQLite 测试库用 `DATETIME`；MySQL 的
@@ -21,6 +25,7 @@ from typing import Any
 from sqlalchemy import (
     CHAR,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -132,15 +137,24 @@ class Image(Base):
     """图片。只存通过 L2 审核的图；被拦截的图不落库、不落文件。
 
     过期规则见 ADR-0006 §5：未收藏且 7 天后接口恒 410，14 天后整行硬删。
+    `kind=upscale` 的图是超分产物（ADR-0008）：`parent_image_id` 指向源图，源图 1:0..1 产物。
     """
 
     __tablename__ = "image"
     __table_args__ = (
+        UniqueConstraint("parent_image_id", name="uk_image_parent"),
         Index("ix_image_owner_created", "owner_id", "created_at"),
         Index("ix_image_owner_fav", "owner_id", "favorited_at"),
         Index("ix_image_task", "task_id"),
         Index("ix_image_created", "created_at"),
         CheckConstraint("mode IN ('normal', 'advanced')", name="ck_image_mode"),
+        CheckConstraint("kind IN ('normal', 'upscale')", name="ck_image_kind"),
+        ForeignKeyConstraint(
+            ["parent_image_id"],
+            ["image.id"],
+            name="fk_image_parent",
+            ondelete="SET NULL",
+        ),
         ForeignKeyConstraint(
             ["owner_id"],
             ["app_user.id"],
@@ -181,6 +195,17 @@ class Image(Base):
     width: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
     height: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    kind: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default=text("'normal'"),
+        comment="normal = 生成的图；upscale = 超分产物（ADR-0008）",
+    )
+    parent_image_id: Mapped[int | None] = mapped_column(
+        BigIntUnsigned,
+        nullable=True,
+        comment="超分产物的源图；来源图删除后置空。UNIQUE 保证源图最多一份产物",
+    )
     favorited_at: Mapped[datetime | None] = mapped_column(
         Timestamp, nullable=True, comment="非空 = 已收藏，免于保留期"
     )
@@ -191,19 +216,247 @@ class Image(Base):
     )
 
 
+class Asset(Base):
+    """资产：用户标记为"可再次使用"的自产图（ADR-0007 §2）。永久保留，移出只摘标记、不删图。"""
+
+    __tablename__ = "asset"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "image_id", name="uk_asset_owner_image"),
+        Index("ix_asset_owner_removed", "owner_id", "removed_at"),
+        ForeignKeyConstraint(
+            ["owner_id"],
+            ["app_user.id"],
+            name="fk_asset_owner",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["image_id"],
+            ["image.id"],
+            name="fk_asset_image",
+            ondelete="CASCADE",
+        ),
+        {
+            "mysql_engine": _MYSQL_ENGINE,
+        },
+    )
+
+    id: Mapped[int] = mapped_column(PkBigInt, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    image_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        Timestamp,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(6)"),
+    )
+    removed_at: Mapped[datetime | None] = mapped_column(
+        Timestamp, nullable=True, comment="NULL = 在资产里；非空 = 已移出（只摘标记）"
+    )
+
+
+class Submission(Base):
+    """投稿：一张资产 + 标题 / 描述 / 是否隐藏提示词（ADR-0007 §3）。
+
+    状态机见 ADR-0007 §4；`review_image_path` 是审阅副本的图，通过时 move 到作品目录，
+    全程不缩放、不重编码（审批面 = 公开面 = 留存面）。
+
+    后面的「元数据快照」列与 `work` 同形：**投稿时**就从源图抄一份，审批页只认这份，
+    不回头读 `image`（ADR-0007 §3 "元数据快照写进记录"）。隐藏提示词时正负提示词写 NULL，
+    不是"存着不返回"——审批面因此也看不到它。
+    """
+
+    __tablename__ = "submission"
+    __table_args__ = (
+        Index("ix_submission_owner_created", "owner_id", "created_at"),
+        Index("ix_submission_status_created", "status", "created_at"),
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected', 'withdrawn', 'offline')",
+            name="ck_submission_status",
+        ),
+        ForeignKeyConstraint(
+            ["owner_id"],
+            ["app_user.id"],
+            name="fk_submission_owner",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["asset_id"],
+            ["asset.id"],
+            name="fk_submission_asset",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["image_id"],
+            ["image.id"],
+            name="fk_submission_image",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["reviewed_by"],
+            ["app_user.id"],
+            name="fk_submission_reviewer",
+            ondelete="SET NULL",
+        ),
+        {
+            "mysql_engine": _MYSQL_ENGINE,
+        },
+    )
+
+    id: Mapped[int] = mapped_column(PkBigInt, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    asset_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    image_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    title: Mapped[str] = mapped_column(String(40), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    hide_prompt: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("0"),
+        comment="1 = 通过后作品行不存正负提示词（ADR-0007 §6）",
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'pending'")
+    )
+    attempt_no: Mapped[int] = mapped_column(
+        SmallIntUnsigned,
+        nullable=False,
+        server_default=text("1"),
+        comment="该资产第几次投稿（累计被拒 3 次后锁定）",
+    )
+    review_image_path: Mapped[str | None] = mapped_column(
+        String(300),
+        nullable=True,
+        comment="审阅副本路径；通过时 move 到作品目录，是同一份字节",
+    )
+    # ---- 元数据快照：投稿时一次定下（ADR-0007 §3）----
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    positive_prompt: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="hide_prompt=1 时写 NULL，快照里不留"
+    )
+    negative_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    steps: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    cfg: Mapped[float] = mapped_column(Float, nullable=False)
+    sampler: Mapped[str] = mapped_column(String(64), nullable=False)
+    scheduler: Mapped[str] = mapped_column(String(64), nullable=False)
+    denoise: Mapped[float] = mapped_column(Float, nullable=False)
+    seed: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    width: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    height: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    source_created_at: Mapped[datetime] = mapped_column(
+        Timestamp, nullable=False, comment="源图的生成时间（详情页展示用）"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        Timestamp,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(6)"),
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(Timestamp, nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(BigIntUnsigned, nullable=True)
+    reason: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="拒绝 / 强制下架理由，必填由服务层保证"
+    )
+    work_id: Mapped[int | None] = mapped_column(
+        BigIntUnsigned,
+        nullable=True,
+        comment="通过后指向 work.id；与 work.submission_id 互为反向指针（不加外键，避免循环）",
+    )
+
+
+class Work(Base):
+    """作品：通过审批后的公开快照（ADR-0007 §6/§7）。源图删除、过期、作者注销都不影响它。
+
+    `hide_prompt=1` 时 `positive_prompt` / `negative_prompt` 为 NULL——连后台都不存（ADR-0007 §6）；
+    这是"结构上允许为空"的唯一理由，正常作品两列必有值。
+    """
+
+    __tablename__ = "work"
+    __table_args__ = (
+        Index("ix_work_approved", "approved_at"),
+        Index("ix_work_owner_approved", "owner_id", "approved_at"),
+        ForeignKeyConstraint(
+            ["submission_id"],
+            ["submission.id"],
+            name="fk_work_submission",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["owner_id"],
+            ["app_user.id"],
+            name="fk_work_owner",
+            ondelete="SET NULL",
+        ),
+        {
+            "mysql_engine": _MYSQL_ENGINE,
+        },
+    )
+
+    id: Mapped[int] = mapped_column(PkBigInt, primary_key=True, autoincrement=True)
+    submission_id: Mapped[int | None] = mapped_column(
+        BigIntUnsigned, nullable=True, comment="投稿删除（注销）后置空，作品必须活下来"
+    )
+    owner_id: Mapped[int | None] = mapped_column(
+        BigIntUnsigned, nullable=True, comment="作者注销后置空，对外显示「已注销」"
+    )
+    author_nickname: Mapped[str] = mapped_column(
+        String(50), nullable=False, comment="通过时的昵称快照"
+    )
+    title: Mapped[str] = mapped_column(String(40), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    hide_prompt: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("0"), comment="1 = 提示词从未入库"
+    )
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    positive_prompt: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="hide_prompt=1 时为 NULL，不是「存着不返回」"
+    )
+    negative_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    steps: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    cfg: Mapped[float] = mapped_column(Float, nullable=False)
+    sampler: Mapped[str] = mapped_column(String(64), nullable=False)
+    scheduler: Mapped[str] = mapped_column(String(64), nullable=False)
+    denoise: Mapped[float] = mapped_column(Float, nullable=False)
+    seed: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    width: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    height: Mapped[int] = mapped_column(SmallIntUnsigned, nullable=False)
+    source_created_at: Mapped[datetime] = mapped_column(
+        Timestamp, nullable=False, comment="源图的生成时间（详情页展示用）"
+    )
+    image_path: Mapped[str] = mapped_column(
+        String(300), nullable=False, comment="公开副本路径（var/works/<id>.webp）；没有下载端点"
+    )
+    approved_at: Mapped[datetime] = mapped_column(Timestamp, nullable=False)
+    offline_at: Mapped[datetime | None] = mapped_column(Timestamp, nullable=True)
+    offline_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
 class Message(Base):
-    """消息。只能由账号状态变化（冻结 / 解冻）产生。"""
+    """消息。账号状态变化（冻结 / 解冻）与投稿审批结果（`work_review`）自动产生。"""
 
     __tablename__ = "message"
     __table_args__ = (
         Index("ix_message_user_created", "user_id", "created_at"),
         Index("ix_message_user_read", "user_id", "read_at"),
-        CheckConstraint("kind IN ('frozen', 'unfrozen')", name="ck_message_kind"),
+        CheckConstraint(
+            "kind IN ('frozen', 'unfrozen', 'work_review')", name="ck_message_kind"
+        ),
         ForeignKeyConstraint(
             ["user_id"],
             ["app_user.id"],
             name="fk_message_user",
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["submission_id"],
+            ["submission.id"],
+            name="fk_message_submission",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["work_id"],
+            ["work.id"],
+            name="fk_message_work",
+            ondelete="SET NULL",
         ),
         {
             "mysql_engine": _MYSQL_ENGINE,
@@ -218,6 +471,16 @@ class Message(Base):
         Timestamp, nullable=False, server_default=text("CURRENT_TIMESTAMP(6)")
     )
     read_at: Mapped[datetime | None] = mapped_column(Timestamp, nullable=True)
+    submission_id: Mapped[int | None] = mapped_column(
+        BigIntUnsigned,
+        nullable=True,
+        comment="审批结果消息关联的投稿；其余消息为空",
+    )
+    work_id: Mapped[int | None] = mapped_column(
+        BigIntUnsigned,
+        nullable=True,
+        comment="审批通过 / 下架后关联的作品；被拒绝的投稿没有作品，为空",
+    )
 
 
 @compiles(CreateColumn, "sqlite")

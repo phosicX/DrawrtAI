@@ -49,7 +49,9 @@ Copy-Item .env.example .env
 ## 起服务
 
 v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 `db/schema.sql`（建库、建应用账号、
-四张表），再在 `.env` 填 `DATABASE_URL`（模板与格式见 [`.env.example`](.env.example)）。
+七张表），再在 `.env` 填 `DATABASE_URL`（模板与格式见 [`.env.example`](.env.example)）。
+已装 v0.2 的库不用重建：按版本依次执行 `db/migrations/` 下的脚本（v0.3 是
+`001-v0.3-gallery.sql`，可重复执行）。
 应用账号只有 DML 权限，**应用永不建表**：`DATABASE_URL` 缺失 / 连不上 / 缺表时服务会打印原因并
 拒绝启动，不会出现"页面能开、但每个动作都 500"的半可用状态。
 
@@ -138,7 +140,7 @@ app/
   main.py            FastAPI 入口（应用工厂 create_app）
   api/               thin 路由：health / errors / auth / account / messages / generate / tasks /
                      images / queue
-  core/              config（只读环境变量）、errors（十三码单一来源，v0.2）、logging（只记指纹）、
+  core/              config（只读环境变量）、errors（十五码单一来源，v0.3）、logging（只记指纹）、
                      clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
   services/          comfy（HTTP 客户端）、workflow（按角色灌模板）、model_catalogue（模型清单）、

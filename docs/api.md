@@ -1,4 +1,4 @@
-# DrawrtAI v0.2 API 契约
+# DrawrtAI API 契约（v0.2 全量 + v0.3 骨架）
 
 本文件是前后端并行的**唯一契约**。代码里的可执行副本是 `app/models/api.py`（请求/响应模型）
 与 `app/core/errors.py`（错误码）；服务起来后 `GET /docs` 是同一份东西的 OpenAPI 渲染。
@@ -6,7 +6,7 @@
 > 改契约的顺序：先改本文件 → 再改 `app/models/api.py` 与 `app/core/errors.py` → 最后改实现与测试。
 > `tests/test_errors.py` 会守住「本文件的错误码表 == 代码里的枚举」。
 
-- 版本：v0.2.0
+- 版本：v0.2.0（§1–§4 全量）；v0.3 端点骨架见 §5（占位，行为由 #71–#75 补）
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
@@ -18,7 +18,8 @@
 
 ## 1. 通用错误体
 
-所有业务错误共用一种形状，`code` 是稳定的十三个错误码之一（v0.2；ADR-0006 §2）：
+所有业务错误共用一种形状，`code` 是稳定的十五个错误码之一（v0.2 十三码 + v0.3 两码；ADR-0006 §2、
+`docs/v0.3-plan.md` §3）：
 
 ```json
 {
@@ -39,7 +40,7 @@
 | code | HTTP | 含义 / 触发场景 |
 |---|---|---|
 | `E_BAD_REQUEST` | 400 | 入参校验失败、任务号不存在（别人的任务号也回这个，不区分）；**登录限流时同码返回 429**（见 §3.9） |
-| `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：输入违规，**任务根本不建**、不进生成阶段（#6） |
+| `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：生成侧输入违规，**任务根本不建**、不进生成阶段（#6）；v0.3 起**投稿的标题 / 描述**命中同一个闸也用本码——不进审批队列、不计投稿次数（ADR-0007 §3，#73 消费） |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
 | `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 展示图转码失败 / 生成侧配置或内部错误（ADR-0004） |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
@@ -51,6 +52,8 @@
 | `E_FORBIDDEN` | 403 | 权限不足：非 admin 访问管理端点。**属主不符不报 403**——与"不存在"同回 404，防枚举（ADR-0006 §4） |
 | `E_NOT_FOUND` | 404 | 目标不存在或无权查看：按 id 取图时别人的图与不存在的图同回本码（归档图过期 404） |
 | `E_EMAIL_TAKEN` | 409 | 邮箱已注册 |
+| `E_ASSET_FULL` | 409 | 资产张数达到 `ASSET_MAX`（默认 200）：移出一张再加（v0.3，#71 消费） |
+| `E_SUBMIT_LIMIT` | 409 | 待审投稿达 5 条、已通过作品达 20 条，或同一资产累计被拒 3 次后被锁定投稿（v0.3，#73 消费） |
 
 > 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
 > `E_COMFY_DOWN` 503：客户端只看 message 并按 503 重试，服务端靠日志区分——路由异常记
@@ -591,18 +594,18 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 
 脚本交互输入邮箱与密码（不回显、要输两次）；已有邮箱一律拒绝，**不会**静默把普通用户提权。
 
-### 3.11 消息（v0.2，#53）
+### 3.11 消息（v0.2，#53；v0.3 增加审批结果）
 
-消息只有两种：`frozen` / `unfrozen`，由管理员冻结 / 解冻**自动**产生（§3.10），
-没有人工群发、也没有用户创建入口；**不提供删除或清空**——账号存续期间永久保留，
-注销时随用户行级联删除（§3.9）。
+消息有三种：`frozen` / `unfrozen`，由管理员冻结 / 解冻**自动**产生（§3.10）；`work_review`
+（v0.3），由投稿审批的通过 / 拒绝 / 下架自动产生。没有人工群发、也没有用户创建入口；
+**不提供删除或清空**——账号存续期间永久保留，注销时随用户行级联删除（§3.9）。
 
 三个端点都要求登录。**被冻结的账号仍可读、可标已读**（ADR-0006 §6 的"只读"包含消息）：
 读消息不是写内容，否则用户永远看不到自己被冻结的原因。游客 → `401 E_AUTH_REQUIRED`。
 
 | 端点 | 成功 | 说明 |
 |---|---|---|
-| `GET /api/messages` | `200` | 返回 `{messages, unread}`；`messages` **最新在前**、不分页（消息只由账号状态变化产生）。每条是 `{id, kind, body, created_at, read_at}`：`kind` 为 `frozen` / `unfrozen`，`read_at` 为 `null` 表示未读 |
+| `GET /api/messages` | `200` | 返回 `{messages, unread}`；`messages` **最新在前**、不分页。每条是 `{id, kind, body, submission_id, work_id, created_at, read_at}`：`kind` 为 `frozen` / `unfrozen` / `work_review`，`read_at` 为 `null` 表示未读；`submission_id` / `work_id` 是跳转用的列，**`body` 不承载 id**（ADR-0006 §7 / ADR-0007 §8），其余消息这两列为 `null` |
 | `GET /api/messages/unread` | `200` | 返回 `{unread}`；导航角标用它，口径与列表响应里的 `unread` 相同。角标只要一个数字，不该为了数字把消息正文（含冻结原因）拉到每个页面 |
 | `POST /api/messages/read` | `200` | 体：`{ids: [int]}`，`ids` 最多 1000 个（1001 个 → `400 E_BAD_REQUEST`）。把**这些 id 里属于当前用户且尚未读**的消息标成已读，返回**剩余**未读数（`{unread}`）。页面传列表里刚渲染过的 id，因此列表之后新到的消息不会被吞掉；别人的 id 不生效，已读的 id 是 no-op，空数组也返回 200 |
 
@@ -651,3 +654,61 @@ ComfyUI 侧留下的东西：
 清理的单元测试盯的是外部副作用：假 ComfyUI 真的往临时 output 目录写图，三种结局跑完后那里必须为空；
 删不掉时任务仍 `completed`、取图仍 `200`。真机冒烟（`@pytest.mark.gpu`）只断言 history 被删——
 输出文件能不能删取决于运行环境对该目录的写权限，那属于"清理降级"的合法分支（ADR-0005）。
+
+## 5. v0.3 端点骨架（占位，行为由后续票补）
+
+本节只在 #69 里立"**有哪些端点、谁能用、成功与主要失败状态码**"，不写请求体 / 响应体细节，
+也不写行为；行为与字段细节由各功能票补进来：资产 #71、超分 #72、投稿 #73、审批与公开列表 #74、
+公开面完整化 #75。实现落地时把细节补进对应小节，**路径与权限不许变**（变了就是契约变更，要走 PR）。
+
+角色：`游客` = 不登录；`本人` = 登录且是资源属主；`管理员` = `role='admin'`。
+所有端点沿用 §1 的错误体；下表"主要错误"只列该端点特有的，`401 E_AUTH_REQUIRED`、
+`403 E_ACCOUNT_FROZEN`（冻结账号的写操作）、`400 E_BAD_REQUEST`（入参）按通用口径适用，不重复列出。
+
+两条红线写在这里，免得实现时忘掉：
+
+- **公开面没有下载端点**：作品只有形象副本 `GET /api/works/{id}/image`，没有原件；
+- **管理员没有"按用户浏览图片"的端点**：只能看待审投稿的审阅副本（ADR-0007 §5）。
+
+### 5.1 资产（#71）
+
+| 方法 | 路径 | 权限 | 成功 | 主要错误 |
+|---|---|---|---|---|
+| GET | `/api/assets` | 本人 | `200` | — |
+| PUT | `/api/assets/{image_id}` | 本人（幂等，重复加入不新增行） | `200` | `404 E_NOT_FOUND`（不是自己的图 / 不存在）、`409 E_ASSET_FULL`（达到 `ASSET_MAX`） |
+| DELETE | `/api/assets/{image_id}` | 本人（只摘标记，不删图） | `204` | `404 E_NOT_FOUND` |
+
+### 5.2 投稿（#73）
+
+| 方法 | 路径 | 权限 | 成功 | 主要错误 |
+|---|---|---|---|---|
+| POST | `/api/submissions` | 本人（管理员不得投稿） | `201` | `422 E_BLOCKED_TEXT`（标题 / 描述命中 L1）、`404 E_NOT_FOUND`（资产不是自己的）、`409 E_SUBMIT_LIMIT`（待审 5 / 已通过 20 / 被拒 3 次锁定） |
+| GET | `/api/submissions` | 本人 | `200` | — |
+| POST | `/api/submissions/{id}/withdraw` | 作者（`pending` 才可撤回） | `200` | `404 E_NOT_FOUND` |
+
+### 5.3 作品墙（#74 / #75，公开）
+
+| 方法 | 路径 | 权限 | 成功 | 主要错误 |
+|---|---|---|---|---|
+| GET | `/api/works` | 游客 | `200`（通过时间倒序、每页 20） | — |
+| GET | `/api/works/{id}` | 游客 | `200` | `404 E_NOT_FOUND`（不存在 / 未通过 / 已下架，非属主不区分） |
+| GET | `/api/works/{id}/image` | 游客 | `200`（公开副本 WEBP；**没有下载端点**） | `404 E_NOT_FOUND` |
+| POST | `/api/works/{id}/offline` | 作者（立即生效） | `200` | `404 E_NOT_FOUND` |
+
+### 5.4 审批（#74，管理员）
+
+| 方法 | 路径 | 权限 | 成功 | 主要错误 |
+|---|---|---|---|---|
+| GET | `/api/admin/submissions` | 管理员（可按 `status=pending` 过滤） | `200` | `403 E_FORBIDDEN` |
+| GET | `/api/admin/submissions/{id}` | 管理员（审阅副本 + 标题描述 + 元数据快照） | `200` | `404 E_NOT_FOUND` |
+| GET | `/api/admin/submissions/{id}/image` | 管理员（**仅 `pending`**） | `200` | `404 E_NOT_FOUND` |
+| POST | `/api/admin/submissions/{id}/approve` | 管理员（不能审批自己的投稿） | `200` | `404 E_NOT_FOUND` |
+| POST | `/api/admin/submissions/{id}/reject` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`404 E_NOT_FOUND` |
+| POST | `/api/admin/works/{id}/offline` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`404 E_NOT_FOUND` |
+
+### 5.5 超分（#72）
+
+| 方法 | 路径 | 权限 | 成功 | 主要错误 |
+|---|---|---|---|---|
+| POST | `/api/images/{id}/upscale` | 本人 | `202`（返回 `task_id`；已有产物则直接返回那个产物 id，不重复跑） | `404 E_NOT_FOUND`、`410 E_IMAGE_GONE`（源图过期）、`429 E_QUEUE_FULL` |
+| GET | `/api/images/{id}/detail` | 本人 | `200`（**新增** `upscalable`、`upscale_image_id` 两个字段） | `404 E_NOT_FOUND` |

@@ -11,7 +11,17 @@ import pytest
 
 from scripts import init_dev_db
 
-EXPECTED_TABLES = {"app_user", "user_session", "image", "message"}
+#: 故意写字面量、**不**从 `REQUIRED_TABLES` 取：两边同源时，清单本身写错就没人发现。
+#: 这里要证明的是"造出来的库正好是这七张"。
+EXPECTED_TABLES = {
+    "app_user",
+    "user_session",
+    "image",
+    "asset",
+    "submission",
+    "work",
+    "message",
+}
 
 
 @contextmanager
@@ -44,7 +54,7 @@ def _user_count(path: Path) -> int:
         return int(connection.execute("SELECT COUNT(*) FROM app_user").fetchone()[0])
 
 
-def test_creates_exactly_the_four_tables(tmp_path: Path) -> None:
+def test_creates_exactly_the_seven_tables(tmp_path: Path) -> None:
     target = tmp_path / "dev.sqlite3"
 
     assert init_dev_db.main(["--path", str(target)]) == 0

@@ -13,7 +13,7 @@ from typing import Any
 
 
 class ErrorCode(StrEnum):
-    """v0.2 的十三个错误码（v0.1 八码 − `E_BLOCKED_IMG` + 账号/会话六码，ADR-0006 §2）。
+    """v0.3 的十五个错误码（v0.2 十三码 + `E_ASSET_FULL` / `E_SUBMIT_LIMIT`）。
 
     语义见 `docs/api.md` 与 `GLOSSARY.md`。`E_BLOCKED_IMG` 已随旧取图路由退役（#48）：
     命中图没有行、没有 id，按 id 取图只会 404（`E_NOT_FOUND`）。
@@ -33,6 +33,9 @@ class ErrorCode(StrEnum):
     E_FORBIDDEN = "E_FORBIDDEN"
     E_NOT_FOUND = "E_NOT_FOUND"
     E_EMAIL_TAKEN = "E_EMAIL_TAKEN"
+    # ---- v0.3 资产与投稿配额（#69，docs/v0.3-plan.md §3）----
+    E_ASSET_FULL = "E_ASSET_FULL"
+    E_SUBMIT_LIMIT = "E_SUBMIT_LIMIT"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +60,8 @@ ERROR_SPECS: dict[ErrorCode, ErrorSpec] = {
     ErrorCode.E_FORBIDDEN: ErrorSpec(403, "没有权限执行该操作"),
     ErrorCode.E_NOT_FOUND: ErrorSpec(404, "不存在或无权查看"),
     ErrorCode.E_EMAIL_TAKEN: ErrorSpec(409, "这个邮箱已经注册过了"),
+    ErrorCode.E_ASSET_FULL: ErrorSpec(409, "资产已达上限，请先移出一些图片"),
+    ErrorCode.E_SUBMIT_LIMIT: ErrorSpec(409, "投稿数量已达上限，或该资产已被锁定"),
 }
 
 

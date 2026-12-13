@@ -1,14 +1,18 @@
 # 0008 超分：派生一份新图，不替换源图
 
 - 状态：已接受（2026-12-13）
-- 关联：ADR-0002（审核闸门）、ADR-0006（图片归属与保留期）、
+- 关联：ADR-0002（审核闸门；2026-12-13 修订登记了"派生图继承源图结论"）、ADR-0006（图片归属与保留期）、
   `GLOSSARY.md` 的超分 / 源图条目、`assets/workflow/[API] RealESRGAN.json`
 
 ## 背景
 
 `assets/workflow/[API] RealESRGAN.json` 从 v0.1 起就在仓库里，但从未接线：`workflow.py` 的
-`TEMPLATE_NAMES` 只认 txt2img 的两个模板，`ComfyClient` 只有 `/prompt`、`/history`、`/view`、
-`/system_stats` 四个方法。接超分不是"加个按钮"，而是补一段完整的链路。
+`TEMPLATE_NAMES` 只认 txt2img 的两个模板；`ComfyClient` 已有 `submit` / `history` / `delete_history` /
+`fetch_image` / `probe` 五个方法，**没有上传能力**。接超分不是"加个按钮"，而是补一段完整的链路。
+
+还有一个先会撞上的坑：模板的输出节点是 `PreviewImage`，而装载层只把 `SaveImage*` 当结果
+（`save_node_ids` 的注释就是"别把预览图当结果"）。所以第一步必须把输出节点改成 `SaveImage`，
+否则后端取不回产物——这份模板改动归 #72，不进契约票。
 
 链路里有一个和 v0.1 完全不同的形状问题：**RealESRGAN 的输入必须是一张位于 ComfyUI 侧的图**
 （`LoadImage` 读的是 ComfyUI 的 input 目录），而本仓库的图片存在后端自己的 `var/images/`。

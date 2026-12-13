@@ -53,7 +53,7 @@
 | `E_NOT_FOUND` | 404 | 目标不存在或无权查看：按 id 取图时别人的图与不存在的图同回本码（归档图过期 404） |
 | `E_EMAIL_TAKEN` | 409 | 邮箱已注册 |
 | `E_ASSET_FULL` | 409 | 资产张数达到 `ASSET_MAX`（默认 200）：移出一张再加（v0.3，#71 消费） |
-| `E_SUBMIT_LIMIT` | 409 | 待审投稿达 5 条、已通过作品达 20 条，或同一资产累计被拒 3 次后被锁定投稿（v0.3，#73 消费） |
+| `E_SUBMIT_LIMIT` | 409 | 待审投稿达 5 条、已通过作品达 20 条，同一资产已有在审 / 已上架，被拒 3 次锁定，或同一资产累计投稿次数（撤回也计）到 `SUBMIT_ATTEMPT_MAX`（v0.3，#73 / #84 消费） |
 
 > 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
 > `E_COMFY_DOWN` 503：客户端只看 message 并按 503 重试，服务端靠日志区分——路由异常记
@@ -774,7 +774,7 @@ ComfyUI 侧留下的东西：
 
 | 方法 | 路径 | 权限 | 成功 | 主要错误 |
 |---|---|---|---|---|
-| POST | `/api/submissions` | 本人（管理员不得投稿） | `201` | `422 E_BLOCKED_TEXT`（标题 / 描述命中 L1）、`404 E_NOT_FOUND`（资产不是自己的 / 已移出资产）、`410 E_IMAGE_GONE`（加入资产后像素又被清理）、`400 E_BAD_REQUEST`（标题空白或超长 / 被拒后未改文案）、`409 E_SUBMIT_LIMIT`（待审 5 / 已通过 20 / 同一资产已有在审或已上架 / 被拒 3 次锁定） |
+| POST | `/api/submissions` | 本人（管理员不得投稿） | `201` | `422 E_BLOCKED_TEXT`（标题 / 描述命中 L1）、`404 E_NOT_FOUND`（资产不是自己的 / 已移出资产）、`410 E_IMAGE_GONE`（加入资产后像素又被清理）、`400 E_BAD_REQUEST`（标题空白或超长 / 被拒后未改文案）、`409 E_SUBMIT_LIMIT`（待审 5 / 已通过 20 / 同一资产已有在审或已上架 / 被拒 3 次锁定 / 同一资产累计投稿次数到顶） |
 | GET | `/api/submissions` | 本人 | `200` | — |
 | POST | `/api/submissions/{id}/withdraw` | 作者（`pending` 才可撤回，重复撤回幂等） | `200` | `404 E_NOT_FOUND`（不是自己的 / 不存在）、`400 E_BAD_REQUEST`（已通过等不可撤回状态） |
 
@@ -796,8 +796,18 @@ ComfyUI 侧留下的东西：
 - `status` 状态机：`pending → approved | rejected`；作者 `pending → withdrawn`。被拒后重投必须
   改标题或描述（`400 E_BAD_REQUEST`），同一资产累计被拒 3 次后锁定（`409`，
   `detail.reason="locked"`）；`withdrawn` / 下架不算被拒。
-- `E_SUBMIT_LIMIT` 的 `detail` 形如 `{"reason": "pending" | "approved" | "duplicate" | "locked", "max": 5}`：
+- `E_SUBMIT_LIMIT` 的 `detail` 形如 `{"reason": "pending" | "approved" | "duplicate" | "locked" | "attempts", "max": 5}`：
   前端按 `reason` 分支，不解析文案。
+- 同一资产**累计投稿次数**（撤回、被拒都算）≤ `SUBMIT_ATTEMPT_MAX`（默认 10），到顶后 `409`、
+  `detail.reason="attempts"`；这条与「被拒 3 次锁定」并列——前者限次数，后者限结果。三条按资产的锁
+  先于按用户的配额判定（`duplicate` → `locked` → `attempts` → `pending` → `approved`）。
+- **已终结历史有界**（#84）：每用户只留最近 `SUBMIT_HISTORY_MAX`（默认 20）条 `withdrawn`，超出的行在
+  下次投稿 / 撤回时物理删除，残留的审阅副本一并删掉；每个资产的**最新一行**永不删（累计次数靠它计数）。
+  `rejected` **不清理**：被拒 3 次锁定与「重投必须改文案」都靠这些行记忆，删了规则就清零；它本身也有界
+  （每资产最多 3 条就被锁住）。删行会把 `message.submission_id` 置 NULL，被拒通知的正文照旧、跳转列空掉。
+  所以 `GET` 的条数上界是「pending 5 + approved 20 + 每资产 ≤3 条 rejected + 最近 N 条 withdrawn +
+  每资产最新一行」；`offline` 不在此列——它只能由「审批通过 → 下架」产生，作者每攒一条都要先过一次
+  人工审批。
 - 标题 / 描述走与生成侧同一个 L1 文本闸（ADR-0002）：命中 `422 E_BLOCKED_TEXT`，**不建行、不落副本、
   不计投稿次数**；云端复核不可用时放行，但 `text_degraded=true` 落库并在响应里返回，#74 的审批页必须标出。
 - 审阅副本 = 源图**展示图 WEBP 字节直拷**（不缩放、不重编码），先写 `var/works/pending/{submission_id}.webp`；
@@ -806,7 +816,7 @@ ComfyUI 侧留下的东西：
   `403 E_ACCOUNT_FROZEN`。
 - 别人的投稿、不存在的投稿同回 `404 E_NOT_FOUND`（同形，防枚举）。
 
-`GET /api/submissions` 返回最新在前的完整列表（不分页）：
+`GET /api/submissions` 返回最新在前的完整列表（不分页，条数上界见上一条）：
 
 ```json
 {

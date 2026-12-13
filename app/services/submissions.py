@@ -4,16 +4,20 @@
 由 #74 的审批流负责；这里写下的 `status=pending`、`review_image_path`、`text_degraded`
 就是交给它的全部输入。
 
-四条不变量：
+五条不变量：
 
 1. **只投资产里的图**：归属、过期、审核命中都复用 `ImageLibrary` 的判据——
    别人的图和不存在同回 404（ADR-0006 §4），已过期回 410。
 2. **上限来自 ADR-0007 §2**：每用户 pending ≤ `SUBMIT_PENDING_MAX`（默认 5）、
    approved ≤ `SUBMIT_APPROVED_MAX`（默认 20）；同一资产同时只能有一条 pending / approved。
+   另外同一资产**累计投稿次数**（撤回、被拒都算，#84）≤ `SUBMIT_ATTEMPT_MAX`（默认 10）。
 3. **被拒可重投，但必须改**：同一资产累计被拒 3 次后锁定；被拒后再次投稿时标题或描述
    至少有一项与最近一次被拒的不同（withdrawn / offline 不算被拒，也不解除锁定）。
 4. **审阅副本是展示图字节直拷**：`var/works/pending/<id>.webp`，不缩放、不重编码
    （ADR-0007 §5）；拒绝 / 撤回 / 创建失败都删副本，不留下无主文件。
+5. **已终结历史有界**（#84）：每用户只留最近 `SUBMIT_HISTORY_MAX`（默认 20）条 withdrawn，
+   超出的行物理删除、残留副本一并删掉；每个资产的**最新一行**永不删——`attempt_no` 靠它兜底计数。
+   `rejected` 不进清理：它是「被拒 3 次锁定」与「被拒后必须改文案」的记忆，删了就把两条规则清零。
 
 并发取舍与资产配额一致：计数与插入在同一个进程锁里，单机低并发下不会超限；
 多进程部署不在 v0.3 范围内。
@@ -23,11 +27,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import Clock
@@ -47,7 +52,14 @@ REJECTION_LIMIT = 3
 
 #: 投稿状态，与 `ck_submission_status` / `app.models.api.SubmissionStatus` 同值（ADR-0007 §4）。
 SubmissionStatus = Literal["pending", "approved", "rejected", "withdrawn", "offline"]
-LimitReason = Literal["pending", "approved", "duplicate", "locked"]
+LimitReason = Literal["pending", "approved", "duplicate", "locked", "attempts"]
+
+#: 会被历史清理删掉的状态：只有 `withdrawn`。
+#:
+#: `rejected` 不能删——「被拒 3 次锁定」与「被拒后必须改文案」都是**按这些行**记忆的，
+#: 删掉等于把两条规则清零（#84 自审抓到的洞）；好在每资产最多 3 条 rejected 就被锁住，
+#: 它本身有界，不需要靠清理收敛。`pending` / `approved` 走各自配额，`offline` 不在此列。
+PRUNED_STATUSES: tuple[str, ...] = ("withdrawn",)
 
 
 class SubmissionNotFound(Exception):
@@ -67,7 +79,7 @@ class SubmissionInvalid(Exception):
 
 
 class SubmissionLimit(Exception):
-    """pending / approved 达上限，或该资产已被拒满 3 次：409 `E_SUBMIT_LIMIT`。"""
+    """pending / approved 达上限、该资产已被拒满 3 次或累计投稿次数到顶：409 `E_SUBMIT_LIMIT`。"""
 
     def __init__(self, reason: LimitReason, *, maximum: int) -> None:
         super().__init__(reason)
@@ -107,6 +119,8 @@ class SubmissionService:
         *,
         max_pending: int,
         max_approved: int,
+        max_attempts: int,
+        history_max: int,
     ) -> None:
         self._db = db
         self._clock = clock
@@ -115,6 +129,8 @@ class SubmissionService:
         self._text_gate = text_gate
         self._max_pending = max_pending
         self._max_approved = max_approved
+        self._max_attempts = max_attempts
+        self._history_max = history_max
         # 计数与插入之间必须没有窗口：单机低并发下这样就不会两个请求同时从 N-1 通过。
         self._lock = threading.Lock()
 
@@ -161,12 +177,6 @@ class SubmissionService:
             except ImageGone as exc:
                 raise SubmissionAssetGone(str(asset_id)) from exc
 
-            last_attempt = session.scalar(
-                select(func.max(SubmissionRow.attempt_no)).where(
-                    SubmissionRow.owner_id == owner_id,
-                    SubmissionRow.asset_id == asset_id,
-                )
-            )
             row = SubmissionRow(
                 owner_id=owner_id,
                 asset_id=asset_id,
@@ -175,7 +185,7 @@ class SubmissionService:
                 description=clean_description,
                 hide_prompt=hide_prompt,
                 status="pending",
-                attempt_no=(last_attempt or 0) + 1,
+                attempt_no=self._last_attempt_no(session, owner_id, asset_id) + 1,
                 model=image.model,
                 model_name=image.model_name,
                 positive_prompt=None if hide_prompt else image.positive_prompt,
@@ -197,6 +207,7 @@ class SubmissionService:
                 session.flush()
                 path = self._store.write_review_copy(row.id, data)
                 row.review_image_path = str(path)
+                pruned = self._prune_history(session, owner_id)
                 session.commit()
             except Exception:
                 session.rollback()
@@ -204,6 +215,7 @@ class SubmissionService:
                     self._store.remove_review_copy(row.id)
                 raise
 
+            self._discard_copies(pruned)
             logger.info(
                 "submission created user=%d submission=%d asset=%d degraded=%s",
                 owner_id,
@@ -214,7 +226,13 @@ class SubmissionService:
             return _to_item(row)
 
     def list_for_owner(self, owner_id: int) -> list[SubmissionItem]:
-        """我的投稿，最新在前；不分页（pending ≤5、approved ≤20，其余是历史）。"""
+        """我的投稿，最新在前；不分页——条数由配额与历史清理兜住上界（#84）。
+
+        上界 = pending ≤5 + approved ≤20 + 每个资产最新一行 + 最近 `SUBMIT_HISTORY_MAX` 条历史，
+        还要加「每资产 ≤3 条 rejected」（被拒即锁，本身有界）。也就是「资产张数（`ASSET_MAX` 兜底）
+        + 历史条数 + 配额」这个量级，不是无界增长。`offline` 不在清理范围里：它只能由
+        「审批通过 → 下架」产生，作者每攒一条都要先过一次人工审批。
+        """
 
         with self._db.session_factory() as session:
             rows = session.scalars(
@@ -242,6 +260,7 @@ class SubmissionService:
                 raise SubmissionInvalid("只有待审的投稿可以撤回")
 
             row.status = "withdrawn"
+            pruned = self._prune_history(session, owner_id)
             session.commit()
             logger.info(
                 "submission withdrawn user=%d submission=%d", owner_id, submission_id
@@ -250,14 +269,7 @@ class SubmissionService:
 
         # 先提交再删副本：反过来的话，提交失败会留下一条 pending 却没有审阅图。
         # 删不掉只留一个无主文件，不影响状态；#74 的清理与启动清点会兜底。
-        try:
-            self._store.remove_review_copy(submission_id)
-        except OSError as exc:
-            logger.warning(
-                "submission review copy remove failed submission=%d error=%s",
-                submission_id,
-                type(exc).__name__,
-            )
+        self._discard_copies([submission_id, *pruned])
         return item
 
     # ---- 内部 -------------------------------------------------------------
@@ -292,46 +304,113 @@ class SubmissionService:
         return asset
 
     def _require_room(self, session: Session, owner_id: int, asset_id: int) -> None:
-        # 先判「这张资产已经在审 / 已上架」：同一资产的重复投稿比"配额满了"更具体。
-        active = session.scalar(
-            select(func.count())
-            .select_from(SubmissionRow)
-            .where(
-                SubmissionRow.owner_id == owner_id,
-                SubmissionRow.asset_id == asset_id,
-                SubmissionRow.status.in_(("pending", "approved")),
-            )
-        )
-        if active:
+        # 三条「按资产」的锁比按用户的配额更具体，先判：已经在审 / 已上架、被拒满 3 次、
+        # 累计投稿次数到顶，都比"你还剩多少名额"更能解释发生了什么（#84 加了第三条）。
+        if self._count_rows(
+            session, owner_id, ("pending", "approved"), asset_id=asset_id
+        ):
             raise SubmissionLimit("duplicate", maximum=1)
 
-        pending = session.scalar(
-            select(func.count())
-            .select_from(SubmissionRow)
-            .where(SubmissionRow.owner_id == owner_id, SubmissionRow.status == "pending")
-        )
-        if (pending or 0) >= self._max_pending:
+        if (
+            self._count_rows(session, owner_id, ("rejected",), asset_id=asset_id)
+            >= REJECTION_LIMIT
+        ):
+            raise SubmissionLimit("locked", maximum=REJECTION_LIMIT)
+
+        # 撤回也算一次：否则「投稿 → 撤回」是个不花次数的循环，每次都过一次 L1（#84）。
+        if self._last_attempt_no(session, owner_id, asset_id) >= self._max_attempts:
+            raise SubmissionLimit("attempts", maximum=self._max_attempts)
+
+        if self._count_rows(session, owner_id, ("pending",)) >= self._max_pending:
             raise SubmissionLimit("pending", maximum=self._max_pending)
 
-        approved = session.scalar(
-            select(func.count())
-            .select_from(SubmissionRow)
-            .where(SubmissionRow.owner_id == owner_id, SubmissionRow.status == "approved")
-        )
-        if (approved or 0) >= self._max_approved:
+        if self._count_rows(session, owner_id, ("approved",)) >= self._max_approved:
             raise SubmissionLimit("approved", maximum=self._max_approved)
 
-        rejected = session.scalar(
+    def _count_rows(
+        self,
+        session: Session,
+        owner_id: int,
+        statuses: tuple[str, ...],
+        *,
+        asset_id: int | None = None,
+    ) -> int:
+        """按状态数行；给了 `asset_id` 就只数那张资产的。"""
+
+        statement = (
             select(func.count())
             .select_from(SubmissionRow)
             .where(
                 SubmissionRow.owner_id == owner_id,
-                SubmissionRow.asset_id == asset_id,
-                SubmissionRow.status == "rejected",
+                SubmissionRow.status.in_(statuses),
             )
         )
-        if (rejected or 0) >= REJECTION_LIMIT:
-            raise SubmissionLimit("locked", maximum=REJECTION_LIMIT)
+        if asset_id is not None:
+            statement = statement.where(SubmissionRow.asset_id == asset_id)
+        return session.scalar(statement) or 0
+
+    def _last_attempt_no(self, session: Session, owner_id: int, asset_id: int) -> int:
+        """该资产已经投过几次（0 = 还没投过）；被清理的历史不影响它，见 `_prune_history`。"""
+
+        return (
+            session.scalar(
+                select(func.max(SubmissionRow.attempt_no)).where(
+                    SubmissionRow.owner_id == owner_id,
+                    SubmissionRow.asset_id == asset_id,
+                )
+            )
+            or 0
+        )
+
+    def _prune_history(self, session: Session, owner_id: int) -> list[int]:
+        """把已终结历史收敛到最近 `history_max` 条，返回被删掉的行 id（#84）。
+
+        两条口径：
+
+        - 只删 `withdrawn`：`rejected` 是「被拒 3 次锁定」与「被拒后必须改文案」的记忆，
+          删了就把两条规则清零；它自己每资产最多 3 条，本来就有界；
+        - **每个资产的最新一行永不删**：`attempt_no` 由它兜底计数，删了等于把累计次数清零，
+          用户就能拿别的资产把计数刷掉（`docs/adr/0007 §4`）。
+        """
+
+        latest_per_asset = (
+            select(func.max(SubmissionRow.id))
+            .where(SubmissionRow.owner_id == owner_id)
+            .group_by(SubmissionRow.asset_id)
+        )
+        stale = session.scalars(
+            select(SubmissionRow.id)
+            .where(
+                SubmissionRow.owner_id == owner_id,
+                SubmissionRow.status.in_(PRUNED_STATUSES),
+                SubmissionRow.id.not_in(latest_per_asset),
+            )
+            .order_by(SubmissionRow.id.desc())
+        ).all()
+        # `stale` 按 id 倒序，前 `history_max` 条就是最近的那些，剩下的才是要删的。
+        doomed = list(stale[self._history_max :])
+        if doomed:
+            session.execute(delete(SubmissionRow).where(SubmissionRow.id.in_(doomed)))
+            logger.info(
+                "submission history pruned user=%d removed=%d kept=%d",
+                owner_id,
+                len(doomed),
+                len(stale) - len(doomed),
+            )
+        return doomed
+
+    def _discard_copies(self, submission_ids: Iterable[int]) -> None:
+        """删审阅副本；删不掉只留一个无主文件，不影响已经提交的状态（#74 的启动清点兜底）。"""
+
+        for submission_id in submission_ids:
+            try:
+                self._store.remove_review_copy(submission_id)
+            except OSError as exc:
+                logger.warning(
+                    "submission review copy remove failed submission=%d error=%s",
+                    submission_id,
+                    type(exc).__name__,
+                )
 
     def _require_resubmit_change(
         self,

@@ -2856,6 +2856,7 @@ process.stdout.write(JSON.stringify({
     m.submissionErrorText({ code: 'E_BLOCKED_TEXT', message: '输入内容未通过文本审核' }),
     m.submissionErrorText({ code: 'E_ACCOUNT_FROZEN', message: '账号已被冻结' }),
     m.submissionErrorText({ code: 'E_FORBIDDEN', message: '管理员不能投稿' }),
+    m.submissionErrorText({ code: 'E_SUBMIT_LIMIT', detail: { reason: 'attempts' } }),
   ],
   degraded: m.submissionCardView({
     id: 1, title: 't', status: 'pending', text_degraded: true,
@@ -2892,6 +2893,7 @@ def test_submission_text_and_limits_are_stated_once_in_the_module(tmp_path: Path
     assert "审核" in rendered["errors"][4]
     assert "冻结" in rendered["errors"][5]
     assert "管理员" in rendered["errors"][6]
+    assert "次数" in rendered["errors"][7]
     assert "云端复核" in rendered["degraded"]
     assert "登录" in rendered["empty"][0]
     assert "资产" in rendered["empty"][2]

@@ -456,3 +456,202 @@ def test_extra_fields_are_forbidden(settings: Settings, fake_comfy: FakeComfySer
         # 应用的异常处理器把 pydantic 校验失败统一映射成 400 E_BAD_REQUEST。
         assert response.status_code == 400
         assert error_code(response) == "E_BAD_REQUEST"
+
+
+def test_withdraw_counts_toward_the_per_asset_attempt_limit(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC（#84）：撤回也算一次投稿；累计到 `SUBMIT_ATTEMPT_MAX` 后锁定，理由 `attempts`。"""
+
+    with make_client(replace(settings, submit_attempt_max=2)) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+
+        first = _submit(client, asset_id).json()["submission"]
+        assert client.post(f"/api/submissions/{first['id']}/withdraw").status_code == 200
+
+        second = _submit(client, asset_id)
+        assert second.status_code == 201, second.text
+        assert second.json()["submission"]["attempt_no"] == 2
+        assert (
+            client.post(
+                f"/api/submissions/{second.json()['submission']['id']}/withdraw"
+            ).status_code
+            == 200
+        )
+
+        blocked = _submit(client, asset_id)
+        assert blocked.status_code == 409, blocked.text
+        assert error_code(blocked) == "E_SUBMIT_LIMIT"
+        assert blocked.json()["error"]["detail"]["reason"] == "attempts"
+        assert blocked.json()["error"]["detail"]["max"] == 2
+
+
+def test_rejections_also_count_toward_the_attempt_limit(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC（#84）：被拒同样计数；不到 3 次被拒时，先由累计次数兜住（reason=attempts）。"""
+
+    with make_client(replace(settings, submit_attempt_max=2)) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+
+        first = _submit(client, asset_id).json()["submission"]
+        _set_status(client, first["id"], "rejected", "构图不合适")
+
+        second = _submit(client, asset_id, title="换一个标题")
+        assert second.status_code == 201, second.text
+        _set_status(client, second.json()["submission"]["id"], "rejected", "还是不行")
+
+        blocked = _submit(client, asset_id, title="再换一个标题")
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["detail"]["reason"] == "attempts"
+
+
+def test_history_is_pruned_to_the_configured_size(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC（#84）：每用户只留最近 `SUBMIT_HISTORY_MAX` 条已终结历史，列表有上界。"""
+
+    with make_client(replace(settings, submit_history_max=2)) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+        ids: list[int] = []
+
+        for _ in range(5):
+            submission = _submit(client, asset_id).json()["submission"]
+            ids.append(submission["id"])
+            assert (
+                client.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 200
+            )
+
+        # 最近 2 条历史 + 该资产的最新一条（两者有重叠，所以是 3 条）。
+        rows = _rows(client)
+        assert [row.id for row in rows] == ids[-3:]
+        assert len(_submissions(client)) == 3
+
+
+def test_pruning_keeps_the_latest_row_per_asset_so_attempts_stay_monotonic(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """清理不能把某资产的计数清零：每条资产的最新一行永不删，`attempt_no` 因此单调。"""
+
+    with make_client(replace(settings, submit_history_max=1)) as client:
+        first_asset, second_asset = _asset(client, fake_comfy, count=2)
+
+        first = _submit(client, first_asset).json()["submission"]
+        assert client.post(f"/api/submissions/{first['id']}/withdraw").status_code == 200
+
+        # 用另一张资产把历史挤满，第一张资产的行会被清理挤到边界上。
+        for _ in range(3):
+            submission = _submit(client, second_asset).json()["submission"]
+            assert (
+                client.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 200
+            )
+
+        again = _submit(client, first_asset)
+        assert again.status_code == 201, again.text
+        assert again.json()["submission"]["attempt_no"] == 2
+
+
+def test_pruned_rows_take_their_review_copies_with_them(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC（#84）：物理删行时把残留的审阅副本一并删掉。"""
+
+    with make_client(replace(settings, submit_history_max=1)) as client:
+        asset_id = _asset(client, fake_comfy)[0]
+
+        first = _submit(client, asset_id).json()["submission"]
+        first_copy = settings.data_dir / "works" / "pending" / f"{first['id']}.webp"
+        assert first_copy.is_file()
+        # 撤回时删副本失败（或者审批面下架）会留下"行已终结、副本还在"的残留；直接改状态模拟它。
+        _set_status(client, first["id"], "withdrawn")
+
+        for _ in range(2):
+            submission = _submit(client, asset_id).json()["submission"]
+            assert (
+                client.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 200
+            )
+
+        assert first["id"] not in [row.id for row in _rows(client)]
+        assert not first_copy.exists()
+
+
+def test_pruning_never_drops_rejected_rows_so_the_rejection_lock_survives(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """自审回归（#84）：清理只删 withdrawn；被拒行是「3 次锁定」的记忆，删了锁定就被清零。"""
+
+    with make_client(
+        replace(settings, submit_history_max=1, submit_attempt_max=99)
+    ) as client:
+        locked_asset, churn_asset = _asset(client, fake_comfy, count=2)
+
+        for index in range(3):
+            submission = _submit(client, locked_asset, title=f"第 {index + 1} 次").json()[
+                "submission"
+            ]
+            _set_status(client, submission["id"], "rejected", f"理由 {index}")
+
+        # 用另一张资产把清理窗口挤满：rejected 行必须原样留着。
+        for _ in range(3):
+            submission = _submit(client, churn_asset).json()["submission"]
+            assert (
+                client.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 200
+            )
+
+        still_locked = _submit(client, locked_asset, title="第 4 次")
+        assert still_locked.status_code == 409, still_locked.text
+        assert still_locked.json()["error"]["detail"]["reason"] == "locked"
+
+
+def test_resubmit_must_still_change_text_after_history_is_pruned(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """自审回归（#84）：「被拒后必须改文案」靠 rejected 行记忆，清理后仍然生效。"""
+
+    with make_client(replace(settings, submit_history_max=1)) as client:
+        rejected_asset, churn_asset = _asset(client, fake_comfy, count=2)
+        keep_title = "一直用这个标题"
+
+        rejected = _submit(client, rejected_asset, title=keep_title).json()["submission"]
+        _set_status(client, rejected["id"], "rejected", "构图不合适")
+
+        for _ in range(3):
+            submission = _submit(client, churn_asset).json()["submission"]
+            assert (
+                client.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 200
+            )
+
+        unchanged = _submit(client, rejected_asset, title=keep_title)
+        assert unchanged.status_code == 400, unchanged.text
+        assert error_code(unchanged) == "E_BAD_REQUEST"
+
+
+def test_pruning_keeps_pending_and_approved_rows(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """自审回归（#84）：清理只碰 withdrawn，pending / approved 一条都不删。"""
+
+    with make_client(replace(settings, submit_history_max=1)) as client:
+        pending_asset, approved_asset, churn_asset = _asset(
+            client, fake_comfy, count=3
+        )
+
+        pending = _submit(client, pending_asset).json()["submission"]
+        approved = _submit(client, approved_asset).json()["submission"]
+        _set_status(client, approved["id"], "approved")
+
+        for _ in range(3):
+            submission = _submit(client, churn_asset).json()["submission"]
+            assert (
+                client.post(f"/api/submissions/{submission['id']}/withdraw").status_code
+                == 200
+            )
+
+        keep = {row.id for row in _rows(client)}
+        assert pending["id"] in keep
+        assert approved["id"] in keep

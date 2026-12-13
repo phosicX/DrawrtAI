@@ -67,6 +67,7 @@ export function renderUserRows(tbody, users, options, doc) {
     } else {
       const button = documentRef.createElement('button');
       button.type = 'button';
+      button.className = user.status === 'frozen' ? 'btn' : 'btn btn--danger';
       button.textContent = user.status === 'frozen' ? '解冻' : '冻结';
       button.addEventListener('click', function () {
         if (user.status === 'frozen') {

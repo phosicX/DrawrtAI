@@ -95,19 +95,23 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
   actions.className = 'detail-actions';
 
   const download = doc.createElement('a');
+  download.className = 'btn';
   download.textContent = '查看原图';
   download.target = '_blank';
   download.rel = 'noopener';
 
   const favorite = doc.createElement('button');
   favorite.type = 'button';
+  favorite.className = 'btn';
 
   const reuse = doc.createElement('button');
   reuse.type = 'button';
+  reuse.className = 'btn btn--primary';
   reuse.textContent = '复用参数';
 
   const close = doc.createElement('button');
   close.type = 'button';
+  close.className = 'btn';
   close.textContent = '关闭';
 
   actions.appendChild(download);

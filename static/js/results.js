@@ -42,6 +42,8 @@ export function renderImages(
   sortImages(task.images).forEach(function (image) {
     const view = imageView(image);
     const figure = doc.createElement('figure');
+    // 卡片组件（#70）：圆角 / 底色来自 theme.css；#results 网格只管排布。
+    figure.className = 'card result-card';
     const img = doc.createElement('img');
     img.src = view.src;
     img.alt = view.alt;

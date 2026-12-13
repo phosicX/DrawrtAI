@@ -283,7 +283,7 @@ app/
   models/          pydantic schema
   db/              引擎 / 会话 / SQLAlchemy 模型（v0.2，ADR-0006）
 static/            无构建链前端：index.html（主页）+ space.html（用户页）+ admin.html + js/*.js
-                   （由 FastAPI 挂载在 /）
+                   + theme.css（#70 样式层，见 docs/frontend-style.md）（由 FastAPI 挂载在 /）
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /
                    gen_schema.py / init_dev_db.py / reset_dev_data.py / create_admin.py（v0.2）

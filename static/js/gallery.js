@@ -33,6 +33,7 @@ export function canOpenDetail(image) {
 export function detailButton(doc, imageId, onDetail) {
   const button = doc.createElement('button');
   button.type = 'button';
+  button.className = 'btn';
   button.textContent = '查看详情';
   button.addEventListener('click', function () {
     onDetail(imageId);
@@ -90,7 +91,8 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
   images.forEach(function (image) {
     const view = cardView(image);
     const figure = doc.createElement('figure');
-    figure.className = 'gallery-card';
+    // 卡片组件（#70）：圆角 / 底色来自 theme.css，网格排布仍归 .gallery 与 .gallery-card。
+    figure.className = 'card gallery-card';
 
     const img = doc.createElement('img');
     img.src = view.src;
@@ -132,11 +134,13 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
     caption.textContent = view.caption;
 
     download = doc.createElement('a');
+    download.className = 'btn';
     download.href = view.downloadHref;
     download.textContent = '下载 PNG';
 
     favorite = doc.createElement('button');
     favorite.type = 'button';
+    favorite.className = 'btn';
     favorite.textContent = view.favoriteLabel;
     favorite.addEventListener('click', function () {
       actions.onFavorite(view.id, toggleFavorite(view.favorited));
@@ -156,6 +160,7 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
     if (actions.onDelete) {
       const remove = doc.createElement('button');
       remove.type = 'button';
+      remove.className = 'btn btn--danger';
       remove.textContent = '删除';
       remove.addEventListener('click', function () {
         actions.onDelete(view.id);

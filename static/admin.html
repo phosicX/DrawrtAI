@@ -4,30 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DrawrtAI 管理</title>
-  <style>
-    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 72rem; line-height: 1.6; }
-    .ok { color: #157347; }
-    .bad { color: #b02a37; }
-    .muted { color: #666; }
-    #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
-    #site-nav .nav-badge { background: #b02a37; color: #fff; border-radius: 999px; padding: 0 .4rem; font-size: .75rem; }
-    table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
-    th, td { border-bottom: 1px solid #ddd; padding: .4rem .5rem; text-align: left; vertical-align: top; }
-    th { background: #f6f6f6; white-space: nowrap; }
-    td { font-size: .95rem; }
-    .pager { display: flex; gap: .75rem; align-items: center; margin: 1rem 0; }
-    dialog { max-width: 32rem; }
-    dialog textarea { width: 100%; box-sizing: border-box; }
-    dialog .actions { display: flex; gap: .75rem; margin-top: .75rem; }
-    [hidden] { display: none !important; }
-  </style>
+  <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
+  <link rel="stylesheet" href="/theme.css">
 </head>
-<body>
+<body class="page-admin">
   <header id="site-nav"></header>
   <h1>管理</h1>
   <p id="admin-status" class="muted" role="status">加载中…</p>
 
-  <main id="admin-main" hidden>
+  <main id="admin-main" class="card" hidden>
     <p class="muted">
       这里只看得到账号状态：看不到用户的图片，也看不到任何提示词。
       冻结必须写原因，原因会通过消息告诉用户；冻结会立刻撤销该用户的全部会话。
@@ -48,21 +33,21 @@
       <tbody id="admin-users"></tbody>
     </table>
     <div class="pager">
-      <button type="button" id="admin-prev">上一页</button>
+      <button type="button" id="admin-prev" class="btn">上一页</button>
       <span id="admin-page" class="muted">—</span>
-      <button type="button" id="admin-next">下一页</button>
+      <button type="button" id="admin-next" class="btn">下一页</button>
     </div>
   </main>
 
-  <dialog id="freeze-dialog">
+  <dialog id="freeze-dialog" class="dialog dialog--compact">
     <h2>冻结账号</h2>
     <p id="freeze-target" class="muted"></p>
     <label for="freeze-reason">原因（1–200 字，会写进用户的消息）</label>
     <textarea id="freeze-reason" rows="3" maxlength="200" required></textarea>
     <p id="freeze-error" class="bad" role="alert"></p>
-    <div class="actions">
-      <button type="button" id="freeze-confirm">确认冻结</button>
-      <button type="button" id="freeze-cancel">取消</button>
+    <div class="dialog-actions">
+      <button type="button" id="freeze-confirm" class="btn btn--danger">确认冻结</button>
+      <button type="button" id="freeze-cancel" class="btn">取消</button>
     </div>
   </dialog>
 

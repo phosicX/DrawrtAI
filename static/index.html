@@ -4,47 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DrawrtAI v0.2</title>
-  <style>
-    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 60rem; line-height: 1.6; }
-    code, pre { background: #f4f4f4; padding: .1rem .3rem; border-radius: .2rem; }
-    .ok { color: #157347; }
-    .bad { color: #b02a37; }
-    .muted { color: #666; }
-    form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-    input[type="text"] { flex: 1 1 20rem; padding: .35rem .5rem; }
-    select { padding: .3rem .4rem; }
-    /* 改写结果只读展示（#7）：文本框可选中复制，但改不动。 */
-    #rewrite-panel textarea { width: 100%; box-sizing: border-box; font-family: inherit; padding: .35rem .5rem; background: #f8f8f8; }
-    #rewrite-panel p[hidden] { display: none; }
-/* 一次 batch 出 1–4 张：网格逐张排开，命中与未命中各占一格（#9）。 */
-    #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 1rem; margin-top: 1rem; }
-    fieldset { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; border: 1px solid #ddd; border-radius: .3rem; padding: .6rem .8rem; margin: .75rem 0 0; }
-    fieldset[hidden] { display: none; }
-    fieldset input[type="number"] { width: 8rem; padding: .3rem .4rem; }
-    fieldset input[type="text"] { flex: 1 1 14rem; padding: .3rem .4rem; }
-    figure { margin: 0; }
-    figure img { width: 100%; max-width: 220px; height: auto; border-radius: .3rem; background: #f4f4f4; }
-    figcaption { font-size: .85rem; color: #444; }
-    figure p { margin: .25rem 0 0; font-size: .85rem; color: #b02a37; }
-    table { border-collapse: collapse; width: 100%; }
-    td, th { border-bottom: 1px solid #ddd; padding: .25rem .5rem; text-align: left; }
-    #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
-    #site-nav span { color: #444; }
-    #site-nav .nav-badge { background: #b02a37; color: #fff; border-radius: 999px; padding: 0 .4rem; font-size: .75rem; }
-    dialog { max-width: 34rem; }
-    dialog form { margin-bottom: .75rem; }
-    dialog label { min-width: 5rem; }
-    dialog input[type="email"], dialog input[type="password"], dialog input[type="text"] { flex: 1 1 14rem; padding: .3rem .4rem; }
-    /* 详情弹窗（#52）：放大图直接用展示图原尺寸，元数据两栏排开。 */
-    #detail-dialog { max-width: min(46rem, 92vw); }
-    #detail-dialog .detail-image { max-width: 100%; height: auto; border-radius: .3rem; background: #f4f4f4; }
-    #detail-dialog .detail-meta { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: .75rem 0; }
-    #detail-dialog .detail-meta dt { color: #444; }
-    #detail-dialog .detail-meta dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
-    #detail-dialog .detail-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-    /* 详情入口（#52）：图片本身也可点（AC「点任意一张图」），按钮是显式兜底。 */
-    figure img.detail-trigger { cursor: pointer; }
-  </style>
+  <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
+  <link rel="stylesheet" href="/theme.css">
 </head>
 <body>
   <header id="site-nav"></header>
@@ -52,7 +13,7 @@
 <p>单页自检：提交一次生成 → 轮询任务 → 看图。普通模式走 LLM 改写（#7），高级模式直接填采样参数（#5）；一次可出 1–4 张，网格逐张展示（#9）。生成需要登录（#47）：没登录时提交会先弹登录框，登录后继续提交。</p>
 
   <h2>生成 <code>POST /api/generate</code></h2>
-  <form id="generate-form">
+  <form id="generate-form" class="form form--wide">
     <label for="mode">模式</label>
     <select id="mode" name="mode">
       <option value="normal">普通</option>
@@ -72,10 +33,10 @@
       <option value="3">3 张</option>
       <option value="4">4 张</option>
     </select>
-    <button id="submit" type="submit">生成</button>
+    <button id="submit" type="submit" class="btn btn--primary">生成</button>
   </form>
 
-  <fieldset id="advanced-panel" hidden>
+  <fieldset id="advanced-panel" hidden class="field-group">
     <legend>高级参数（留空即用所选模型的清单默认值）</legend>
     <label for="negative-prompt">负向提示词</label>
     <input id="negative-prompt" name="negative-prompt" type="text" maxlength="2000"
@@ -106,7 +67,7 @@
   </fieldset>
   <p id="model-defaults" class="muted"></p>
   <!-- 普通模式的改写结果（#7）：只读展示，强制负向词不在其中（服务端静默追加）。 -->
-  <section id="rewrite-panel" hidden>
+  <section id="rewrite-panel" class="card" hidden>
     <h2>改写后的提示词（只读）</h2>
     <label for="rewrite-positive">正向</label>
     <textarea id="rewrite-positive" readonly rows="2" aria-readonly="true"></textarea>
@@ -134,31 +95,31 @@
   <p><a href="/docs">/docs</a> · <a href="/openapi.json">/openapi.json</a> · 契约说明见 <code>docs/api.md</code></p>
 
   <!-- 登录/注册框（#47）：没登录时点「生成」或导航里的「登录」都会打开它。 -->
-  <dialog id="auth-dialog">
+  <dialog id="auth-dialog" class="dialog">
     <h2>登录</h2>
-    <form id="login-form">
+    <form id="login-form" class="form">
       <label for="login-email">邮箱</label>
       <input id="login-email" name="email" type="email" autocomplete="username" maxlength="254" required>
       <label for="login-password">密码</label>
       <input id="login-password" name="password" type="password" autocomplete="current-password" required>
-      <button type="submit">登录</button>
+      <button type="submit" class="btn btn--primary">登录</button>
     </form>
     <h2>注册</h2>
-    <form id="register-form">
+    <form id="register-form" class="form">
       <label for="register-email">邮箱</label>
       <input id="register-email" name="email" type="email" autocomplete="username" maxlength="254" required>
       <label for="register-password">密码</label>
       <input id="register-password" name="password" type="password" autocomplete="new-password" required>
       <label for="register-nickname">昵称</label>
       <input id="register-nickname" name="nickname" type="text" maxlength="50" placeholder="可留空，默认用邮箱前缀">
-      <button type="submit">注册并登录</button>
+      <button type="submit" class="btn btn--primary">注册并登录</button>
     </form>
     <p id="auth-error" class="bad" role="alert"></p>
-    <button id="auth-cancel" type="button">取消</button>
+    <button id="auth-cancel" type="button" class="btn">取消</button>
   </dialog>
 
   <!-- 图片详情弹窗（#52）：结果页 / 历史 / 收藏共用；内容由 detail.js 构造。 -->
-  <dialog id="detail-dialog"></dialog>
+  <dialog id="detail-dialog" class="dialog"></dialog>
 
   <script type="module">
     import { renderImages } from '/js/results.js';

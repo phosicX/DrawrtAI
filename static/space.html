@@ -4,47 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DrawrtAI 用户空间</title>
-  <style>
-    body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 3rem auto; max-width: 60rem; line-height: 1.6; }
-    code, pre { background: #f4f4f4; padding: .1rem .3rem; border-radius: .2rem; }
-    .ok { color: #157347; }
-    .bad { color: #b02a37; }
-    .muted { color: #666; }
-    #site-nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
-    form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .75rem 0; }
-    form input { flex: 1 1 14rem; padding: .35rem .5rem; }
-    [role="tablist"] { display: flex; gap: .5rem; border-bottom: 1px solid #ddd; margin: 1rem 0; }
-    [role="tab"] { background: none; border: none; padding: .4rem .8rem; cursor: pointer; font: inherit; }
-    [role="tab"][aria-selected="true"] { border-bottom: 2px solid #444; font-weight: 600; }
-    section[hidden] { display: none; }
-.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1rem; }
-    .gallery-card { margin: 0; display: flex; flex-direction: column; gap: .35rem; }
-    .gallery-card img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: .35rem; background: #eee; }
-    .gallery-card figcaption { font-size: .8rem; color: #666; }
-    .gallery-card button, .gallery-card a { font: inherit; align-self: flex-start; }
-    #site-nav .nav-badge { background: #b02a37; color: #fff; border-radius: 999px; padding: 0 .4rem; font-size: .75rem; }
-    .message-list { list-style: none; padding: 0; }
-    .message-list li { border-bottom: 1px solid #eee; padding: .6rem 0; }
-    .message-head { margin: 0; }
-    .message-body { margin: .25rem 0 0; white-space: pre-wrap; }
-    /* 详情弹窗（#52）：放大图用展示图原尺寸，元数据两栏排开。 */
-    #detail-dialog { max-width: min(46rem, 92vw); }
-    #detail-dialog .detail-image { max-width: 100%; height: auto; border-radius: .35rem; background: #eee; }
-    #detail-dialog .detail-meta { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: .75rem 0; }
-    #detail-dialog .detail-meta dt { color: #444; }
-    #detail-dialog .detail-meta dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
-    #detail-dialog .detail-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-    /* 详情入口（#52）：图片本身也可点（AC「点任意一张图」），按钮是显式兜底。 */
-    .gallery-card img.detail-trigger { cursor: pointer; }
-  </style>
+  <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
+  <link rel="stylesheet" href="/theme.css">
 </head>
-<body>
+<body class="page-space">
   <header id="site-nav"></header>
   <h1>用户空间</h1>
   <p id="space-status" class="muted">加载中…</p>
 
   <!-- 图片详情弹窗（#52）：历史 / 收藏共用同一个；内容由 detail.js 构造。 -->
-  <dialog id="detail-dialog"></dialog>
+  <dialog id="detail-dialog" class="dialog"></dialog>
 
   <div role="tablist" aria-label="用户空间分区">
     <button role="tab" type="button" id="tab-history" aria-controls="panel-history" aria-selected="true">历史</button>
@@ -57,13 +26,13 @@
     <h2>生成历史</h2>
     <p id="history-status" class="muted">加载中…</p>
     <div id="history-gallery" class="gallery"></div>
-    <button type="button" id="history-more" hidden>加载更多</button>
+    <button type="button" id="history-more" class="btn" hidden>加载更多</button>
   </section>
   <section id="panel-favorites" hidden>
     <h2>收藏</h2>
     <p id="favorites-status" class="muted">加载中…</p>
     <div id="favorites-gallery" class="gallery"></div>
-    <button type="button" id="favorites-more" hidden>加载更多</button>
+    <button type="button" id="favorites-more" class="btn" hidden>加载更多</button>
   </section>
   <section id="panel-messages" hidden>
     <h2>消息</h2>
@@ -74,17 +43,17 @@
   <section id="panel-account" hidden>
     <h2>账号</h2>
     <p>邮箱：<span id="account-email" class="muted">…</span> · 角色：<span id="account-role" class="muted">…</span></p>
-    <form id="nickname-form">
+    <form id="nickname-form" class="form">
       <label for="nickname-input">昵称</label>
       <input id="nickname-input" name="nickname" type="text" maxlength="50" required>
-      <button type="submit">保存昵称</button>
+      <button type="submit" class="btn btn--primary">保存昵称</button>
     </form>
-    <form id="password-form">
+    <form id="password-form" class="form">
       <label for="current-password">当前密码</label>
       <input id="current-password" name="current-password" type="password" autocomplete="current-password" required>
       <label for="new-password">新密码</label>
       <input id="new-password" name="new-password" type="password" autocomplete="new-password" required>
-      <button type="submit">改密码</button>
+      <button type="submit" class="btn btn--primary">改密码</button>
     </form>
     <p id="account-msg" role="status"></p>
     <p class="muted">冻结账号只能查看：改昵称、改密码、生成都会被拒绝（消息里会说明原因）。</p>

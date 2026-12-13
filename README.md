@@ -150,7 +150,8 @@ app/
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
 static/              无构建链前端：index.html（主页，提交 → 轮询 → 看图）、space.html（用户页，v0.2）、
-                     admin.html（管理页，v0.2）+ CENSORED 占位图（FastAPI 挂载在 /）
+                     admin.html（管理页，v0.2）+ theme.css（#70 样式层）+ CENSORED 占位图
+                     （FastAPI 挂载在 /）
 tests/
   fake_comfy.py      假 ComfyUI 服务（六种剧本）
   test_*.py          契约 / 健康 / 假服务 / 工作流 / L1 文本闸 / 端到端

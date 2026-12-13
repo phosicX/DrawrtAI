@@ -405,8 +405,15 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
     ).read_text(encoding="utf-8")
     assert api_js.count("'/api/generate'") == 1
     # 结果区是网格：1–4 张逐格排开，而不是挤在一条不换行的横条里。
-    assert "display: grid" in page.text
-    assert "grid-template-columns" in page.text
+    # #70 起样式只有 theme.css 一份，页面只 link 它；所以这里按页面实际取到的那份样式断言。
+    assert '<link rel="stylesheet" href="/theme.css">' in page.text
+    theme = client.get("/theme.css")
+    assert theme.status_code == 200
+    assert "#results" in theme.text
+    # 断言必须落在 #results 这条规则里：分开 grep 全文件的话，规则丢了也照样绿。
+    results_rule = theme.text.split("#results", 1)[1].split("}", 1)[0]
+    assert "display: grid" in results_rule
+    assert "grid-template-columns" in results_rule
 
 
 def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> None:

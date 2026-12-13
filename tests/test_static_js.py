@@ -875,13 +875,21 @@ def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path
 
     rendered = _run_harness(NAV_HARNESS, NAV_JS, tmp_path)
     guest = rendered["guest"]
-    assert [item["action"] for item in guest] == ["login"]
+    assert [item["kind"] for item in guest] == [
+        "link", "link", "placeholder", "link", "button",
+    ]
+    assert [item["label"] for item in guest][-1] == "登录 / 注册"
+    assert guest[-1]["action"] == "login"
 
     user = rendered["user"]
-    assert [item["kind"] for item in user] == ["text", "link", "button"]
-    assert user[0]["label"] == "你好，小明"
-    assert user[1]["href"] == "/space.html"
-    assert user[2]["action"] == "logout"
+    assert [item["kind"] for item in user] == [
+        "link", "link", "placeholder", "link", "text", "button",
+    ]
+    assert [item["label"] for item in user[:4]] == [
+        "首页", "文生图", "画廊", "用户空间",
+    ]
+    assert user[4]["label"] == "你好，小明"
+    assert user[5]["action"] == "logout"
 
     labels = [item["label"] for item in rendered["frozen"]]
     assert any("冻结" in label for label in labels)
@@ -924,7 +932,9 @@ renderNav(container, {
   onLogout() {},
 }, doc);
 
-const spaceLink = container.children.find((child) => child.tag === 'a');
+const spaceLink = container.children.find(
+  (child) => child.tag === 'a' && child.href === '/space.html'
+);
 const badge = spaceLink.children.find((child) => child.className === 'nav-badge');
 
 process.stdout.write(JSON.stringify({
@@ -950,8 +960,9 @@ def test_nav_shows_the_unread_badge_and_caps_it(tmp_path: Path) -> None:
     rendered = _run_harness(NAV_BADGE_HARNESS, NAV_JS, tmp_path)
     assert rendered["itemBadge"] == "3"
     assert rendered["zero"] is None
-    assert [item["kind"] for item in rendered["guest"]] == ["button"]
-    assert [item.get("badge") for item in rendered["guest"]] == [None]
+    # 游客也看到站点导航（#70 的四项），但没有未读角标，登录入口仍在。
+    assert any(item["kind"] == "button" and item["action"] == "login" for item in rendered["guest"])
+    assert [item.get("badge") for item in rendered["guest"]] == [None] * len(rendered["guest"])
     assert rendered["linkLabel"] == "用户空间"
     assert rendered["badgeText"] == "99+"
     assert rendered["badgeClass"] == "nav-badge"
@@ -1300,7 +1311,11 @@ process.stdout.write(JSON.stringify({
 
 @requires_node
 def test_user_pages_never_link_to_the_admin_page(tmp_path: Path) -> None:
-    """ADR-0006 §6：`/admin.html` 只由登录跳转进入，导航条（含管理员）不挂管理入口。"""
+    """ADR-0006 §6：`/admin.html` 只由登录跳转进入，导航条（含管理员）不挂管理入口。
+
+    #70 只做四项（首页 / 文生图 / 画廊 / 用户空间）；「后台」第五项留给 #76 的导航收口，
+    届时由 #76 同步改 ADR / docs/api.md 与本用例。
+    """
 
     harness = """
 const [, , moduleUrl] = process.argv;
@@ -1314,7 +1329,7 @@ process.stdout.write(JSON.stringify({
     for who in ("admin", "user"):
         links = [item for item in rendered[who] if item["kind"] == "link"]
         assert all(item["href"] != "/admin.html" for item in links)
-        assert all(item["label"] != "管理页" for item in rendered[who])
+        assert all("后台" not in item["label"] for item in rendered[who])
 
 
 GALLERY_HARNESS = """
@@ -2024,3 +2039,255 @@ def test_index_page_opens_the_detail_dialog_and_reuse_fills_every_advanced_field
     # 同一组红线：页面不构造 img.src，也不引用图片端点。
     assert "img.src" not in text
     assert "/images/" not in text
+
+
+# ---- #70：样式层与全局导航 ----
+
+THEME_CSS = STATIC_DIR / "theme.css"
+FRONTEND_DOC = Path(__file__).resolve().parents[1] / "docs" / "frontend-style.md"
+
+
+def test_theme_stylesheet_is_the_only_style_source() -> None:
+    """AC：变量与四类组件只有 `static/theme.css` 一处来源，页面不再各写一份 <style>。
+
+    四个逻辑页面（首页 / 文生图 / 用户空间 / 后台）目前落在三个 HTML 里：首页与文生图
+    共用 index.html，直到 #76 把首页壳拆开；所以这里遍历 `static/*.html`，拆页后新页面
+    只要 link 同一份样式就会被一起检查。
+    """
+
+    assert THEME_CSS.is_file(), "样式层应当落在 static/theme.css（#70）"
+    css = THEME_CSS.read_text(encoding="utf-8")
+    for token in ("--color-", "--space-", "--radius-", "--font-size-"):
+        assert token in css, token
+    # 四类组件：按钮 / 卡片 / 表单 / 对话框（各自是一条顶层选择器）。
+    for component in (".btn", ".card", ".form", ".dialog"):
+        assert f"\n{component}" in css, component
+
+    for page in sorted(STATIC_DIR.glob("*.html")):
+        text = page.read_text(encoding="utf-8")
+        assert '<link rel="stylesheet" href="/theme.css">' in text, page.name
+        assert "<style" not in text, page.name
+        assert 'style="' not in text, page.name
+
+
+def test_pages_use_the_shared_button_form_card_and_dialog_components() -> None:
+    """AC：现有页面换成组件类而不是各写一份规则；布局保持原样。"""
+
+    index = INDEX_HTML.read_text(encoding="utf-8")
+    space = SPACE_HTML.read_text(encoding="utf-8")
+    admin = ADMIN_HTML.read_text(encoding="utf-8")
+
+    for text, name in ((index, "index.html"), (space, "space.html"), (admin, "admin.html")):
+        assert 'class="btn' in text, name
+        assert 'class="dialog' in text, name
+    assert 'class="form"' in index
+    assert 'class="form"' in space
+    # 卡片组件至少落在主页的改写面板与管理页的表格容器上。
+    assert 'class="card' in index
+    assert 'class="card' in admin
+
+
+SITE_NAV_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { navItems, SITE_NAV } = await import(moduleUrl);
+process.stdout.write(JSON.stringify({
+  configured: SITE_NAV.map((item) => item.label),
+  admin: navItems({ nickname: '老板', email: 'boss@example.com', role: 'admin', status: 'active' }),
+  user: navItems({ nickname: '小明', email: 'a@b.c', role: 'user', status: 'active' }),
+  guest: navItems(null),
+}));
+"""
+
+
+@requires_node
+def test_nav_lists_the_current_items_and_the_gallery_entry_is_a_placeholder(
+    tmp_path: Path,
+) -> None:
+    """本版列出四项（后台第五项留给 #76）；画廊是占位，不指向不存在的页面。"""
+
+    rendered = _run_harness(SITE_NAV_HARNESS, NAV_JS, tmp_path)
+    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间"]
+
+    # 四种身份看到同样的四项；后台不出现（ADR-0006 §6 / docs/api.md，留给 #76）。
+    for group in ("admin", "user", "guest"):
+        items = rendered[group]
+        assert [item["label"] for item in items[:4]] == rendered["configured"]
+        assert all("后台" not in item["label"] for item in items)
+        placeholders = {
+            item["label"]: item for item in items if item["kind"] == "placeholder"
+        }
+        assert placeholders["画廊"]["hint"] == "即将上线"
+        assert "href" not in placeholders["画廊"]
+
+    # 导航里没有指向不存在的页面的链接：画廊是占位，不是 /gallery.html 死链。
+    hrefs = {
+        item["href"]
+        for group in ("admin", "user", "guest")
+        for item in rendered[group]
+        if "href" in item
+    }
+    assert all("gallery" not in href for href in hrefs)
+    assert all(href != "/admin.html" for href in hrefs)
+    for href in hrefs:
+        target = STATIC_DIR / ("index.html" if href == "/" else href.lstrip("/"))
+        assert target.is_file(), href
+
+
+NAV_PLACEHOLDER_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { renderNav } = await import(moduleUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    title: '',
+    href: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const container = makeNode('div');
+renderNav(container, { user: null, unread: 0, onLogin() {}, onLogout() {} }, doc);
+process.stdout.write(JSON.stringify(container.children.map((child) => ({
+  tag: child.tag,
+  text: child.textContent,
+  href: child.href || null,
+  className: child.className,
+  title: child.title,
+}))));
+"""
+
+
+@requires_node
+def test_gallery_nav_entry_renders_as_a_disabled_hint_not_a_link(tmp_path: Path) -> None:
+    """AC：点击不产生 404——占位项渲染成 span（带「即将上线」提示），不是 <a>。"""
+
+    rendered = _run_harness(NAV_PLACEHOLDER_HARNESS, NAV_JS, tmp_path)
+    assert [item["tag"] for item in rendered] == ["a", "a", "span", "a", "button"]
+    placeholder = rendered[2]
+    assert "画廊" in placeholder["text"]
+    assert "即将上线" in placeholder["text"]
+    assert placeholder["href"] is None
+    assert "nav-disabled" in placeholder["className"]
+    assert "即将上线" in placeholder["title"]
+    assert all("gallery" not in (item["href"] or "") for item in rendered)
+    assert all((item["href"] or "") != "/admin.html" for item in rendered)
+
+
+COMPONENT_CLASS_HARNESS = """
+const [, , galleryUrl, resultsUrl] = process.argv;
+const gallery = await import(galleryUrl);
+const results = await import(resultsUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    className: '',
+    textContent: '',
+    hidden: false,
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag), createTextNode: (text) => ({ text }) };
+const image = {
+  id: 7,
+  url: '/api/images/7',
+  download_url: '/api/images/7/download',
+  created_at: '2026-12-10T09:05:00',
+  width: 1024,
+  height: 1024,
+  model_name: 'Anima_base-v1.0',
+  favorited: false,
+};
+
+const grid = makeNode('div');
+gallery.renderGallery([image], grid, { onFavorite() {}, onDetail() {}, onDelete() {} }, doc);
+const resultsGrid = makeNode('div');
+results.renderImages({
+  task_id: 't',
+  status: 'completed',
+  queue_position: 0,
+  images: [{
+    id: 8,
+    ordinal: 0,
+    url: '/api/images/8',
+    download_url: '/api/images/8/download',
+    blocked: false,
+  }],
+}, resultsGrid, doc, { onDetail() {} });
+
+process.stdout.write(JSON.stringify({
+  galleryCard: grid.children[0].className,
+  galleryButtons: grid.children[0].children
+    .filter((child) => child.tag === 'button').map((child) => child.className),
+  resultCard: resultsGrid.children[0].className,
+  resultButtons: resultsGrid.children[0].children
+    .filter((child) => child.tag === 'button').map((child) => child.className),
+}));
+"""
+
+
+@requires_node
+def test_js_built_cards_and_buttons_carry_the_shared_component_classes(
+    tmp_path: Path,
+) -> None:
+    """四类组件不只 HTML 用：JS 生成的卡片与按钮也挂同一套类，避免各画一套。"""
+
+    rendered = _run_harness(
+        COMPONENT_CLASS_HARNESS, GALLERY_JS, tmp_path, RESULTS_JS.as_uri()
+    )
+    assert "card" in rendered["galleryCard"]
+    assert rendered["galleryButtons"] and all(
+        "btn" in className for className in rendered["galleryButtons"]
+    )
+    assert "card" in rendered["resultCard"]
+    assert rendered["resultButtons"] and all(
+        "btn" in className for className in rendered["resultButtons"]
+    )
+
+
+def test_frontend_usage_doc_documents_variables_and_the_four_components() -> None:
+    """AC：一份最小用法说明，够后面几张票直接抄。"""
+
+    assert FRONTEND_DOC.is_file(), "最小用法说明应当落在 docs/frontend-style.md（#70）"
+    text = FRONTEND_DOC.read_text(encoding="utf-8")
+    for token in (
+        "/theme.css",
+        "--color-",
+        "--space-",
+        "--radius-",
+        "--font-size-",
+        ".btn",
+        ".card",
+        ".form",
+        ".dialog",
+        "画廊",
+        "后台",
+    ):
+        assert token in text, token

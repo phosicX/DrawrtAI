@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.errors import ErrorCode
 
@@ -557,6 +557,79 @@ class FreezeRequest(BaseModel):
         max_length=1000,
         description="去掉首尾空白后 1–200 字（上限由服务层判，原始值上限 1000）",
     )
+
+
+#: 投稿状态，与库里的 `ck_submission_status` 同值（ADR-0007 §4）。
+SubmissionStatus = Literal["pending", "approved", "rejected", "withdrawn", "offline"]
+
+
+class CreateSubmissionRequest(BaseModel):
+    """从资产里的**某一张图**投稿（#73）。源图用 `asset_id` 指定，不接受图片 id：
+
+    只有当前在资产里的图才能投（移出的资产不算），这是 ADR-0007 §1 的入口定义。
+    标题 / 描述会过 L1 文本闸；`hide_prompt` 表示通过后作品行**不存**正负提示词。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: int = Field(gt=0, description="资产 id（来自 GET /api/assets），不是图片 id")
+    title: str = Field(
+        min_length=1, max_length=40, description="作品标题，1–40 字；首尾空白会被去掉"
+    )
+    description: str | None = Field(
+        default=None, max_length=300, description="作品描述，最多 300 字；为空即不写"
+    )
+    hide_prompt: bool = Field(
+        default=False, description="true = 通过后作品行不存正负提示词（快照里也没有）"
+    )
+
+    @field_validator("title", "description", mode="before")
+    @classmethod
+    def _strip_text(cls, value: object) -> object:
+        # 先去掉首尾空白，再走长度约束：40 字标题带空格不该被判成 42 字（docs/api.md §5.2）。
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("description", mode="after")
+    @classmethod
+    def _empty_description_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+
+class SubmissionInfo(BaseModel):
+    """一条投稿。`url` 是源图的**展示图**地址（`/api/images/<image_id>`）。
+
+    提示词等元数据快照不在这个响应里：那是审批页（#74）与作品详情用的字段，
+    我的投稿列表只需要状态、次数与拒绝理由。
+    """
+
+    id: int
+    asset_id: int
+    image_id: int
+    url: str = Field(description="源图展示图地址（属主鉴权，/api/images/<id>）")
+    title: str
+    description: str | None = None
+    hide_prompt: bool = Field(description="通过后是否隐藏提示词")
+    status: SubmissionStatus
+    attempt_no: int = Field(description="该资产第几次投稿；被拒后重投递增")
+    text_degraded: bool = Field(
+        description="投稿时云端复核不可用（只过了本地闸）；审批页必须标出（ADR-0007 §3）"
+    )
+    work_id: int | None = Field(default=None, description="通过后指向作品；其余状态为 null")
+    created_at: datetime
+    reviewed_at: datetime | None = None
+    reason: str | None = Field(default=None, description="拒绝 / 强制下架的理由")
+
+
+class SubmissionResponse(BaseModel):
+    submission: SubmissionInfo
+
+
+class SubmissionListResponse(BaseModel):
+    """我的投稿，最新在前；不分页（pending ≤5、approved ≤20，其余是历史）。"""
+
+    submissions: list[SubmissionInfo]
 
 
 class ModelTypeInfo(BaseModel):

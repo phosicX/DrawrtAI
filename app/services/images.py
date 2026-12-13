@@ -196,6 +196,36 @@ class ImageStore:
                     removed += 1
         return removed
 
+    # ---- 审阅副本（投稿，ADR-0007 §5）--------------------------------------
+    def review_copy_path(self, submission_id: int) -> Path:
+        """待审副本路径；展示图的**字节直拷**，不是重新转码（ADR-0007 §5）。"""
+
+        return self._data_works_dir() / "pending" / f"{submission_id}.webp"
+
+    def write_review_copy(self, submission_id: int, data: bytes) -> Path:
+        """写 `works/pending/<id>.webp`；先写 `.part` 再改名，审批端不会读到半个文件。"""
+
+        path = self.review_copy_path(submission_id)
+        with self._lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_name(path.name + ".part")
+            try:
+                partial.write_bytes(data)
+                partial.replace(path)
+            finally:
+                partial.unlink(missing_ok=True)
+        return path
+
+    def remove_review_copy(self, submission_id: int) -> None:
+        """删副本；不存在算成功（拒绝 / 撤回 / 回滚共用）。"""
+
+        with self._lock:
+            self.review_copy_path(submission_id).unlink(missing_ok=True)
+
+    def _data_works_dir(self) -> Path:
+        # `_images_dir` 的父目录就是 data_dir；单独存一份字段要改构造函数的所有调用点。
+        return self._images_dir.parent / "works"
+
     # ---- 取用（路由）------------------------------------------------------
     def read_display(self, image_id: int) -> bytes:
         """展示图（WEBP）字节；缓存缺失或过期时从原件重建。"""

@@ -19,6 +19,7 @@ from app.services.messages import Messages
 from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.prompt import build_rewriter
 from app.services.queue import TaskService
+from app.services.submissions import SubmissionService
 from app.services.text_gate import BlocklistError, TextReviewer, build_text_gate
 from app.services.workflow import (
     TEMPLATE_NAMES,
@@ -64,6 +65,16 @@ class Runtime:
             settings.clock,
             self.image_library,
             max_assets=settings.asset_max,
+        )
+        # v0.3 投稿（#73）：从资产进待审；L1 与审阅副本都走这里。
+        self.submissions = SubmissionService(
+            self.db,
+            settings.clock,
+            self.image_library,
+            self.images,
+            self.text_gate,
+            max_pending=settings.submit_pending_max,
+            max_approved=settings.submit_approved_max,
         )
         # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程；注销时由它清图片。
         self.accounts = Accounts(

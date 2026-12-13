@@ -1,18 +1,20 @@
-"""v0.3 迁移脚本（#69）：结构覆盖、可重复执行、只改结构。
+"""v0.3 迁移脚本（#69 / #73）：结构覆盖、可重复执行、只改结构。
 
-CI 只有 SQLite（ADR-0006 §1 的取舍），跑不了 MySQL 方言的 DDL；真机执行记录写在票据 #69 里。
-所以这里是对 `db/migrations/001-v0.3-gallery.sql` 这个**交付物**的静态契约断言，而不是行为测试：
+CI 只有 SQLite（ADR-0006 §1 的取舍），跑不了 MySQL 方言的 DDL；真机执行记录写在票据里。
+所以这里是对 `db/migrations/*.sql` 这些**交付物**的静态契约断言，而不是行为测试：
 
 - 逐字相等那条有先例：ADR-0006 §1 就是用「重新生成 == 文件里那一区」守住建库脚本漂移的；
 - 迁移没有可执行的缝（应用永不执行它、CI 没有 MySQL），能守的只有"它到底写了什么"；
 - 真机能不能跑通、可重复执行，靠票里贴的那次手工执行记录，不靠这里。
 
-三条契约：
+三条契约（对每个迁移文件）：
 
 1. 新装脚本（`db/schema.sql` 的生成段）里的每个新表 / 新列，迁移里都有对应语句——
    否则"新装拿最新、已装跑 migration"会产出两种结构；
 2. 每条改列 / 加约束都先查 `information_schema`，重复执行是空操作（AC：可重复跑得干净）；
 3. 迁移只改结构：没有 `DROP TABLE` / `DROP COLUMN` / `DELETE FROM` / `TRUNCATE`。
+
+迁移按文件名排序依次执行；后一个文件只追加（001 已合并，不改历史）。
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from app.db.models import Base
 from scripts import gen_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MIGRATION_PATH = REPO_ROOT / "db" / "migrations" / "001-v0.3-gallery.sql"
+MIGRATIONS_DIR = REPO_ROOT / "db" / "migrations"
 
 #: v0.2 的四张表；迁移不需要再建它们。
 V020_TABLES = frozenset({"app_user", "user_session", "image", "message"})
@@ -72,8 +74,20 @@ V020_CONSTRAINTS: dict[str, frozenset[str]] = {
 }
 
 
+def _migration_paths() -> list[Path]:
+    return sorted(MIGRATIONS_DIR.glob("*.sql"))
+
+
 def _migration_sql() -> str:
-    return MIGRATION_PATH.read_text(encoding="utf-8")
+    return "\n".join(path.read_text(encoding="utf-8") for path in _migration_paths())
+
+
+def _first_migration_sql() -> str:
+    return _migration_paths()[0].read_text(encoding="utf-8")
+
+
+def _later_migration_sql() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in _migration_paths()[1:])
 
 
 def _strip_literals(sql: str) -> str:
@@ -96,12 +110,26 @@ def _added_columns() -> dict[str, set[str]]:
     }
 
 
+def _later_column_patches() -> dict[str, set[str]]:
+    """001 之后追加的列（`ALTER TABLE <表> ADD COLUMN <列>`），从迁移文本里读。"""
+
+    patches: dict[str, set[str]] = {}
+    later = _later_migration_sql().replace("''", "'")
+    for table, column in re.findall(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", later):
+        patches.setdefault(table, set()).add(column)
+    return patches
+
+
+def test_migrations_are_ordered_and_have_the_planned_first_file() -> None:
+    paths = _migration_paths()
+    assert paths, "db/migrations/ 下没有任何迁移"
+    # 计划里固定了 001 的文件名（docs/v0.3-plan.md §2），别在实现时改名。
+    assert paths[0].name == "001-v0.3-gallery.sql"
+    assert [path.name for path in paths] == sorted(path.name for path in paths)
+
+
 def test_migration_covers_every_new_table_and_column() -> None:
     """AC：已装 v0.2 的库能补齐三张新表与 `image` / `message` 的新列。"""
-
-    assert MIGRATION_PATH.is_file()
-    # 计划里固定了这个文件名（docs/v0.3-plan.md §2），别在实现时改名。
-    assert MIGRATION_PATH.name == "001-v0.3-gallery.sql"
 
     sql = _migration_sql()
 
@@ -131,11 +159,27 @@ def test_new_columns_match_the_model_ddl() -> None:
             assert f"ADD COLUMN {ddl}" in migration, f"{table}.{column} 的列定义与模型不一致"
 
 
+def test_later_migrations_add_only_columns_that_exist_in_the_model() -> None:
+    """后追加的迁移不能凭空造列；每条 ADD COLUMN 都要与模型 DDL 逐字相同。"""
+
+    patches = _later_column_patches()
+    assert patches, "001 之后没有任何补列？后追加的迁移必须与模型同步"
+    later = _later_migration_sql().replace("''", "'")
+
+    for table, columns in patches.items():
+        model_table = Base.metadata.tables[table]
+        for column in sorted(columns):
+            assert column in model_table.c, f"迁移补了模型里没有的列 {table}.{column}"
+            ddl = str(CreateColumn(model_table.c[column]).compile(dialect=mysql.dialect()))
+            assert f"ADD COLUMN {ddl}" in later, f"{table}.{column} 的列定义与模型不一致"
+
+
 def test_new_tables_match_the_fresh_install_script() -> None:
     """AC：新装脚本与迁移产出的三张新表逐字相同（否则升级库与新库会不会分叉）。"""
 
     generated = gen_schema.render_section()
     migration = _migration_sql()
+    patches = _later_column_patches()
 
     for table in sorted(set(REQUIRED_TABLES) - V020_TABLES):
         block = re.search(
@@ -144,7 +188,15 @@ def test_new_tables_match_the_fresh_install_script() -> None:
             flags=re.DOTALL,
         )
         assert block is not None, f"生成段里没有 {table} 的 CREATE TABLE"
-        assert block.group(0) in migration, f"{table} 的建表语句与 db/schema.sql 生成段不一致"
+
+        # 新装段含后补的列；把它剥掉后，剩下的必须与 001 建表时一字不差。
+        base = block.group(0)
+        added = patches.get(table, set())
+        for column in sorted(added):
+            base = re.sub(rf"\n  {re.escape(column)} [^\n]*", "", base)
+        assert base in _first_migration_sql(), f"{table} 的初始建表语句与 001 不一致"
+        if not added:
+            assert block.group(0) in migration, f"{table} 的建表语句与 db/schema.sql 生成段不一致"
 
 
 def test_changed_tables_gain_every_new_constraint() -> None:
@@ -170,26 +222,27 @@ def test_changed_tables_gain_every_new_constraint() -> None:
 def test_migration_is_rerunnable() -> None:
     """AC：可重复执行——每条 DDL 都先查 information_schema，已存在就走空操作。"""
 
-    sql = _migration_sql()
-    guards = sql.split("SET @sql = IF(")[1:]
+    for path in _migration_paths():
+        sql = path.read_text(encoding="utf-8")
+        guards = sql.split("SET @sql = IF(")[1:]
 
-    assert guards, "迁移里没有守卫：重复执行会在第二次 ALTER 时失败"
-    for guard in guards:
-        assert "information_schema" in guard.split("PREPARE ", 1)[0], guard[:120]
-    assert sql.count("PREPARE drawrtai_migration FROM @sql;") == len(guards)
+        assert guards, f"{path.name} 里没有守卫：重复执行会在第二次 ALTER 时失败"
+        for guard in guards:
+            assert "information_schema" in guard.split("PREPARE ", 1)[0], guard[:120]
+        assert sql.count("PREPARE drawrtai_migration FROM @sql;") == len(guards)
 
-    # 去掉字符串字面量后不该再剩下 DDL：剩下的那种是每次执行都会跑的直接语句。
-    skeleton = _strip_literals(sql)
-    for keyword in ("ALTER TABLE", "CREATE INDEX", "DROP CHECK"):
-        assert keyword not in skeleton, f"{keyword} 没有 information_schema 守卫"
-    # CREATE TABLE 允许直接写，但必须自带 IF NOT EXISTS（那本身就是幂等的）。
-    assert re.search(r"CREATE TABLE (?!IF NOT EXISTS)", skeleton) is None
+        # 去掉字符串字面量后不该再剩下 DDL：剩下的那种是每次执行都会跑的直接语句。
+        skeleton = _strip_literals(sql)
+        for keyword in ("ALTER TABLE", "CREATE INDEX", "DROP CHECK"):
+            assert keyword not in skeleton, f"{path.name}: {keyword} 没有 information_schema 守卫"
+        # CREATE TABLE 允许直接写，但必须自带 IF NOT EXISTS（那本身就是幂等的）。
+        assert re.search(r"CREATE TABLE (?!IF NOT EXISTS)", skeleton) is None
 
 
 def test_migration_only_changes_structure() -> None:
     """迁移不写业务逻辑、不删数据（票面：迁移只改结构）。"""
 
-    skeleton = _strip_literals(_migration_sql())
-
-    for keyword in ("DROP TABLE", "DROP COLUMN", "DELETE FROM", "TRUNCATE"):
-        assert keyword not in skeleton, f"迁移里出现了 {keyword}"
+    for path in _migration_paths():
+        skeleton = _strip_literals(path.read_text(encoding="utf-8"))
+        for keyword in ("DROP TABLE", "DROP COLUMN", "DELETE FROM", "TRUNCATE"):
+            assert keyword not in skeleton, f"{path.name} 里出现了 {keyword}"

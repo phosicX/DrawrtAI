@@ -12,7 +12,7 @@
 `gallery.js`（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）、
 `detail.js`（详情弹窗、元数据与「复用参数」，#52）
 与 `messages.js`（消息列表、未读角标，#53）、`asset.js`（资产的入口判定、文案与标记同步，#71）
-与 `upscale.js`（超分入口与两句文案，#72）。
+与 `upscale.js`（超分入口与两句文案，#72）、`submission.js`（投稿状态 / 配额文案 / 卡片，#73）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -43,8 +43,10 @@ MESSAGES_JS = STATIC_DIR / "js" / "messages.js"
 ASSET_JS = STATIC_DIR / "js" / "asset.js"
 FORMAT_JS = STATIC_DIR / "js" / "format.js"
 UPSCALE_JS = STATIC_DIR / "js" / "upscale.js"
+SUBMISSION_JS = STATIC_DIR / "js" / "submission.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
+GALLERY_HTML = STATIC_DIR / "gallery.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
 NODE = shutil.which("node")
 
@@ -888,14 +890,14 @@ def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path
     rendered = _run_harness(NAV_HARNESS, NAV_JS, tmp_path)
     guest = rendered["guest"]
     assert [item["kind"] for item in guest] == [
-        "link", "link", "placeholder", "link", "button",
+        "link", "link", "link", "link", "button",
     ]
     assert [item["label"] for item in guest][-1] == "登录 / 注册"
     assert guest[-1]["action"] == "login"
 
     user = rendered["user"]
     assert [item["kind"] for item in user] == [
-        "link", "link", "placeholder", "link", "text", "button",
+        "link", "link", "link", "link", "text", "button",
     ]
     assert [item["label"] for item in user[:4]] == [
         "首页", "文生图", "画廊", "用户空间",
@@ -2645,10 +2647,10 @@ process.stdout.write(JSON.stringify({
 
 
 @requires_node
-def test_nav_lists_the_current_items_and_the_gallery_entry_is_a_placeholder(
+def test_nav_lists_the_current_items_and_the_gallery_entry_links_to_the_page(
     tmp_path: Path,
 ) -> None:
-    """本版列出四项（后台第五项留给 #76）；画廊是占位，不指向不存在的页面。"""
+    """#73 起画廊页存在：导航项是普通链接，不再渲染不可点的占位。"""
 
     rendered = _run_harness(SITE_NAV_HARNESS, NAV_JS, tmp_path)
     assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间"]
@@ -2658,20 +2660,19 @@ def test_nav_lists_the_current_items_and_the_gallery_entry_is_a_placeholder(
         items = rendered[group]
         assert [item["label"] for item in items[:4]] == rendered["configured"]
         assert all("后台" not in item["label"] for item in items)
-        placeholders = {
-            item["label"]: item for item in items if item["kind"] == "placeholder"
-        }
-        assert placeholders["画廊"]["hint"] == "即将上线"
-        assert "href" not in placeholders["画廊"]
+        assert all(item["kind"] != "placeholder" for item in items)
+        gallery = items[2]
+        assert gallery["kind"] == "link"
+        assert gallery["href"] == "/gallery.html"
 
-    # 导航里没有指向不存在的页面的链接：画廊是占位，不是 /gallery.html 死链。
+    # 导航里没有死链：每个 href 在 static/ 里都有对应文件。
     hrefs = {
         item["href"]
         for group in ("admin", "user", "guest")
         for item in rendered[group]
         if "href" in item
     }
-    assert all("gallery" not in href for href in hrefs)
+    assert "/gallery.html" in hrefs
     assert all(href != "/admin.html" for href in hrefs)
     for href in hrefs:
         target = STATIC_DIR / ("index.html" if href == "/" else href.lstrip("/"))
@@ -2718,18 +2719,15 @@ process.stdout.write(JSON.stringify(container.children.map((child) => ({
 
 
 @requires_node
-def test_gallery_nav_entry_renders_as_a_disabled_hint_not_a_link(tmp_path: Path) -> None:
-    """AC：点击不产生 404——占位项渲染成 span（带「即将上线」提示），不是 <a>。"""
+def test_gallery_nav_entry_renders_as_a_link(tmp_path: Path) -> None:
+    """#73：画廊页建好后，导航项渲染成 <a href="/gallery.html">，不再是 span 占位。"""
 
     rendered = _run_harness(NAV_PLACEHOLDER_HARNESS, NAV_JS, tmp_path)
-    assert [item["tag"] for item in rendered] == ["a", "a", "span", "a", "button"]
-    placeholder = rendered[2]
-    assert "画廊" in placeholder["text"]
-    assert "即将上线" in placeholder["text"]
-    assert placeholder["href"] is None
-    assert "nav-disabled" in placeholder["className"]
-    assert "即将上线" in placeholder["title"]
-    assert all("gallery" not in (item["href"] or "") for item in rendered)
+    assert [item["tag"] for item in rendered] == ["a", "a", "a", "a", "button"]
+    gallery = rendered[2]
+    assert gallery["text"] == "画廊"
+    assert gallery["href"] == "/gallery.html"
+    assert "nav-disabled" not in gallery["className"]
     assert all((item["href"] or "") != "/admin.html" for item in rendered)
 
 
@@ -2836,3 +2834,220 @@ def test_frontend_usage_doc_documents_variables_and_the_four_components() -> Non
         "后台",
     ):
         assert token in text, token
+
+
+SUBMISSION_PURE_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const m = await import(moduleUrl);
+process.stdout.write(JSON.stringify({
+  labels: ['pending', 'approved', 'rejected', 'withdrawn', 'offline', 'unknown'].map(m.statusLabel),
+  withdraw: ['pending', 'approved', 'rejected', 'withdrawn'].map(m.canWithdraw),
+  problems: [
+    m.submissionProblem('', ''),
+    m.submissionProblem('x'.repeat(41), ''),
+    m.submissionProblem('ok', 'x'.repeat(301)),
+    m.submissionProblem('  晚风  ', '  描述  '),
+  ],
+  errors: [
+    m.submissionErrorText({ code: 'E_SUBMIT_LIMIT', detail: { reason: 'pending' } }),
+    m.submissionErrorText({ code: 'E_SUBMIT_LIMIT', detail: { reason: 'approved' } }),
+    m.submissionErrorText({ code: 'E_SUBMIT_LIMIT', detail: { reason: 'duplicate' } }),
+    m.submissionErrorText({ code: 'E_SUBMIT_LIMIT', detail: { reason: 'locked' } }),
+    m.submissionErrorText({ code: 'E_BLOCKED_TEXT', message: '输入内容未通过文本审核' }),
+    m.submissionErrorText({ code: 'E_ACCOUNT_FROZEN', message: '账号已被冻结' }),
+    m.submissionErrorText({ code: 'E_FORBIDDEN', message: '管理员不能投稿' }),
+  ],
+  degraded: m.submissionCardView({
+    id: 1, title: 't', status: 'pending', text_degraded: true,
+  }).degradedText,
+  empty: [
+    m.emptyText('submissions', false),
+    m.emptyText('submissions', true),
+    m.emptyText('assets', true),
+  ],
+}));
+"""
+
+
+@requires_node
+def test_submission_text_and_limits_are_stated_once_in_the_module(tmp_path: Path) -> None:
+    """AC：投稿状态、被拒后必须改文案、配额原因都翻成可读提示，页面不再自己拼。"""
+
+    if not SUBMISSION_JS.is_file():
+        pytest.fail("投稿逻辑应当在可测模块 static/js/submission.js 里（#73）")
+
+    rendered = _run_harness(SUBMISSION_PURE_HARNESS, SUBMISSION_JS, tmp_path)
+    assert rendered["labels"] == ["待审", "已上架", "已拒绝", "已撤回", "已下架", "unknown"]
+    assert rendered["withdraw"] == [True, False, False, False]
+    assert rendered["problems"][0] and "标题" in rendered["problems"][0]
+    assert rendered["problems"][1] and "40" in rendered["problems"][1]
+    assert rendered["problems"][2] and "300" in rendered["problems"][2]
+    assert rendered["problems"][3] == ""
+    for text in rendered["errors"]:
+        assert text
+    assert "待审" in rendered["errors"][0]
+    assert "上架" in rendered["errors"][1]
+    assert "已经投过" in rendered["errors"][2]
+    assert "3 次" in rendered["errors"][3]
+    assert "审核" in rendered["errors"][4]
+    assert "冻结" in rendered["errors"][5]
+    assert "管理员" in rendered["errors"][6]
+    assert "云端复核" in rendered["degraded"]
+    assert "登录" in rendered["empty"][0]
+    assert "资产" in rendered["empty"][2]
+
+
+SUBMISSION_RENDER_HARNESS = """
+const [, , moduleUrl, payloadJson] = process.argv;
+const m = await import(moduleUrl);
+const payload = JSON.parse(payloadJson);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    src: '',
+    alt: '',
+    loading: '',
+    type: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const container = makeNode('div');
+m.renderSubmissionCards(payload.items, container, {
+  onWithdraw(id) { container.withdrawn = id; },
+}, doc);
+
+const assetContainer = makeNode('div');
+m.renderAssetChoices(payload.assets, assetContainer, {
+  onPick(id) { assetContainer.picked = id; },
+}, doc);
+
+process.stdout.write(JSON.stringify({
+  cards: container.children.map((card) => ({
+    className: card.className,
+    image: card.children[0].src,
+    title: card.children[1].textContent,
+    texts: card.children.map((child) => child.textContent),
+    buttons: card.children
+      .filter((child) => child.tag === 'button')
+      .map((child) => child.textContent),
+  })),
+  assets: assetContainer.children.map((card) => ({
+    className: card.className,
+    image: card.children[0].src,
+    button: card.children[1].textContent,
+  })),
+}));
+"""
+
+
+@requires_node
+def test_submission_cards_show_status_reason_and_only_pending_can_withdraw(
+    tmp_path: Path,
+) -> None:
+    """AC：我的投稿列出状态；只有 pending 有撤回按钮；降级与拒绝原因可见。"""
+
+    payload = {
+        "items": [
+            {
+                "id": 1,
+                "title": "晚风里的图书馆",
+                "description": "一张安静的插画",
+                "status": "pending",
+                "attempt_no": 1,
+                "url": "/api/images/1",
+                "text_degraded": False,
+            },
+            {
+                "id": 2,
+                "title": "第二次投稿",
+                "description": "",
+                "status": "rejected",
+                "attempt_no": 2,
+                "url": "/api/images/2",
+                "reason": "构图不合适",
+                "text_degraded": True,
+            },
+            {
+                "id": 3,
+                "title": "被下架的作品",
+                "status": "offline",
+                "attempt_no": 1,
+                "url": "/api/images/3",
+                "reason": "版权问题",
+                "text_degraded": False,
+            },
+        ],
+        "assets": [{"id": 7, "url": "/api/images/7"}],
+    }
+    rendered = _run_harness(
+        SUBMISSION_RENDER_HARNESS, SUBMISSION_JS, tmp_path, json.dumps(payload)
+    )
+
+    pending, rejected, offline = rendered["cards"]
+    assert "card" in pending["className"]
+    assert "gallery-card" in pending["className"]
+    assert pending["image"] == "/api/images/1"
+    assert pending["title"] == "晚风里的图书馆"
+    assert any("待审" in text for text in pending["texts"])
+    assert pending["buttons"] == ["撤回"]
+
+    assert rejected["title"] == "第二次投稿"
+    assert any("已拒绝" in text for text in rejected["texts"])
+    assert any("第 2 次" in text for text in rejected["texts"])
+    assert any("构图不合适" in text for text in rejected["texts"])
+    assert any("云端复核" in text for text in rejected["texts"])
+    assert rejected["buttons"] == []
+
+    assert any("已下架" in text for text in offline["texts"])
+    assert any("下架原因" in text and "版权问题" in text for text in offline["texts"])
+    assert offline["buttons"] == []
+
+    asset = rendered["assets"][0]
+    assert "card" in asset["className"]
+    assert "gallery-card" in asset["className"]
+    assert asset["image"] == "/api/images/7"
+    assert asset["button"] == "投稿这张"
+
+
+def test_gallery_page_wires_the_submission_module_and_shared_components() -> None:
+    """AC：画廊页存在；从资产投稿、我的投稿、撤回都在页面上接线，不另写一套样式。"""
+
+    assert GALLERY_HTML.is_file(), "画廊页应当由 #73 建出来：static/gallery.html"
+    text = GALLERY_HTML.read_text(encoding="utf-8")
+    for element in (
+        'id="site-nav"',
+        'id="submission-list"',
+        'id="asset-list"',
+        'id="submit-dialog"',
+        'id="submit-form"',
+        'id="submit-title"',
+        'id="submit-description"',
+        'id="submit-hide-prompt"',
+        'id="submit-confirm"',
+    ):
+        assert element in text, element
+    assert '/theme.css' in text
+    assert '/js/api.js' in text
+    assert '/js/nav.js' in text
+    assert '/js/submission.js' in text
+    assert 'class="dialog"' in text
+    assert 'class="form"' in text
+    assert 'class="btn' in text
+    assert "通过审批后不能改回" in text
+    assert "innerHTML" not in SUBMISSION_JS.read_text(encoding="utf-8")

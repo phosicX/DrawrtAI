@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrawrtAI 画廊</title>
+  <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
+  <link rel="stylesheet" href="/theme.css">
+</head>
+<body class="page-gallery">
+  <header id="site-nav"></header>
+  <h1>画廊</h1>
+  <p class="muted">只投资产里的自产图。待审最多 5 张、已上架最多 20 张；被拒后改标题或描述再投，同一张图被拒 3 次后锁定。</p>
+  <p id="gallery-status" role="status" class="muted">加载中…</p>
+
+  <!-- 投稿表单：从资产里选一张后打开；关闭后内容不保留。 -->
+  <dialog id="submit-dialog" class="dialog">
+    <h2>投稿</h2>
+    <p id="submit-target" class="muted">…</p>
+    <form id="submit-form" class="form">
+      <label for="submit-title">标题（必填，最多 40 字）</label>
+      <input id="submit-title" name="title" type="text" maxlength="40" required>
+      <label for="submit-description">描述（选填，最多 300 字）</label>
+      <textarea id="submit-description" name="description" maxlength="300" rows="4"></textarea>
+      <label>
+        <input id="submit-hide-prompt" name="hide_prompt" type="checkbox">
+        不在作品页展示提示词
+      </label>
+      <p class="muted">勾选「隐藏提示词」后，正负提示词不进入投稿快照，审批页也看不到；通过审批后不能改回。</p>
+      <p class="muted">标题和描述会先过文本审核；云端复核暂时不可用时仍会提交，审批页会标出「复核降级」。</p>
+      <div>
+        <button type="submit" id="submit-confirm" class="btn btn--primary">提交送审</button>
+        <button type="button" id="submit-cancel" class="btn">取消</button>
+      </div>
+    </form>
+    <p id="submit-msg" role="status"></p>
+  </dialog>
+
+  <section>
+    <h2>我的投稿</h2>
+    <div id="submission-list" class="gallery"></div>
+  </section>
+
+  <section>
+    <h2>我的资产</h2>
+    <p class="muted">资产永久保留；从资产里移出的图不能投稿。</p>
+    <p id="asset-status" class="muted"></p>
+    <div id="asset-list" class="gallery"></div>
+  </section>
+
+  <script type="module">
+    import {
+      currentUser, createSubmission, listAssets, listSubmissions, logout,
+      unreadForNav, withdrawSubmission
+    } from '/js/api.js';
+    import { renderNav } from '/js/nav.js';
+    import {
+      DESCRIPTION_MAX, TITLE_MAX, emptyText, renderAssetChoices, renderSubmissionCards,
+      submissionErrorText, submissionProblem
+    } from '/js/submission.js';
+
+    const navEl = document.getElementById('site-nav');
+    const statusEl = document.getElementById('gallery-status');
+    const submissionListEl = document.getElementById('submission-list');
+    const assetListEl = document.getElementById('asset-list');
+    const assetStatusEl = document.getElementById('asset-status');
+    const dialog = document.getElementById('submit-dialog');
+    const targetEl = document.getElementById('submit-target');
+    const form = document.getElementById('submit-form');
+    const titleEl = document.getElementById('submit-title');
+    const descriptionEl = document.getElementById('submit-description');
+    const hidePromptEl = document.getElementById('submit-hide-prompt');
+    const submitMsgEl = document.getElementById('submit-msg');
+
+    let account = null;
+    let unread = 0;
+    let assets = [];
+    let submissions = [];
+    let selectedAsset = null;
+
+    titleEl.maxLength = TITLE_MAX;
+    descriptionEl.maxLength = DESCRIPTION_MAX;
+
+    function renderBar() {
+      renderNav(navEl, {
+        user: account,
+        unread: unread,
+        onLogin: function () { location.href = '/'; },
+        onLogout: async function () {
+          await logout();
+          location.href = '/';
+        }
+      });
+    }
+
+    async function refreshNav() {
+      unread = await unreadForNav(account);
+      renderBar();
+    }
+
+    function paint() {
+      renderSubmissionCards(submissions, submissionListEl, {
+        onWithdraw: function (id) {
+          withdraw(id);
+        }
+      }, document);
+      renderAssetChoices(assets, assetListEl, {
+        onPick: function (id) {
+          openDialog(id);
+        }
+      }, document);
+    }
+
+    function setStatus(text, bad) {
+      statusEl.textContent = text;
+      statusEl.className = bad ? 'bad' : 'muted';
+    }
+
+    async function load() {
+      try {
+        assets = await listAssets();
+        submissions = await listSubmissions();
+        paint();
+        if (submissions.length === 0) {
+          setStatus(emptyText('submissions', true), false);
+        } else {
+          setStatus('', false);
+        }
+        assetStatusEl.textContent = assets.length === 0 ? emptyText('assets', true) : '';
+      } catch (err) {
+        if (err.status === 401) {
+          account = null;
+          renderBar();
+          setStatus(emptyText('submissions', false), false);
+          return;
+        }
+        setStatus(err.message || '加载失败，请稍后再试。', true);
+      }
+    }
+
+    function openDialog(assetId) {
+      selectedAsset = assets.find(function (asset) { return asset.id === assetId; }) || null;
+      if (!selectedAsset) {
+        return;
+      }
+      form.reset();
+      submitMsgEl.textContent = '';
+      targetEl.textContent = '正在为资产 #' + assetId + ' 投稿。';
+      paint();
+      dialog.showModal();
+    }
+
+    async function submit() {
+      if (!selectedAsset) {
+        return;
+      }
+      const problem = submissionProblem(titleEl.value, descriptionEl.value);
+      if (problem) {
+        submitMsgEl.textContent = problem;
+        submitMsgEl.className = 'bad';
+        return;
+      }
+      const confirmButton = document.getElementById('submit-confirm');
+      confirmButton.disabled = true;
+      submitMsgEl.textContent = '正在提交…';
+      submitMsgEl.className = 'muted';
+      try {
+        const created = await createSubmission({
+          asset_id: selectedAsset.id,
+          title: titleEl.value.trim(),
+          description: descriptionEl.value.trim() || null,
+          hide_prompt: hidePromptEl.checked
+        });
+        submissions.unshift(created);
+        paint();
+        dialog.close();
+        setStatus(
+          created.text_degraded
+            ? '已提交，等待审批。提交时云端复核不可用，审批页会标出。'
+            : '已提交，等待审批。',
+          created.text_degraded
+        );
+      } catch (err) {
+        if (err.status === 401) {
+          dialog.close();
+          account = null;
+          renderBar();
+          setStatus(emptyText('submissions', false), false);
+          return;
+        }
+        submitMsgEl.textContent = submissionErrorText(err);
+        submitMsgEl.className = 'bad';
+      } finally {
+        confirmButton.disabled = false;
+      }
+    }
+
+    async function withdraw(id) {
+      if (!window.confirm('撤回后这张图可以改好再投；确认撤回？')) {
+        return;
+      }
+      try {
+        const updated = await withdrawSubmission(id);
+        submissions = submissions.map(function (item) {
+          return item.id === updated.id ? updated : item;
+        });
+        paint();
+        setStatus('已撤回，这张图可以改好再投。', false);
+      } catch (err) {
+        setStatus(err.message || '撤回失败，请稍后再试。', true);
+      }
+    }
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      submit();
+    });
+    document.getElementById('submit-cancel').addEventListener('click', function () {
+      dialog.close();
+    });
+
+    (async function start() {
+      try {
+        account = await currentUser();
+      } catch (err) {
+        account = null;
+      }
+      await refreshNav();
+      if (!account) {
+        setStatus(emptyText('submissions', false), false);
+        return;
+      }
+      await load();
+    })();
+  </script>
+</body>
+</html>

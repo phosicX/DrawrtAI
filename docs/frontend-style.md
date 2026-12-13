@@ -12,8 +12,8 @@
   ```
 
 - 页面里**不再出现** `<style>` 或 `style="…"`。页面只负责结构（HTML）与行为（`static/js/*.js`）。
-- 现状：四个逻辑页面落在三个 HTML 里——首页与文生图暂时共用 `index.html`（#76 拆出首页壳），
-  用户空间是 `space.html`，后台是 `admin.html`。拆页/新增页面时同样只 link 这一份。
+- 现状：五个逻辑页面落在四个 HTML 里——首页与文生图暂时共用 `index.html`（#76 拆出首页壳），
+  画廊是 `gallery.html`（#73），用户空间是 `space.html`，后台是 `admin.html`。拆页/新增页面时同样只 link 这一份。
 - `static/theme.css` 里按顺序分四段：变量 → 基础元素 → 四类组件 → 各页面局部规则。
   新增页面把自己的局部规则放到最后一节，不要复制别页的规则。
 - 基础元素与各页局部规则不是第五类组件，而是为了满足「样式来源只有一处」才放进同一文件；
@@ -63,7 +63,8 @@
 
 - `.card` 只提供底色与圆角这一层语义。**边框、内边距与阴影留给 #77 的美化票**——#70 的
   约束是「只换变量、不改布局」，所以这里不改变现有容器的盒模型。
-- 历史 / 收藏的卡片同时在 `gallery.js` 里带 `gallery-card`，作品墙（#73 起）沿用 `.gallery` 网格。
+- 历史 / 收藏的卡片同时在 `gallery.js` 里带 `gallery-card`，作品墙（#73 起）沿用 `.gallery` 网格；
+  画廊页的投稿卡与资产卡还分别带 `submission-card` / `asset-card`，局部规则同在 `theme.css` 最后一节。
 
 ### 表单 `.form`
 
@@ -105,7 +106,7 @@
 |---|---|
 | 首页 | `/` |
 | 文生图 | `/index.html`（与首页暂时共用，直到 #76） |
-| 画廊 | **占位**：渲染成带「即将上线」提示的 `span`，不是链接，点击不会 404 |
+| 画廊 | `/gallery.html`（#73 落地：我的投稿 + 资产投稿入口） |
 | 用户空间 | `/space.html`（未读数角标挂在这里） |
 
 第五项「后台」由 #76 的导航收口新增：#76 的 AC 是「后台入口只在管理员登录后出现」，
@@ -128,7 +129,7 @@ renderNav(document.getElementById('site-nav'), {
 - `navItems(user, unread)` 返回站点四项 + 账号区（游客是「登录 / 注册」，登录后是昵称与「登出」）。
 - 纯函数返回 `{kind, key, label, href?, hint?, badge?, action?}`；`renderNav` 只负责画 DOM，
   所以 `tests/test_static_js.py` 能在 node 里直接断言「有哪几项、哪几项是占位、角标挂在哪一项」。
-- 画廊页落地时（#73 / #76）只改 `SITE_NAV` 里画廊这一项：去掉 `placeholder`、补 `href`，
+- 画廊页落地时（#73）只改 `SITE_NAV` 里画廊这一项：去掉 `placeholder`、补 `href`，
   其余页面不用动。**不要**在占位项里写一个指向不存在页面的 `href`。
 - 后台由 #76 新增：`SITE_NAV` 加 `{ key: 'admin', label: '后台', href: '/admin.html' }`
   并按管理员身份过滤，连同 ADR-0006 §6 / `docs/api.md` 与本文件的导航表一起改。
@@ -145,5 +146,5 @@ renderNav(document.getElementById('site-nav'), {
   .\.venv\Scripts\python.exe -m pytest tests/test_static_js.py
   ```
 
-  它会检查：每个 `static/*.html` 都 link 了 `/theme.css`、没有内联 `<style>`、导航五项与占位、
+  它会检查：每个 `static/*.html` 都 link 了 `/theme.css`、没有内联 `<style>`、导航四项与画廊链接、
   JS 生成的卡片/按钮挂了组件类。

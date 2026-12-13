@@ -14,6 +14,7 @@ from app.models.api import (
     MessageInfo,
     MessageKind,
     RewrittenPromptsInfo,
+    SubmissionInfo,
     TaskResponse,
     UserInfo,
 )
@@ -24,6 +25,7 @@ from app.services.images import ImageDetail, ImageSummary
 from app.services.messages import MessageItem
 from app.services.prompt import RewrittenPrompts
 from app.services.queue import ImageRecord, QueuePosition, Task
+from app.services.submissions import SubmissionItem
 
 #: 与 `app/db/models.py` 的 CHECK 约束同值；cast 只是告诉类型检查器"库已经校验过"。
 Role = Literal["user", "admin"]
@@ -107,6 +109,28 @@ def asset_info(item: AssetItem) -> AssetInfo:
         # #72：资产列表也是超分入口之一，判据与历史/收藏同一份（服务端按 kind 算好）。
         upscalable=item.image.upscalable,
         added_at=item.added_at,
+    )
+
+
+def submission_info(item: SubmissionItem) -> SubmissionInfo:
+    """一条投稿 → 对外字段。`url` 复用取图端点拼法，不另拼一套（#73）。"""
+
+    url, _ = image_urls(item.image_id)
+    return SubmissionInfo(
+        id=item.id,
+        asset_id=item.asset_id,
+        image_id=item.image_id,
+        url=url,
+        title=item.title,
+        description=item.description,
+        hide_prompt=item.hide_prompt,
+        status=item.status,
+        attempt_no=item.attempt_no,
+        text_degraded=item.text_degraded,
+        work_id=item.work_id,
+        created_at=item.created_at,
+        reviewed_at=item.reviewed_at,
+        reason=item.reason,
     )
 
 

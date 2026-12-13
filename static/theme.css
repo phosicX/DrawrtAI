@@ -476,3 +476,57 @@ body.page-admin td {
   align-items: center;
   margin: var(--space-4) 0;
 }
+
+/* ---- 页面：画廊 / 投稿（#73） ---- */
+
+body.page-gallery .gallery {
+  align-items: start;
+}
+
+.submission-card,
+.asset-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.submission-card img,
+.asset-card img {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.submission-card h3 {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.status {
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.status--approved {
+  color: var(--color-ok);
+}
+
+.status--rejected,
+.status--offline {
+  color: var(--color-danger);
+}
+
+.status--pending,
+.status--withdrawn {
+  color: var(--color-text-muted);
+}
+
+#submit-dialog {
+  max-width: min(38rem, 92vw);
+}
+
+#submit-dialog .form {
+  flex-direction: column;
+  align-items: stretch;
+}

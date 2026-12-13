@@ -79,6 +79,9 @@ class Settings:
     image_retention_days: int = 7
     # 每用户资产张数上限（#71，ADR-0007 §2）；超出回 `E_ASSET_FULL`。
     asset_max: int = 200
+    # 每用户待审投稿上限与已通过作品上限（#73，ADR-0007 §2）；超出回 `E_SUBMIT_LIMIT`。
+    submit_pending_max: int = 5
+    submit_approved_max: int = 20
     # 过期图的清理线程间隔（启动时必定先清一次）。
     image_cleanup_interval_s: float = 300.0
     data_dir: Path = DEFAULT_DATA_DIR
@@ -131,6 +134,8 @@ class Settings:
             bcrypt_rounds=_env_int(source, "DRAWRTAI_BCRYPT_ROUNDS", 12),
             image_retention_days=_env_int(source, "DRAWRTAI_IMAGE_RETENTION_DAYS", 7),
             asset_max=_env_int(source, "ASSET_MAX", 200),
+            submit_pending_max=_env_int(source, "SUBMIT_PENDING_MAX", 5),
+            submit_approved_max=_env_int(source, "SUBMIT_APPROVED_MAX", 20),
             data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,

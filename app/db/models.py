@@ -321,7 +321,7 @@ class Submission(Base):
     review_image_path: Mapped[str | None] = mapped_column(
         String(300),
         nullable=True,
-        comment="待审区副本路径；通过时 move 到作品目录，是同一份字节",
+        comment="审阅副本路径；通过时 move 到作品目录，是同一份字节",
     )
     created_at: Mapped[datetime] = mapped_column(
         Timestamp,

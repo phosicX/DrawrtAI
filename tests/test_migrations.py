@@ -1,12 +1,18 @@
 """v0.3 迁移脚本（#69）：结构覆盖、可重复执行、只改结构。
 
 CI 只有 SQLite（ADR-0006 §1 的取舍），跑不了 MySQL 方言的 DDL；真机执行记录写在票据 #69 里。
-这里守的是三条**静态**可确认的契约：
+所以这里是对 `db/migrations/001-v0.3-gallery.sql` 这个**交付物**的静态契约断言，而不是行为测试：
 
-1. 新装脚本（`db/schema.sql` 的生成段）里出现的每个新表 / 新列，迁移里都有对应语句——
+- 逐字相等那条有先例：ADR-0006 §1 就是用「重新生成 == 文件里那一区」守住建库脚本漂移的；
+- 迁移没有可执行的缝（应用永不执行它、CI 没有 MySQL），能守的只有"它到底写了什么"；
+- 真机能不能跑通、可重复执行，靠票里贴的那次手工执行记录，不靠这里。
+
+三条契约：
+
+1. 新装脚本（`db/schema.sql` 的生成段）里的每个新表 / 新列，迁移里都有对应语句——
    否则"新装拿最新、已装跑 migration"会产出两种结构；
 2. 每条改列 / 加约束都先查 `information_schema`，重复执行是空操作（AC：可重复跑得干净）；
-3. 迁移只改结构：没有 `DROP TABLE` / `DROP COLUMN` / `DELETE` / `TRUNCATE`。
+3. 迁移只改结构：没有 `DROP TABLE` / `DROP COLUMN` / `DELETE FROM` / `TRUNCATE`。
 """
 
 from __future__ import annotations
@@ -64,39 +70,41 @@ def _migration_sql() -> str:
 
 
 def _strip_literals(sql: str) -> str:
-    """去掉所有单引号字符串，只留真正会执行的语句骨架。
+    """去掉所有单引号字符串与 `--` 注释，只留真正会执行的语句骨架。
 
     守卫里的 DDL 是**字符串**（`SET @sql = IF(..., 'ALTER TABLE ...', 'SELECT 1')`）；
     裸写在顶层的 `ALTER TABLE` 才是没守卫的那种——去掉字面量后还剩下 `ALTER` 就是它。
-    同时把 `--` 注释去掉，免得注释里出现的词被误判。
     """
 
     without_comments = re.sub(r"--[^\n]*", "", sql)
     return _STRING_LITERAL.sub("''", without_comments)
 
 
-def test_the_migration_script_exists_where_the_plan_says() -> None:
+def _added_columns() -> dict[str, set[str]]:
+    """模型里有、v0.2 没有的列；从模型算，不从迁移文本里抄。"""
+
+    return {
+        table: {column.name for column in Base.metadata.tables[table].columns} - baseline
+        for table, baseline in V020_COLUMNS.items()
+    }
+
+
+def test_migration_covers_every_new_table_and_column() -> None:
+    """AC：已装 v0.2 的库能补齐三张新表与 `image` / `message` 的新列。"""
+
     assert MIGRATION_PATH.is_file()
     # 计划里固定了这个文件名（docs/v0.3-plan.md §2），别在实现时改名。
     assert MIGRATION_PATH.name == "001-v0.3-gallery.sql"
 
-
-def test_new_tables_are_created_by_the_migration() -> None:
     sql = _migration_sql()
 
     for table in sorted(set(REQUIRED_TABLES) - V020_TABLES):
         assert f"CREATE TABLE IF NOT EXISTS {table} (" in sql, f"迁移没有建 {table}"
 
-
-def test_every_new_column_on_old_tables_is_added() -> None:
-    """AC：已装 v0.2 的库能补齐 `image` / `message` 的新列，与新装脚本一致。"""
-
-    sql = _migration_sql()
-
-    for table, baseline in V020_COLUMNS.items():
-        added = {column.name for column in Base.metadata.tables[table].columns} - baseline
-        assert added, f"{table} 没有任何新增列？票面要求 image / message 各两列"
-        for column in sorted(added):
+    added = _added_columns()
+    for table, columns in added.items():
+        assert columns, f"{table} 没有任何新增列？票面要求 image / message 各两列"
+        for column in sorted(columns):
             assert re.search(rf"ADD COLUMN {column}\b", sql), f"迁移没有补 {table}.{column}"
 
 
@@ -106,9 +114,8 @@ def test_new_columns_match_the_model_ddl() -> None:
     # 守卫里的 SQL 是单引号字符串，里面的引号写了两遍；比较前先还原成真正的 SQL。
     migration = _migration_sql().replace("''", "'")
 
-    for table, baseline in V020_COLUMNS.items():
-        added = {column.name for column in Base.metadata.tables[table].columns} - baseline
-        for column in sorted(added):
+    for table, columns in _added_columns().items():
+        for column in sorted(columns):
             ddl = str(
                 CreateColumn(Base.metadata.tables[table].c[column]).compile(
                     dialect=mysql.dialect()
@@ -133,8 +140,8 @@ def test_new_tables_match_the_fresh_install_script() -> None:
         assert block.group(0) in migration, f"{table} 的建表语句与 db/schema.sql 生成段不一致"
 
 
-def test_every_change_is_a_guarded_dynamic_statement() -> None:
-    """AC：可重复执行——每条 DDL 都要先查 information_schema，已存在就走空操作。"""
+def test_migration_is_rerunnable() -> None:
+    """AC：可重复执行——每条 DDL 都先查 information_schema，已存在就走空操作。"""
 
     sql = _migration_sql()
     guards = sql.split("SET @sql = IF(")[1:]
@@ -144,12 +151,8 @@ def test_every_change_is_a_guarded_dynamic_statement() -> None:
         assert "information_schema" in guard.split("PREPARE ", 1)[0], guard[:120]
     assert sql.count("PREPARE drawrtai_migration FROM @sql;") == len(guards)
 
-
-def test_no_top_level_ddl_outside_a_guard() -> None:
-    """去掉字符串字面量后不该再剩下 DDL：剩下的那种是每次执行都会跑的直接语句。"""
-
-    skeleton = _strip_literals(_migration_sql())
-
+    # 去掉字符串字面量后不该再剩下 DDL：剩下的那种是每次执行都会跑的直接语句。
+    skeleton = _strip_literals(sql)
     for keyword in ("ALTER TABLE", "CREATE INDEX", "DROP CHECK"):
         assert keyword not in skeleton, f"{keyword} 没有 information_schema 守卫"
     # CREATE TABLE 允许直接写，但必须自带 IF NOT EXISTS（那本身就是幂等的）。

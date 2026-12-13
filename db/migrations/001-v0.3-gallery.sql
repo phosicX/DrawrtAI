@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS submission (
   hide_prompt BOOL NOT NULL COMMENT '1 = 通过后作品行不存正负提示词（ADR-0007 §6）' DEFAULT 0,
   status VARCHAR(16) NOT NULL DEFAULT 'pending',
   attempt_no SMALLINT UNSIGNED NOT NULL COMMENT '该资产第几次投稿（累计被拒 3 次后锁定）' DEFAULT 1,
-  review_image_path VARCHAR(300) COMMENT '待审区副本路径；通过时 move 到作品目录，是同一份字节',
+  review_image_path VARCHAR(300) COMMENT '审阅副本路径；通过时 move 到作品目录，是同一份字节',
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   reviewed_at DATETIME(6),
   reviewed_by BIGINT UNSIGNED,

@@ -9,17 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from app.db.engine import REQUIRED_TABLES
 from scripts import init_dev_db
 
-EXPECTED_TABLES = {
-    "app_user",
-    "user_session",
-    "image",
-    "asset",
-    "submission",
-    "work",
-    "message",
-}
+#: 期望的表清单只有一处来源（启动校验的 `REQUIRED_TABLES`）：两张清单各写一份，
+#: 加表时会漏掉一边，测试却仍然绿。数量本身由 `test_db.py` 守着。
+EXPECTED_TABLES = set(REQUIRED_TABLES)
 
 
 @contextmanager

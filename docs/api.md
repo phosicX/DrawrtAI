@@ -53,7 +53,7 @@
 | `E_NOT_FOUND` | 404 | 目标不存在或无权查看：按 id 取图时别人的图与不存在的图同回本码（归档图过期 404） |
 | `E_EMAIL_TAKEN` | 409 | 邮箱已注册 |
 | `E_ASSET_FULL` | 409 | 资产张数达到 `ASSET_MAX`（默认 200）：移出一张再加（v0.3，#71 消费） |
-| `E_SUBMIT_LIMIT` | 409 | 待审投稿达 5 条、已通过作品达 20 条，同一资产已有在审 / 已上架，被拒 3 次锁定，或同一资产累计投稿次数（撤回也计）到 `SUBMIT_ATTEMPT_MAX`（v0.3，#73 / #84 消费） |
+| `E_SUBMIT_LIMIT` | 409 | 待审投稿达 5 条、已通过作品达 20 条，同一资产已有在审 / 已上架，被拒 3 次锁定，或同一资产累计投稿次数（每次投稿都算，含撤回与下架后重投）到 `SUBMIT_ATTEMPT_MAX`（v0.3，#73 / #84 消费） |
 
 > 内部错误（路由未捕获异常、worker 意外异常、图片落盘失败、运行期工作流模板错误）同样返回
 > `E_COMFY_DOWN` 503：客户端只看 message 并按 503 重试，服务端靠日志区分——路由异常记
@@ -798,13 +798,14 @@ ComfyUI 侧留下的东西：
   `detail.reason="locked"`）；`withdrawn` / 下架不算被拒。
 - `E_SUBMIT_LIMIT` 的 `detail` 形如 `{"reason": "pending" | "approved" | "duplicate" | "locked" | "attempts", "max": 5}`：
   前端按 `reason` 分支，不解析文案。
-- 同一资产**累计投稿次数**（撤回、被拒都算）≤ `SUBMIT_ATTEMPT_MAX`（默认 10），到顶后 `409`、
-  `detail.reason="attempts"`；这条与「被拒 3 次锁定」并列——前者限次数，后者限结果。三条按资产的锁
-  先于按用户的配额判定（`duplicate` → `locked` → `attempts` → `pending` → `approved`）。
+- 同一资产**累计投稿次数**（每次投稿都算：撤回、被拒、下架后重投都算）≤ `SUBMIT_ATTEMPT_MAX`
+  （默认 10），到顶后 `409`、`detail.reason="attempts"`；这条与「被拒 3 次锁定」并列——前者限次数，
+  后者限结果。三条按资产的锁先于按用户的配额判定（`duplicate` → `locked` → `attempts` → `pending` →
+  `approved`）。
 - **已终结历史有界**（#84）：每用户只留最近 `SUBMIT_HISTORY_MAX`（默认 20）条 `withdrawn`，超出的行在
   下次投稿 / 撤回时物理删除，残留的审阅副本一并删掉；每个资产的**最新一行**永不删（累计次数靠它计数）。
   `rejected` **不清理**：被拒 3 次锁定与「重投必须改文案」都靠这些行记忆，删了规则就清零；它本身也有界
-  （每资产最多 3 条就被锁住）。删行会把 `message.submission_id` 置 NULL，被拒通知的正文照旧、跳转列空掉。
+  （每资产最多 3 条就被锁住）。
   所以 `GET` 的条数上界是「pending 5 + approved 20 + 每资产 ≤3 条 rejected + 最近 N 条 withdrawn +
   每资产最新一行」；`offline` 不在此列——它只能由「审批通过 → 下架」产生，作者每攒一条都要先过一次
   人工审批。

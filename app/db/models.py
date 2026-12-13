@@ -243,6 +243,8 @@ class Asset(Base):
     id: Mapped[int] = mapped_column(PkBigInt, primary_key=True, autoincrement=True)
     owner_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
     image_id: Mapped[int] = mapped_column(BigIntUnsigned, nullable=False)
+    # `created_at` 是**本次**加入资产的时间：移出后重新加入会刷新它，首次加入时间不保留。
+    # 列名沿用 #69 的建表（改列名要新迁移）；对外字段叫 `added_at`，语义以 docs/api.md §5.1 为准。
     created_at: Mapped[datetime] = mapped_column(
         Timestamp,
         nullable=False,

@@ -7,7 +7,9 @@
 //
 // 收藏开关仍然复用 gallery.js 的 `toggleFavorite` / `favoriteLabel`：详情不另写一套实现。
 // 详情入口的判定与按钮也归 gallery.js（`canOpenDetail` / `detailButton`），三个入口共用一份。
+// #71 的「加入资产」复用 asset.js 的文案与判定，详情不另写一套。
 
+import { assetButtonLabel, assetErrorText } from './asset.js';
 import { favoriteLabel, toggleFavorite } from './gallery.js';
 
 const EMPTY = '（无）';
@@ -71,6 +73,12 @@ export function renderDetail(detail, els, doc = globalThis.document) {
   els.download.hidden = !detail.download_url;
   els.favorite.textContent = favoriteLabel(detail.favorited === true);
   els.favorite.hidden = false;
+  // 「加入资产」（#71）：已在资产里时按钮保持可见但禁用，用户能看到原因。
+  if (els.asset) {
+    els.asset.textContent = assetButtonLabel(detail.in_asset === true);
+    els.asset.disabled = detail.in_asset === true;
+    els.asset.hidden = false;
+  }
 }
 
 /** 弹窗骨架：页面只放一个空的 `<dialog id="detail-dialog">`，内容与行为都归本模块。 */
@@ -104,6 +112,12 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
   favorite.type = 'button';
   favorite.className = 'btn';
 
+  const asset = doc.createElement('button');
+  asset.type = 'button';
+  asset.className = 'btn';
+  asset.textContent = assetButtonLabel(false);
+  asset.hidden = true;
+
   const reuse = doc.createElement('button');
   reuse.type = 'button';
   reuse.className = 'btn btn--primary';
@@ -116,6 +130,7 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
 
   actions.appendChild(download);
   actions.appendChild(favorite);
+  actions.appendChild(asset);
   actions.appendChild(reuse);
   actions.appendChild(close);
 
@@ -131,6 +146,7 @@ export function buildDetailContent(dialog, doc = globalThis.document) {
     status: status,
     download: download,
     favorite: favorite,
+    asset: asset,
     reuse: reuse,
     close: close,
   };
@@ -148,6 +164,7 @@ export function mountDetailDialog(dialog, options) {
   const els = buildDetailContent(dialog, doc);
   let current = null;
   let favoriteBusy = false;
+  let assetBusy = false;
 
   function close() {
     if (typeof dialog.close === 'function') {
@@ -176,6 +193,8 @@ export function mountDetailDialog(dialog, options) {
     els.download.href = '';
     els.favorite.hidden = true;
     els.favorite.disabled = false;
+    els.asset.hidden = true;
+    els.asset.disabled = false;
     els.reuse.disabled = true;
     els.status.textContent = '';
   }
@@ -188,6 +207,10 @@ export function mountDetailDialog(dialog, options) {
       const detail = await options.loadDetail(id);
       current = detail;
       renderDetail(detail, els, doc);
+      // 没有注入 addAsset 的页面（例如主页结果弹窗）不显示「加入资产」。
+      if (!options.addAsset) {
+        els.asset.hidden = true;
+      }
       els.reuse.disabled = false;
       els.status.textContent = '';
     } catch (err) {
@@ -231,6 +254,28 @@ export function mountDetailDialog(dialog, options) {
     } finally {
       favoriteBusy = false;
       els.favorite.disabled = false;
+    }
+  });
+
+  els.asset.addEventListener('click', async function () {
+    if (!current || assetBusy || !options.addAsset || current.in_asset === true) {
+      return;
+    }
+    const detail = current;
+    assetBusy = true;
+    els.asset.disabled = true;
+    try {
+      const updated = await options.addAsset(detail.id);
+      detail.in_asset = true;
+      els.asset.textContent = assetButtonLabel(true);
+      if (options.onAssetChanged) {
+        options.onAssetChanged(updated);
+      }
+    } catch (err) {
+      els.status.textContent = assetErrorText(err);
+    } finally {
+      assetBusy = false;
+      els.asset.disabled = detail.in_asset === true;
     }
   });
 

@@ -139,7 +139,7 @@ document 真跑这些模块，断言产出的 `<img src>` 与状态文案——�
 app/
   main.py            FastAPI 入口（应用工厂 create_app）
   api/               thin 路由：health / errors / auth / account / messages / generate / tasks /
-                     images / queue
+                     images / assets / queue
   core/              config（只读环境变量）、errors（十五码单一来源，v0.3）、logging（只记指纹）、
                      clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
@@ -147,6 +147,7 @@ app/
                      prompt（改写模板与强制负向词）、review（L2 判定）、
                      text_gate + llm（L1 文本闸与云端传输）、
                      queue（任务与串行 worker）、images（按 id 落盘/转码/图片行 + 保留期清理）、
+                     assets（资产：加入 / 移出 / 配额，v0.3）、
                      accounts（注册/登录/会话，v0.2）、
                      messages（冻结 / 解冻通知与未读，v0.2）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
@@ -178,12 +179,16 @@ db/                  schema.sql（建库建表，人工执行）+ migrations/NNN
 
 - 任务状态在内存，重启丢队列（ADR-0001）；图片与元数据落库（`image` 表）、文件按 id 落在 `var/`
   （已 gitignore），取图只认属主（`/api/images/{id}`）。保留期与墓碑（ADR-0006 §5）已接上：
-  未收藏的图满一个保留期（默认 7 天）取图 `410`（行留作墓碑，清理线程删文件并清空提示词），
+  未收藏**且未入资产**的图满一个保留期（默认 7 天）取图 `410`（行留作墓碑，清理线程删文件并清空提示词），
   再过一个同样长的墓碑期（合计默认 14 天）整行硬删后 `404`；
-  收藏豁免保留期；启动时清掉 `var/` 里不在库的无主文件。`IMG_TTL_MIN` 已下线。
+  收藏与入资产都豁免保留期；启动时清掉 `var/` 里不在库的无主文件。`IMG_TTL_MIN` 已下线。
 - 队列语义（#8）已落地：单 worker 串行生成，`queue_position` + `estimated_wait_s` 给"前方 N 个任务
   / 约 M 秒"，排队数达 `QUEUE_MAX` 立刻 `429 E_QUEUE_FULL`。提示词改写由 #7 接上；
   展示图（WEBP）与下载图（PNG 原件）已由 #4 落地。
+- 资产（#71）已落地：历史 / 收藏 / 详情里可把自产图「加入资产」，用户空间多了「资产」页签
+  （列表 / 移出 / 跳详情）。资产永久保留、不受保留期约束；移出只摘标记、不删图；重复加入幂等；
+  每用户上限 `ASSET_MAX`（默认 200），超出 `409 E_ASSET_FULL`。取图与越权口径同图片端点
+  （别人的图与不存在的图同回 404），冻结账号可读不可写。
 - L1 文本闸（#6）已接入：提交时先判本地规则（内置最小集 + `var/moderation/blocklist.txt` 外部词表），
   命中即 `422 E_BLOCKED_TEXT`、**任务根本不建**；云端纯文本复核判定违规同样拒绝。云端复核
   配了却不可用时放行并标 `degraded`，没配 key 不算降级。词表的格式、启动校验与红线见

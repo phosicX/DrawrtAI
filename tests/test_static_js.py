@@ -11,7 +11,7 @@
 `api.js`（错误体映射，#47）、`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）、
 `gallery.js`（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）、
 `detail.js`（详情弹窗、元数据与「复用参数」，#52）
-与 `messages.js`（消息列表、未读角标，#53）。
+与 `messages.js`（消息列表、未读角标，#53）、`asset.js`（资产的入口判定、文案与标记同步，#71）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -39,6 +39,7 @@ ADMIN_JS = STATIC_DIR / "js" / "admin.js"
 GALLERY_JS = STATIC_DIR / "js" / "gallery.js"
 DETAIL_JS = STATIC_DIR / "js" / "detail.js"
 MESSAGES_JS = STATIC_DIR / "js" / "messages.js"
+ASSET_JS = STATIC_DIR / "js" / "asset.js"
 FORMAT_JS = STATIC_DIR / "js" / "format.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
@@ -1111,18 +1112,33 @@ def test_api_js_exposes_the_stable_error_code(tmp_path: Path) -> None:
     }
 
 
-def test_space_page_has_the_four_tabs_and_no_delete_account_button() -> None:
-    """#47 的落点（2）：用户空间先搭骨架，T2 **不做注销**。"""
+def test_space_page_has_the_five_tabs_and_no_delete_account_button() -> None:
+    """#47 的落点（2）+ #71 的资产页签：用户空间先搭骨架，**不做注销**。"""
 
     assert SPACE_HTML.is_file(), "用户空间页面 static/space.html 应当在 #47 建出来"
     text = SPACE_HTML.read_text(encoding="utf-8")
-    for tab in ("history", "favorites", "messages", "account"):
+    for tab in ("history", "favorites", "assets", "messages", "account"):
         assert f'id="tab-{tab}"' in text
         assert f'id="panel-{tab}"' in text
     assert "注销" not in text
     # 与主页同一条红线：页面不构造 img.src，也不引用图片端点（#47 不碰图片归属）。
     assert "img.src" not in text
     assert "/images/" not in text
+
+
+def test_space_assets_panel_lists_removes_and_opens_detail() -> None:
+    """#71 AC：资产面板 = 列表 + 移出 + 跳详情；标记同步与空态走可测模块。"""
+
+    text = SPACE_HTML.read_text(encoding="utf-8")
+    for element in ("assets-gallery", "assets-status"):
+        assert f'id="{element}"' in text, element
+    assert "/js/asset.js" in text
+    for symbol in ("listAssets", "addAsset", "removeAsset"):
+        assert symbol in text, symbol
+    assert "onRemoveAsset" in text
+    assert "assetEmptyMessage" in text
+    # 面板里不放「加载更多」：资产只有一页（上限 ASSET_MAX）。
+    assert 'id="assets-more"' not in text
 
 
 def test_space_messages_panel_uses_the_message_module_and_cannot_delete() -> None:
@@ -1343,6 +1359,7 @@ function makeNode(tag) {
     children: [],
     textContent: '',
     hidden: false,
+    disabled: false,
     className: '',
     src: '',
     alt: '',
@@ -1379,6 +1396,27 @@ const viewOnly = makeNode('div');
 gallery.renderGallery(
   cases.images, viewOnly, { onFavorite: () => {}, onDetail: () => {} }, doc
 );
+
+// #71：加入 / 移出资产各画一次，按钮顺序与禁用态都在这里断言。
+const assetClicks = [];
+const addContainer = makeNode('div');
+gallery.renderGallery(cases.images, addContainer, {
+  onFavorite: () => {},
+  onAddAsset: (id) => assetClicks.push('add:' + id),
+  onDetail: () => {},
+}, doc);
+const removeContainer = makeNode('div');
+gallery.renderGallery(cases.images.slice(0, 1), removeContainer, {
+  onFavorite: () => {},
+  onRemoveAsset: (id) => assetClicks.push('remove:' + id),
+  onDetail: () => {},
+}, doc);
+
+function buttonsOf(containerNode, index) {
+  return containerNode.children[index].children
+    .filter((child) => child.tag === 'button')
+    .map((button) => ({ text: button.textContent, disabled: button.disabled === true }));
+}
 
 function childrenOf(index) {
   return container.children[index].children;
@@ -1427,6 +1465,19 @@ if (container.children.length > 1) {
   };
 }
 
+// 加入资产：第一张可点，第二张已在资产里（禁用）；点禁用按钮不发请求。
+addContainer.children.forEach((figure) => {
+  figure.children.filter((child) => child.tag === 'button').forEach((button) => {
+    (button.listeners.click || []).forEach((fn) => fn());
+  });
+});
+// 移出资产：只在资产面板里出现，点一下报告图片 id。
+removeContainer.children.forEach((figure) => {
+  figure.children.filter((child) => child.tag === 'button').forEach((button) => {
+    (button.listeners.click || []).forEach((fn) => fn());
+  });
+});
+
 process.stdout.write(JSON.stringify({
   cards: cases.images.map(gallery.cardView),
   rendered: rendered,
@@ -1455,6 +1506,9 @@ process.stdout.write(JSON.stringify({
     (figure) => figure.children.filter((child) => child.tag === 'button')
       .map((child) => child.textContent)
   ),
+  assetButtons: addContainer.children.map((_, index) => buttonsOf(addContainer, index)),
+  removeButtons: removeContainer.children.map((_, index) => buttonsOf(removeContainer, index)),
+  assetClicks: assetClicks,
 }));
 """
 
@@ -1468,7 +1522,9 @@ def _gallery(images: list[dict[str, Any]], tmp_path: Path) -> dict[str, Any]:
     return parsed
 
 
-def _card(image_id: int, *, favorited: bool = False) -> dict[str, Any]:
+def _card(
+    image_id: int, *, favorited: bool = False, in_asset: bool = False
+) -> dict[str, Any]:
     url = f"/api/images/{image_id}"
     return {
         "id": image_id,
@@ -1479,6 +1535,7 @@ def _card(image_id: int, *, favorited: bool = False) -> dict[str, Any]:
         "height": 768,
         "model_name": "Anima_base-v1.0",
         "favorited": favorited,
+        "in_asset": in_asset,
     }
 
 
@@ -1518,6 +1575,35 @@ def test_gallery_cards_use_the_api_fields_and_one_favorite_toggle(
     # 收藏页不传 onDelete → 每格只有"收藏 / 查看详情"两个按钮，不出现删除。
     assert rendered["buttonsWhenDeleteIsAbsent"] == [2, 2]
     assert rendered["detailOnlyOnRequest"] == [["收藏", "查看详情"], ["取消收藏", "查看详情"]]
+
+
+@requires_node
+def test_gallery_offers_asset_actions_only_when_configured(tmp_path: Path) -> None:
+    """#71：历史/收藏给「加入资产」（已在资产里时禁用）；资产面板给「移出资产」。"""
+
+    rendered = _gallery([_card(7), _card(8, in_asset=True)], tmp_path)
+
+    assert [card["inAsset"] for card in rendered["cards"]] == [False, True]
+    assert [card["assetLabel"] for card in rendered["cards"]] == ["加入资产", "已在资产"]
+
+    # 加入资产：第一张可点，第二张已禁用；点禁用按钮不发请求（幂等靠服务端，页面也不重复发）。
+    assert rendered["assetButtons"][0] == [
+        {"text": "收藏", "disabled": False},
+        {"text": "加入资产", "disabled": False},
+        {"text": "查看详情", "disabled": False},
+    ]
+    assert rendered["assetButtons"][1] == [
+        {"text": "收藏", "disabled": False},
+        {"text": "已在资产", "disabled": True},
+        {"text": "查看详情", "disabled": False},
+    ]
+    # 移出资产只出现在资产面板（调用方给了 onRemoveAsset）；只摘标记，不用危险色。
+    assert rendered["removeButtons"][0] == [
+        {"text": "收藏", "disabled": False},
+        {"text": "查看详情", "disabled": False},
+        {"text": "移出资产", "disabled": False},
+    ]
+    assert rendered["assetClicks"] == ["add:7", "remove:7"]
 
 
 @requires_node
@@ -1584,6 +1670,77 @@ def test_a_second_load_more_while_loading_still_pages_forward(tmp_path: Path) ->
 
     # (pending, 新请求) → 是否重载：append+append 仍是 append；任何一次 reset 都保留 reset。
     assert rendered["merges"] == [False, True, True, True]
+
+
+ASSET_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const asset = await import(moduleUrl);
+const images = [
+  { id: 7, in_asset: false },
+  { id: 8, in_asset: false },
+];
+process.stdout.write(JSON.stringify({
+  canAdd: [
+    asset.canAddToAsset({ id: 7 }),
+    asset.canAddToAsset({ id: null, blocked: true }),
+    asset.canAddToAsset({ id: null }),
+    asset.canAddToAsset(null),
+  ],
+  labels: [asset.assetButtonLabel(false), asset.assetButtonLabel(true)],
+  empty: [asset.assetEmptyMessage(false), asset.assetEmptyMessage(true)],
+  errors: [
+    asset.assetErrorText({ code: 'E_ASSET_FULL', message: '资产已达上限' }),
+    asset.assetErrorText({ code: 'E_IMAGE_GONE', message: 'x' }),
+    asset.assetErrorText({ status: 500, message: '服务器出错' }),
+    asset.assetErrorText(null),
+  ],
+  removeErrors: [
+    asset.removeAssetErrorText({ status: 404 }),
+    asset.removeAssetErrorText({ message: '网络错误' }),
+  ],
+  flagged: asset.applyAssetFlag(images, 7, true).map((item) => item.in_asset),
+}));
+"""
+
+
+@requires_node
+def test_asset_module_owns_the_entry_labels_and_errors(tmp_path: Path) -> None:
+    """#71：入口判定、按钮文案与标记同步只有一份；配额满 / 过期各有明确的一句话。"""
+
+    if not ASSET_JS.is_file():
+        pytest.fail("资产的判定与文案应当在可测模块 static/js/asset.js 里（#71）")
+
+    rendered = _run_harness(ASSET_HARNESS, ASSET_JS, tmp_path)
+
+    assert rendered["canAdd"] == [True, False, False, False]
+    assert rendered["labels"] == ["加入资产", "已在资产"]
+    assert rendered["empty"] == [
+        "登录后查看",
+        "还没有资产：在历史或收藏里点「加入资产」。",
+    ]
+    assert rendered["errors"] == [
+        "资产已达上限，请先在资产面板里移出一些图片。",
+        "这张图已过期，无法加入资产。",
+        "服务器出错",
+        "加入资产失败，请稍后再试。",
+    ]
+    assert rendered["removeErrors"] == ["这张图不在资产里了。", "网络错误"]
+    # 同一张图在多个列表里出现时，加入 / 移出后一起改标记。
+    assert rendered["flagged"] == [True, False]
+
+
+@requires_node
+def test_asset_card_shows_when_the_image_was_added(tmp_path: Path) -> None:
+    """#71：资产卡片的标题带「加入于」，这是 `added_at` 的唯一消费点（不是白存的字段）。"""
+
+    card = _card(9, in_asset=True)
+    card["added_at"] = "2026-12-11T02:00:00"
+
+    caption = _gallery([card], tmp_path)["cards"][0]["caption"]
+    local = datetime.fromisoformat("2026-12-11T02:00:00+00:00").astimezone()
+    assert caption.endswith(" · 加入于 " + local.strftime("%Y-%m-%d %H:%M"))
+    # 历史 / 收藏卡片没有 added_at：标题不多一段尾巴。
+    assert "加入于" not in _gallery([_card(7)], tmp_path)["cards"][0]["caption"]
 
 
 RESULTS_DETAIL_HARNESS = """
@@ -1711,6 +1868,7 @@ const els = {
   meta: makeNode('dl'),
   download: makeNode('a'),
   favorite: makeNode('button'),
+  asset: makeNode('button'),
   reuse: makeNode('button'),
   status: makeNode('p'),
 };
@@ -1720,6 +1878,8 @@ const rendered = {
   alt: els.img.alt,
   href: els.download.href,
   favoriteText: els.favorite.textContent,
+  assetText: els.asset.textContent,
+  assetDisabled: els.asset.disabled === true,
   meta: els.meta.children.map((child) => child.textContent),
 };
 
@@ -1748,6 +1908,8 @@ const loadedIds = [];
 const favoriteCalls = [];
 const changed = [];
 const reused = [];
+const assetCalls = [];
+const assetChanged = [];
 let dialogOpenWhenReused = null;
 const dialog = makeDialog();
 const panel = detail.mountDetailDialog(dialog, {
@@ -1760,8 +1922,15 @@ const panel = detail.mountDetailDialog(dialog, {
     favoriteCalls.push([id, favorited]);
     return Object.assign({}, payload, { favorited: favorited });
   },
+  addAsset: async (id) => {
+    assetCalls.push(id);
+    return Object.assign({}, payload, { id: id, in_asset: true });
+  },
   onFavoriteChanged: (updated) => {
     changed.push(updated.favorited);
+  },
+  onAssetChanged: (updated) => {
+    assetChanged.push(updated.in_asset);
   },
   onReuse: (value) => {
     dialogOpenWhenReused = dialog.open;
@@ -1775,6 +1944,8 @@ const opened = {
   loadedIds: loadedIds,
   src: panel.elements.img.src,
   favoriteText: panel.elements.favorite.textContent,
+  assetText: panel.elements.asset.textContent,
+  assetHidden: panel.elements.asset.hidden === true,
   status: panel.elements.status.textContent,
   reuseDisabled: panel.elements.reuse.disabled === true,
 };
@@ -1793,6 +1964,18 @@ const afterFavorite = {
   label: panel.elements.favorite.textContent,
   changed: changed,
 };
+
+// 点「加入资产」（#71）：请求交给注入的 addAsset；成功后按钮变成「已在资产」并禁用。
+await panel.elements.asset.listeners.click[0]();
+const afterAsset = {
+  calls: assetCalls,
+  label: panel.elements.asset.textContent,
+  disabled: panel.elements.asset.disabled === true,
+  changed: assetChanged,
+};
+// 再点一次：已经加入过就不该再发请求（幂等由服务端保证，页面也不重复发）。
+await panel.elements.asset.listeners.click[0]();
+afterAsset.callsAfterSecondClick = assetCalls.length;
 
 // 点复用：先关弹窗，再把详情交给页面（页面负责切高级模式 + 回填 + 提示）。
 panel.elements.reuse.listeners.click[0]();
@@ -1816,6 +1999,7 @@ const failed = {
   status: errorPanel.elements.status.textContent,
   reuseDisabled: errorPanel.elements.reuse.disabled === true,
   favoriteHidden: errorPanel.elements.favorite.hidden === true,
+  assetHidden: errorPanel.elements.asset.hidden === true,
   downloadHidden: errorPanel.elements.download.hidden === true,
 };
 
@@ -1838,6 +2022,7 @@ process.stdout.write(JSON.stringify({
   opened: opened,
   afterImageError: afterImageError,
   afterFavorite: afterFavorite,
+  afterAsset: afterAsset,
   afterReuse: afterReuse,
   failed: failed,
   reuseIds: reuseIds,
@@ -1852,6 +2037,7 @@ def _detail_payload() -> dict[str, Any]:
         "download_url": "/api/images/7/download",
         "created_at": "2026-12-10T09:05:00",
         "favorited": False,
+        "in_asset": False,
         "width": 768,
         "height": 1024,
         "model": "Anima_base-v1.0",
@@ -1908,6 +2094,9 @@ def test_detail_modal_shows_every_metadata_row_from_the_api(tmp_path: Path) -> N
     assert rendered["rendered"]["alt"] == "生成图片 7"
     assert rendered["rendered"]["href"] == "/api/images/7/download"
     assert rendered["rendered"]["favoriteText"] == "收藏"
+    # #71：详情里的「加入资产」按钮也来自 asset.js 的唯一文案。
+    assert rendered["rendered"]["assetText"] == "加入资产"
+    assert rendered["rendered"]["assetDisabled"] is False
     assert rendered["rendered"]["meta"][:4] == ["模型", "Anima_base-v1.0", "尺寸", "768×1024"]
     assert len(rendered["rendered"]["meta"]) == 22
     # 展示图在打开后才被清理：收起坏图并给一句话（不留一个破图标）。
@@ -1962,6 +2151,8 @@ def test_detail_modal_favorite_toggle_reuses_the_gallery_switch(tmp_path: Path) 
         "loadedIds": [7],
         "src": "/api/images/7",
         "favoriteText": "收藏",
+        "assetText": "加入资产",
+        "assetHidden": False,
         "status": "",
         "reuseDisabled": False,
     }
@@ -1971,6 +2162,20 @@ def test_detail_modal_favorite_toggle_reuses_the_gallery_switch(tmp_path: Path) 
         "label": "取消收藏",
         "changed": [True],
     }
+
+
+@requires_node
+def test_detail_modal_can_add_the_image_to_assets_once(tmp_path: Path) -> None:
+    """#71：详情里的「加入资产」只发一次请求；成功后变成「已在资产」并通知页面同步卡片。"""
+
+    after_asset = _detail(None, tmp_path)["afterAsset"]
+
+    assert after_asset["calls"] == [7]
+    assert after_asset["label"] == "已在资产"
+    assert after_asset["disabled"] is True
+    assert after_asset["changed"] == [True]
+    # 再点一次不再发请求（服务端幂等兜底，页面也不重复发）。
+    assert after_asset["callsAfterSecondClick"] == 1
 
 
 @requires_node
@@ -1984,6 +2189,7 @@ def test_detail_load_failure_hides_the_actions_that_would_410(tmp_path: Path) ->
         "status": "这张图已过期，无法查看详情。",
         "reuseDisabled": True,
         "favoriteHidden": True,
+        "assetHidden": True,
         "downloadHidden": True,
     }
 

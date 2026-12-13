@@ -12,6 +12,7 @@ from app.core.logging import setup_logging
 from app.db.engine import Database
 from app.services.accounts import Accounts
 from app.services.admin import AdminDirectory
+from app.services.assets import AssetLibrary
 from app.services.comfy import ComfyClient
 from app.services.images import ImageLibrary, ImageStore
 from app.services.messages import Messages
@@ -54,6 +55,13 @@ class Runtime:
             settings.clock,
             retention=timedelta(days=settings.image_retention_days),
             cleanup_interval_s=settings.image_cleanup_interval_s,
+        )
+        # v0.3 资产（#71）：把自产图标记成"可再次使用"，豁免保留期。归属判据复用图片服务。
+        self.assets = AssetLibrary(
+            self.db,
+            settings.clock,
+            self.image_library,
+            max_assets=settings.asset_max,
         )
         # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程；注销时由它清图片。
         self.accounts = Accounts(

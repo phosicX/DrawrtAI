@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from app.api import (
     account,
     admin,
+    assets,
     auth,
     errors,
     generate,
@@ -29,4 +30,5 @@ router.include_router(messages.router, tags=["messages"])
 router.include_router(generate.router, tags=["generate"])
 router.include_router(tasks.router, tags=["tasks"])
 router.include_router(images.router, tags=["images"])
+router.include_router(assets.router, tags=["assets"])
 router.include_router(queues.router, tags=["queue"])

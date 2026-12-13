@@ -9,12 +9,20 @@
 
 #49 起本模块还负责图片的**生命周期**（ADR-0006 §5）：
 
-- 未收藏的图从 `created_at` 起保留 `retention`（默认 7 天）；过期后取图立刻 410，
+- 未收藏**且未入资产**的图从 `created_at` 起保留 `retention`（默认 7 天）；过期后取图立刻 410，
   行留作**墓碑**——判定看行不看文件，所以墓碑窗口内恒为 410；
 - 清理（启动 + 周期）删文件并清空正负提示词；墓碑期满（2 倍保留期）再由清理线程整行硬删，
   硬删之后 404（墓碑期里始终 410，不因清理线程跑到哪一步而变码）；
 - 用户显式删除（`delete`）= 立刻删行 + 文件，不做墓碑；
 - 启动时清掉 `var/` 里不在库的无主文件（v0.1 遗留 / `.part` 残片）。
+
+#71 把"是否在资产里"接进这套判据：资产（`asset` 表，只摘标记不删图）与收藏一样免除保留期。
+豁免只看**活跃**标记（`removed_at IS NULL`）——移出资产的那一刻起，这张图立刻按原来的
+`created_at` 重新受保留期约束（可能当场就过期）。
+
+`asset` 表在这里被直接读，而不是回头调资产服务：保留期的过期判定与清理线程必须在**同一条
+SQL 判据**上（`live_asset_exists()`），否则"列表说还在、清理说该删"这种分叉迟早出现；
+资产服务反过来依赖本模块的归属判定，互相 import 会成环。
 
 磁盘布局只在本模块拼：`var/images/<id>.png` 放 PNG 原件（下载图，也是 ComfyUI 给的字节），
 `var/cache/<id>.webp` 放展示图，首次请求时从原件转码，之后直接命中。派生文件与原件分开放，
@@ -36,14 +44,16 @@ from pathlib import Path
 from typing import Any, cast
 
 from PIL import Image as PILImage
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, exists, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.db.engine import Database
+from app.db.models import Asset as AssetRow
 from app.db.models import Image as ImageRow
 
 logger = logging.getLogger("drawrtai")
@@ -224,11 +234,16 @@ class ImageStore:
 
 @dataclass(frozen=True, slots=True)
 class ImageSummary:
-    """列表里的一张图（#50）：只放卡片要用的字段，详情与复用参数归 #52。"""
+    """列表里的一张图（#50）：只放卡片要用的字段，详情与复用参数归 #52。
+
+    `in_asset`（#71）让页面决定显示「加入资产」还是「已在资产」，也让历史列表的"还取得到"
+    与保留期判据同一口径。
+    """
 
     id: int
     created_at: datetime
     favorited: bool
+    in_asset: bool
     width: int
     height: int
     model_name: str
@@ -245,6 +260,7 @@ class ImageDetail:
     id: int
     created_at: datetime
     favorited: bool
+    in_asset: bool
     width: int
     height: int
     model: str
@@ -389,7 +405,7 @@ class ImageLibrary:
         now = self._clock.now()
         with self._db.session_factory() as session:
             row = self._owned_row(session, image_id, owner_id)
-            if self._is_expired(row, now):
+            if self._is_expired(session, row, now):
                 raise ImageGone(str(image_id))
 
     def _owned_row(self, session: Session, image_id: int, owner_id: int) -> ImageRow:
@@ -400,10 +416,35 @@ class ImageLibrary:
             raise ImageNotFound(str(image_id))
         return row
 
-    def _is_expired(self, row: ImageRow, now: datetime) -> bool:
-        """未收藏且超过保留期：取图 410，行保留（墓碑）。"""
+    def _is_expired(self, session: Session, row: ImageRow, now: datetime) -> bool:
+        """未收藏**且未入资产**、超过保留期：取图 410，行保留（墓碑）。
 
-        return row.favorited_at is None and row.created_at + self._retention < now
+        两个豁免（收藏 / 资产）都是只看"现在还在不在"：取消收藏或移出资产后，判据立刻回到
+        `created_at + retention`，没有宽限（ADR-0006 §5）。
+        """
+
+        if row.favorited_at is not None:
+            return False
+        if row.created_at + self._retention >= now:
+            return False
+        return not self._in_asset(session, row.id, row.owner_id)
+
+    def _in_asset(self, session: Session, image_id: int, owner_id: int) -> bool:
+        """这张图此刻是否在属主的资产里（`removed_at IS NULL` 才算）。
+
+        复用 `live_asset_exists()` 这条 SQL 判据，避免"单行检查"与"列表/清理过滤"各写一份条件。
+        """
+
+        return (
+            session.scalar(
+                select(ImageRow.id).where(
+                    ImageRow.id == image_id,
+                    ImageRow.owner_id == owner_id,
+                    live_asset_exists(),
+                )
+            )
+            is not None
+        )
 
     # ---- 历史与收藏（#50）-------------------------------------------------
     def list_images(
@@ -427,11 +468,13 @@ class ImageLibrary:
         if favorites_only:
             query = query.where(ImageRow.favorited_at.is_not(None))
         else:
-            # 与 `_is_expired` 同一条判据：过期条件是 `created_at + retention < now`。
+            # 与 `_is_expired` 同一条判据：过期条件是 `created_at + retention < now`，
+            # 收藏或入资产都免除（#71）。
             query = query.where(
                 or_(
                     ImageRow.favorited_at.is_not(None),
                     ImageRow.created_at >= now - self._retention,
+                    live_asset_exists(),
                 )
             )
         if before_id is not None:
@@ -440,9 +483,42 @@ class ImageLibrary:
 
         with self._db.session_factory() as session:
             rows = list(session.scalars(query))
+            asset_ids = self._active_asset_ids(session, owner_id)
         page = rows[:limit]
         next_cursor = page[-1].id if len(rows) > limit else None
-        return ImagePage(images=[_to_summary(row) for row in page], next_cursor=next_cursor)
+        return ImagePage(
+            images=[summary_of(row, in_asset=row.id in asset_ids) for row in page],
+            next_cursor=next_cursor,
+        )
+
+    def _active_asset_ids(self, session: Session, owner_id: int) -> set[int]:
+        """属主当前在资产里的图片 id：一页卡片只查一次，不在投影里逐行查（#71）。"""
+
+        return set(
+            session.scalars(
+                select(AssetRow.image_id).where(
+                    AssetRow.owner_id == owner_id, AssetRow.removed_at.is_(None)
+                )
+            )
+        )
+
+    def require_card(self, image_id: int, owner_id: int) -> ImageSummary:
+        """单张卡的投影（#71 的 `PUT /api/assets/{id}` 用）：归属与过期口径同取图。
+
+        没有这一行 / 不是你的 → `ImageNotFound`（404）；未收藏且未入资产但已过期、或原件被清理
+        → `ImageGone`（410）——过期图不能靠"加入资产"复活成一张点不开的卡片。
+        """
+
+        now = self._clock.now()
+        with self._db.session_factory() as session:
+            row = self._owned_row(session, image_id, owner_id)
+            if self._is_expired(session, row, now):
+                raise ImageGone(str(image_id))
+            in_asset = self._in_asset(session, row.id, row.owner_id)
+            summary = summary_of(row, in_asset=in_asset)
+        if not self._store.has_original(image_id):
+            raise ImageGone(str(image_id))
+        return summary
 
     def get_detail(self, image_id: int, owner_id: int) -> ImageDetail:
         """详情（#52）：与取图同一套归属与过期口径，只是返回元数据而不是像素。
@@ -456,9 +532,9 @@ class ImageLibrary:
         now = self._clock.now()
         with self._db.session_factory() as session:
             row = self._owned_row(session, image_id, owner_id)
-            if self._is_expired(row, now):
+            if self._is_expired(session, row, now):
                 raise ImageGone(str(image_id))
-            detail = _to_detail(row)
+            detail = _to_detail(row, in_asset=self._in_asset(session, row.id, row.owner_id))
         if not self._store.has_original(image_id):
             raise ImageGone(str(image_id))
         return detail
@@ -474,7 +550,7 @@ class ImageLibrary:
         now = self._clock.now()
         with self._db.session_factory() as session:
             row = self._owned_row(session, image_id, owner_id)
-            if self._is_expired(row, now):
+            if self._is_expired(session, row, now):
                 raise ImageGone(str(image_id))
             if favorited and row.favorited_at is None:
                 row.favorited_at = now
@@ -486,7 +562,7 @@ class ImageLibrary:
                 # 清理线程可能在读与写之间把这一行硬删了（墓碑期满）：结论仍是"没有这张图"。
                 session.rollback()
                 raise ImageNotFound(str(image_id)) from exc
-            return _to_summary(row)
+            return summary_of(row, in_asset=self._in_asset(session, row.id, row.owner_id))
 
     # ---- 用户显式删除 -----------------------------------------------------
     def delete(self, image_id: int, owner_id: int) -> None:
@@ -551,8 +627,8 @@ class ImageLibrary:
     def purge_expired(self) -> PurgeResult:
         """过期两段：先删文件并清空提示词（行留作墓碑），墓碑期满再整行硬删。
 
-        两段都只看 `created_at`，**收藏的行完全不参与**（`favorited_at` 非空）。
-        取消收藏不重置保留期：取消的那一刻就回到"原本该过期"的状态，没有宽限。
+        两段都只看 `created_at`，**收藏与入资产的行完全不参与**（ADR-0006 §5 / #71）。
+        取消收藏或移出资产不重置保留期：那一刻就回到"原本该过期"的状态，没有宽限。
 
         先动文件、后动库：中途崩掉时行里的提示词还在，下一轮会重新扫到并补完
         （删文件对不存在的文件是幂等的），不会留下"行说图还在、文件其实没了"又没人收尾的洞。
@@ -593,6 +669,7 @@ class ImageLibrary:
                         ImageRow.created_at < expired_before,
                         ImageRow.created_at >= hard_cutoff,
                         ImageRow.positive_prompt != "",
+                        ~live_asset_exists(),
                     )
                 )
             )
@@ -617,6 +694,7 @@ class ImageLibrary:
                     select(ImageRow.id).where(
                         ImageRow.favorited_at.is_(None),
                         ImageRow.created_at < hard_cutoff,
+                        ~live_asset_exists(),
                     )
                 )
             )
@@ -661,26 +739,28 @@ def _to_stored(row: ImageRow) -> StoredImage:
     return StoredImage(id=row.id, ordinal=row.ordinal)
 
 
-def _to_summary(row: ImageRow) -> ImageSummary:
+def summary_of(row: ImageRow, *, in_asset: bool) -> ImageSummary:
     """列表卡片用的投影；不把提示词带出去（详情是 #52 的事）。"""
 
     return ImageSummary(
         id=row.id,
         created_at=row.created_at,
         favorited=row.favorited_at is not None,
+        in_asset=in_asset,
         width=row.width,
         height=row.height,
         model_name=row.model_name,
     )
 
 
-def _to_detail(row: ImageRow) -> ImageDetail:
+def _to_detail(row: ImageRow, *, in_asset: bool) -> ImageDetail:
     """详情投影：只在这里把行翻译成对外可用的元数据（#52）。"""
 
     return ImageDetail(
         id=row.id,
         created_at=row.created_at,
         favorited=row.favorited_at is not None,
+        in_asset=in_asset,
         width=row.width,
         height=row.height,
         model=row.model,
@@ -694,6 +774,20 @@ def _to_detail(row: ImageRow) -> ImageDetail:
         denoise=row.denoise,
         seed=row.seed,
         mode=row.mode,
+    )
+
+
+def live_asset_exists() -> ColumnElement[bool]:
+    """SQL 子查询：这张 `image` 行此刻是否在属主的资产里（#71 的保留期豁免）。
+
+    与 `ImageLibrary._in_asset` 是同一条判据，只是放进 SQL：历史列表与清理线程要在库里过滤，
+    不能把几百行取回内存再逐行判断。`removed_at IS NULL` 才算——移出资产立刻重新受保留期约束。
+    """
+
+    return exists().where(
+        AssetRow.image_id == ImageRow.id,
+        AssetRow.owner_id == ImageRow.owner_id,
+        AssetRow.removed_at.is_(None),
     )
 
 

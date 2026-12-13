@@ -6,6 +6,9 @@
 - `GET  /history/{prompt_id}` 返回 `outputs`（含 `nudenet_verdict`）或空对象（未完成）
 - `GET  /view`     按 filename 返回 PNG 字节
 - `GET  /system_stats` 让健康检查看到"可达"
+- `POST /upload/image` 接收后端推来的源图（#72）；`overwrite=true` 时同名覆盖，否则学真机
+  加 ` (1)` 后缀。上传过的字节会被超分剧本拿去算产物尺寸（源图 ×4），这样端到端用例能断言
+  2048/4096 那条规格，不必在测试里塞一张真的 4096 图。
 
 六种剧本（`success` / `hit` / `hit_partial` / `timeout` / `http_500` / `verdict_missing`）通过
 `server.fake.reset("hit", "success")` 编排；按提交顺序逐次消费，用完后重复 `default_scenario`。
@@ -20,6 +23,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import threading
 import uuid
@@ -65,6 +69,11 @@ class FakeComfy:
         # #10：POST /history 的返回码；非 200 用来验证"删 history 失败只降级为警告"。
         self.history_delete_status: int | None = None
         self._history_deletes: list[str] = []
+        # #72：上传到 ComfyUI input 的源图（filename → bytes）与上传顺序。
+        self._uploads: dict[str, bytes] = {}
+        self._upload_names: list[str] = []
+        # #72：POST /upload/image 的返回码；非 200 用来验证"上传失败映射 E_COMFY_DOWN"。
+        self.upload_status: int | None = None
 
     # ---- 测试侧控制 -------------------------------------------------------
     def reset(self, *scenarios: str) -> None:
@@ -83,6 +92,8 @@ class FakeComfy:
             self._in_flight.clear()
             self._max_in_flight = 0
             self._history_deletes.clear()
+            self._uploads.clear()
+            self._upload_names.clear()
 
     def hold(self) -> None:
         """按住 `/history`：在 `release()` 之前所有任务都停在"生成中"。
@@ -130,6 +141,20 @@ class FakeComfy:
 
         with self._lock:
             return list(self._views)
+
+    @property
+    def uploads(self) -> dict[str, bytes]:
+        """上传到 ComfyUI input 目录的文件（文件名 → 字节），用来断言"同名覆盖、有界"。"""
+
+        with self._lock:
+            return dict(self._uploads)
+
+    @property
+    def upload_names(self) -> list[str]:
+        """按顺序记录每次 `/upload/image` 真正落盘的文件名（含被真机式重命名的情况）。"""
+
+        with self._lock:
+            return list(self._upload_names)
 
     @property
     def max_in_flight(self) -> int:
@@ -199,6 +224,7 @@ class FakeComfy:
         workflow = record["workflow"]
         count = _batch_size(workflow)
         blocked_indexes = _blocked_indexes(scenario, count)
+        size = _upscale_output_size(workflow, self.uploads)
         images = []
         prefix = _filename_prefix(workflow, prompt_id)
         for index in range(count):
@@ -206,14 +232,17 @@ class FakeComfy:
             flavour = "censored" if blocked else "clean"
             filename = f"{prefix}_{index:02d}_{flavour}.png"
             color = _CENSORED_COLOR if blocked else _CLEAN_COLOR
-            payload = _png_bytes(color)
+            payload = _png_bytes(color, size)
             self._store_file(filename, payload)
             self._write_output(filename, payload)
             images.append({"filename": filename, "subfolder": "", "type": "output"})
 
         outputs: dict[str, Any] = {_save_node_id(workflow): {"images": images}}
-        if scenario != VERDICT_MISSING:
-            outputs[_review_node_id(workflow)] = {
+        # 真机只为**跑过的节点**写 outputs：超分模板里没有 ApplyNudenet，所以那条执行的
+        # `/history` 里根本不存在判定字段（#72 AC 要的正是这种形状）。
+        review_node_id = _review_node_id(workflow)
+        if review_node_id is not None and scenario != VERDICT_MISSING:
+            outputs[review_node_id] = {
                 "nudenet_verdict": [json.dumps(_verdict(scenario, count))]
             }
         # 结果被取走 = 这个 prompt 不再是 in-flight（串行 worker 的判据，见 max_in_flight）。
@@ -282,6 +311,35 @@ class FakeComfy:
             if isinstance(to_delete, list):
                 fake._record_history_delete(to_delete)
             return Response(status_code=200)
+
+        @app.post("/upload/image")
+        async def upload_image(request: Request) -> Any:
+            """ComfyUI 的 `POST /upload/image`（multipart，#72）。
+
+            行为对齐 0.45.6：`overwrite=true` 时同名覆盖；否则为避让同名文件加 ` (1)`、` (2)`…
+            后缀。后端只要按响应里的 `name` 去填 `LoadImage`，两种分支都能跑对。
+            """
+
+            if fake.upload_status not in (None, 200):
+                return Response(status_code=fake.upload_status)
+            body = await request.body()
+            fields = _parse_multipart(body, request.headers.get("content-type", ""))
+            image = fields.get("image")
+            if image is None or not image[0]:
+                return Response(status_code=400)
+            filename = image[0]
+            overwrite = fields.get("overwrite", (None, b""))[1] in (b"true", b"1")
+            with fake._lock:
+                name = filename
+                if not overwrite:
+                    stem, suffix = os.path.splitext(filename)
+                    index = 1
+                    while name in fake._uploads:
+                        name = f"{stem} ({index}){suffix}"
+                        index += 1
+                fake._uploads[name] = image[1]
+                fake._upload_names.append(name)
+            return {"name": name, "subfolder": "", "type": "input"}
 
         return app
 
@@ -372,15 +430,19 @@ def _filename_prefix(workflow: dict[str, Any], prompt_id: str) -> str:
     return f"drawrtai_{prompt_id[:8]}"
 
 
-def _review_node_id(workflow: dict[str, Any]) -> str:
+def _review_node_id(workflow: dict[str, Any]) -> str | None:
+    """工作流里的审核节点 id；没有就返回 None（超分模板就是这种）。"""
+
     for node_id, node in workflow.items():
         if isinstance(node, dict) and node.get("class_type") == "ApplyNudenet":
             return node_id
-    return "9"
+    return None
 
 
-def _png_bytes(rgb: tuple[int, int, int]) -> bytes:
-    """最小合法 PNG（1×1 真彩色），不依赖 Pillow。"""
+def _png_bytes(rgb: tuple[int, int, int], size: tuple[int, int] = (1, 1)) -> bytes:
+    """最小合法 PNG（默认 1×1 真彩色），不依赖 Pillow。超分剧本会按源图 ×4 生成尺寸。"""
+
+    width, height = size
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return (
@@ -390,14 +452,85 @@ def _png_bytes(rgb: tuple[int, int, int]) -> bytes:
             + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
         )
 
-    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    raw_scanline = b"\x00" + bytes(rgb)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_scanline = b"\x00" + bytes(rgb) * width
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(raw_scanline))
+        + chunk(b"IDAT", zlib.compress(raw_scanline * height))
         + chunk(b"IEND", b"")
     )
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    """从 PNG 头取尺寸（IHDR 紧跟 8 字节签名 + 4 字节长度 + 4 字节类型）。"""
+
+    if len(data) < 24 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return (1, 1)
+    width, height = struct.unpack(">II", data[16:24])
+    return (max(1, width), max(1, height))
+
+
+def _upscale_output_size(
+    workflow: dict[str, Any], uploads: dict[str, bytes]
+) -> tuple[int, int]:
+    """超分剧本：产物 = 上传的源图 ×4；出图剧本仍是 1×1（测试不关心像素）。"""
+
+    if not any(
+        isinstance(node, dict) and node.get("class_type") == "ImageUpscaleWithModel"
+        for node in workflow.values()
+    ):
+        return (1, 1)
+    for node in workflow.values():
+        if not isinstance(node, dict) or node.get("class_type") != "LoadImage":
+            continue
+        inputs = node.get("inputs")
+        name = inputs.get("image") if isinstance(inputs, dict) else None
+        data = uploads.get(name) if isinstance(name, str) else None
+        if data:
+            width, height = _png_size(data)
+            return (width * 4, height * 4)
+    return (1, 1)
+
+
+def _parse_multipart(
+    body: bytes, content_type: str
+) -> dict[str, tuple[str | None, bytes]]:
+    """极简 multipart/form-data 解析：够读 `image` 文件与 `overwrite` 文本字段。
+
+    只用标准库：CI 不装 `python-multipart`，而假服务的职责是"像 ComfyUI 那样收图"，
+    不是把表单库也拖进依赖。解析不出来就返回空字典 → 400，调用方会立刻看到。
+    """
+
+    boundary = ""
+    for part in content_type.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key.lower() == "boundary":
+            boundary = value.strip().strip('"')
+    if not boundary:
+        return {}
+
+    fields: dict[str, tuple[str | None, bytes]] = {}
+    delimiter = b"--" + boundary.encode("ascii")
+    for chunk in body.split(delimiter):
+        head, separator, payload = chunk.partition(b"\r\n\r\n")
+        if not separator:
+            continue
+        name = None
+        filename = None
+        for line in head.decode("utf-8", "replace").split("\r\n"):
+            if line.lower().startswith("content-disposition:"):
+                for attribute in line.split(";"):
+                    attribute = attribute.strip()
+                    if attribute.startswith("name="):
+                        name = attribute[5:].strip('"')
+                    elif attribute.startswith("filename="):
+                        filename = attribute[9:].strip('"')
+        if name is None:
+            continue
+        fields[name] = (filename, payload.removesuffix(b"\r\n"))
+    return fields
+
 
 
 def main(argv: list[str] | None = None) -> int:

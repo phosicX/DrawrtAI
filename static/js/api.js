@@ -3,6 +3,8 @@
 // 约定：后端所有业务错误都是 `{error: {code, message, detail?}}`；这里统一抛 ApiError，
 // 调用方按 `err.code` 分支（例如 401 → 弹登录框），不解析文案。
 
+import { isTerminal } from './queue.js';
+
 /** 业务错误：`code` 是后端错误码（E_AUTH_REQUIRED / E_LOGIN_FAILED / …）。 */
 export class ApiError extends Error {
   constructor(code, message, status) {
@@ -178,6 +180,41 @@ export async function removeAsset(id) {
   const result = await requestJson('/api/assets/' + encodeURIComponent(id), { method: 'DELETE' });
   if (!result.ok) {
     throw parseError(result.status, result.data);
+  }
+}
+
+// ---- 超分（#72）：产物是一张新图；已有产物时直接返回它的 id ----
+
+/**
+ * 4 倍超分。返回 `{task_id, image_id, queue_position, estimated_wait_s}`：
+ * `image_id` 非空 = 之前就超分过、直接给已有产物（幂等，不重复跑）；否则拿 `task_id` 轮询。
+ */
+export async function upscaleImage(id) {
+  const result = await requestJson(
+    '/api/images/' + encodeURIComponent(id) + '/upscale',
+    { method: 'POST' }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
+/**
+ * 轮询到终态并返回任务（#72 超分用）。页面里已有的 `pollTask` 会顺手渲染结果区，
+ * 这里只回答"跑完没有"——弹窗那种只要结果的场景用它，不必再写一份轮询。
+ * 终态判定复用 `queue.js` 的唯一实现，不在这里再抄一份状态表。
+ */
+export async function waitForTask(taskId) {
+  while (true) {
+    const result = await requestJson('/api/tasks/' + encodeURIComponent(taskId));
+    if (!result.ok || !result.data) {
+      throw parseError(result.status, result.data);
+    }
+    if (isTerminal(result.data.status)) {
+      return result.data;
+    }
+    await new Promise(function (resolve) { setTimeout(resolve, 500); });
   }
 }
 

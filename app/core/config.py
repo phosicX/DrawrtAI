@@ -66,6 +66,9 @@ class Settings:
     clock: Clock = field(default_factory=SystemClock, compare=False, repr=False)
     queue_max: int = 10  # #8 消费：最多允许多少个任务同时排队（正在生成的不算）
     wait_per_image_s: int = 15  # #8 消费：粗估每张图的生成秒数（SDXL 1024/25 步实测 15s）
+    # #72：超分任务的估时口径与出图不同（1024→4096 实测约 10s，且一次只有一张）。
+    # 不区分任务种类的话，10s 的超分会被当成 15s×N 的出图任务报给排队用户（ADR-0008 后果）。
+    wait_per_upscale_s: int = 10
     # ---- v0.2 账号与会话（#47，ADR-0006 §2/§3）----
     # bcrypt cost：生产 12。测试注入 4，否则每个用例一次哈希就要几百毫秒。
     bcrypt_rounds: int = 12
@@ -124,6 +127,7 @@ class Settings:
             database_url=database_url,
             queue_max=_env_int(source, "QUEUE_MAX", 10),
             wait_per_image_s=_env_int(source, "WAIT_PER_IMAGE_S", 15),
+            wait_per_upscale_s=_env_int(source, "WAIT_PER_UPSCALE_S", 10),
             bcrypt_rounds=_env_int(source, "DRAWRTAI_BCRYPT_ROUNDS", 12),
             image_retention_days=_env_int(source, "DRAWRTAI_IMAGE_RETENTION_DAYS", 7),
             asset_max=_env_int(source, "ASSET_MAX", 200),

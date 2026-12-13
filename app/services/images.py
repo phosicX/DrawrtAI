@@ -31,6 +31,10 @@ SQL 判据**上（`live_asset_exists()`），否则"列表说还在、清理说�
 取图返回**字节**而不是路径：`FileResponse` 是延迟打开文件的，另一个线程可能在打开前把文件删掉
 ——那样用户看到的是 503，而正确答案是 `E_IMAGE_GONE`。v0.2 的图最大 1536px（几百 KB 的 WEBP），
 整块读进内存没有压力。
+
+#72 起还负责**超分产物**（ADR-0008）：产物是一张新行（`kind=upscale`、`parent_image_id` 指向
+源图），元数据从源图抄一份、尺寸按真实像素写；`parent_image_id` 上的唯一索引兜住"源图 1:0..1
+产物"，所以重复请求由 `store_upscale()` 返回已有产物的 id，不靠应用层判断。
 """
 
 from __future__ import annotations
@@ -40,12 +44,14 @@ import threading
 from collections.abc import Container, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
 from PIL import Image as PILImage
 from sqlalchemy import delete, exists, or_, select, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.elements import ColumnElement
@@ -60,6 +66,11 @@ logger = logging.getLogger("drawrtai")
 
 WEBP_QUALITY = 80
 
+#: 展示图的长边上限（#72 AC）：超分产物原件是 4096 的 PNG（数十 MB），展示面不该背这个量。
+#: 普通出图最大 1536px，本来就不受影响——上限只对超分产物生效，但判据写成"长边"而不是
+#: "只有 upscale 才缩"，是为了不让展示图的规格取决于这张图是怎么来的。
+DISPLAY_MAX_EDGE = 2048
+
 #: 墓碑期 = 保留期：过期后再留一个保留期才硬删（ADR-0006 §5：满 7 天 410，满 14 天删行）。
 TOMBSTONE_FACTOR = 2
 
@@ -70,6 +81,13 @@ class ImageNotFound(Exception):
 
 class ImageGone(Exception):
     """行在、文件没了（被清理 / 手工删除）：取图端点返回 `E_IMAGE_GONE`（410）。"""
+
+
+class UpscaleNotAllowed(Exception):
+    """这张图不能超分：它是超分产物（ADR-0008 决定 4：产物永远没有超分入口）。
+
+    产物本身是合法的、可收藏可投稿的图，所以不是 404/410，而是"这个动作不适用于它"。
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +265,9 @@ class ImageSummary:
     width: int
     height: int
     model_name: str
+    #: 能不能发起超分（#72）：只有普通生成图可以，超分产物不可以。过期图不会出现在列表里，
+    #: 所以这里只看 `kind`，不再看时间/文件。
+    upscalable: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +295,11 @@ class ImageDetail:
     denoise: float
     seed: int
     mode: str
+    #: 能不能发起超分（#72）：只有普通生成图可以，产物永远不可以（ADR-0008 决定 4）。
+    #: 判据只在 `_to_summary` / `_to_detail` 里算一次，路由与序列化不重新推导 `kind`。
+    upscalable: bool
+    #: 已经有超分产物时是它的图片 id；没有则 `None`。详情接口原样带出去（AC）。
+    upscale_image_id: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +308,20 @@ class ImagePage:
 
     images: list[ImageSummary]
     next_cursor: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class UpscaleSource:
+    """一次超分的源图快照：够 worker 取原件，也够判断"是不是已经超分过了"。
+
+    `product_id` 非空时直接返回它、不重复排队（ADR-0008 决定 3）；`kind=upscale` 的图在
+    `get_upscale_source()` 就被挡掉，所以这里的 `kind` 只会是 `normal`。
+    """
+
+    id: int
+    width: int
+    height: int
+    product_id: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,6 +424,124 @@ class ImageLibrary:
                 )
         return stored
 
+    def store_upscale(
+        self,
+        source_image_id: int,
+        owner_id: int,
+        *,
+        task_id: str,
+        data: bytes,
+    ) -> int:
+        """落一张超分产物，返回它的图片 id；已有产物时直接返回那个 id（ADR-0008 决定 3）。
+
+        - **元数据从源图抄一份**：产物是同一张图的放大版，提示词/采样参数/种子/模式都还是
+          生成源图时的那些；唯一的差别是 `width`/`height` 取**真实像素**（PNG 的头），
+          因为 4 倍是模板的行为、不该由这里再猜一遍；
+        - **唯一索引兜底**：`flush()` 就会撞 `uk_image_parent`，所以"两个任务同时落同一张源图"
+          里输的那个既不会留下半行、也不会留下半个文件（写文件在 flush 成功之后）；
+        - **过期产物的墓碑行原地重写**：唯一索引不允许同一源图有第二行，而墓碑行的像素早已被
+          清理线程删掉。删掉它再插新行会让旧 id 提前 404、还可能留下没人收的缓存文件；直接复用
+          这一行更简单——同一个源图的 4 倍本来就是"同一个产物"。这样"收藏源图 → 产物按保留期
+          过期 → 再超分一次"不会被一行墓碑卡满 14 天；
+        - 属主取源图的（调用方已经按属主校验过），保留期从产物自己的 `created_at` 起算。
+        """
+
+        created_at = self._clock.now()
+        image_id: int
+        with self._db.session_factory() as session:
+            # 先认属主、再谈"已有产物"：这个方法的隐含契约是"不是你的就别返回 id"，
+            # 不能靠路由层已经校验过来兜底（将来别的调用方会踩）。
+            parent = session.get(ImageRow, source_image_id)
+            if parent is None or parent.owner_id != owner_id:
+                raise ImageNotFound(str(source_image_id))
+            existing = self._live_product_id(session, source_image_id, created_at)
+            if existing is not None:
+                return existing
+            width, height = _png_size(data)
+            row = session.scalar(
+                select(ImageRow).where(ImageRow.parent_image_id == source_image_id)
+            )
+            if row is None:
+                row = ImageRow(
+                    owner_id=parent.owner_id,
+                    ordinal=0,
+                    kind="upscale",
+                    parent_image_id=parent.id,
+                )
+                session.add(row)
+            # 元数据始终抄源图：复用墓碑行时它自己的提示词已被清空过，不抄回来就是个空壳。
+            row.owner_id = parent.owner_id
+            row.task_id = task_id
+            row.model = parent.model
+            row.model_name = parent.model_name
+            row.positive_prompt = parent.positive_prompt
+            row.negative_prompt = parent.negative_prompt
+            row.steps = parent.steps
+            row.cfg = parent.cfg
+            row.sampler = parent.sampler
+            row.scheduler = parent.scheduler
+            row.denoise = parent.denoise
+            row.seed = parent.seed
+            row.width = width
+            row.height = height
+            row.mode = parent.mode
+            row.created_at = created_at
+            try:
+                session.flush()  # 分配 id；撞唯一索引也在这里，还没写文件
+            except IntegrityError:
+                session.rollback()
+                existing = self._live_product_id(session, source_image_id, created_at)
+                if existing is None:
+                    raise
+                return existing
+            image_id = row.id
+            try:
+                # 复用墓碑行时覆盖的是同一个 `<id>.png`：`.part` 改名，展示图缓存按 mtime 重建。
+                self._store.write_original(image_id, data)
+            except Exception:
+                session.rollback()
+                raise
+            try:
+                session.commit()
+            except Exception:
+                session.rollback()
+                self._store.remove(image_id)
+                raise
+
+        try:
+            self._store.ensure_display(image_id)
+        except (ImageGone, OSError) as exc:
+            logger.warning(
+                "display prewarm failed image=%d error=%s", image_id, type(exc).__name__
+            )
+        return image_id
+
+    def get_upscale_source(self, image_id: int, owner_id: int) -> UpscaleSource:
+        """取一张可超分的源图；不可超分时按状态码分开报（#72 AC）。
+
+        - 没有这一行 / 不是你的 → `ImageNotFound`（404，与取图同一口径，防枚举）；
+        - 已过保留期 / 原件没了 → `ImageGone`（410，超分的输入必须真的可读）；
+        - 它自己就是超分产物 → `UpscaleNotAllowed`（400：产物不可再超分，ADR-0008 决定 4）。
+        """
+
+        now = self._clock.now()
+        with self._db.session_factory() as session:
+            row = self._owned_row(session, image_id, owner_id)
+            if self._is_expired(session, row, now):
+                raise ImageGone(str(image_id))
+            if row.kind != "normal":
+                raise UpscaleNotAllowed(str(image_id))
+            product_id = self._live_product_id(session, image_id, now)
+            width, height = row.width, row.height
+        if not self._store.has_original(image_id):
+            raise ImageGone(str(image_id))
+        return UpscaleSource(
+            id=image_id,
+            width=width,
+            height=height,
+            product_id=product_id,
+        )
+
     # ---- 取用（路由）------------------------------------------------------
     def read_display(self, image_id: int, owner_id: int) -> bytes:
         self._require_owner(image_id, owner_id)
@@ -444,6 +602,30 @@ class ImageLibrary:
                 )
             )
             is not None
+        )
+
+    def _live_product_id(
+        self, session: Session, source_image_id: int, now: datetime
+    ) -> int | None:
+        """源图已有的、**还取得到**的超分产物 id（#72）。
+
+        产物按自己的保留期走（ADR-0008 决定 2：保留期从产物自己起算）。已过期 / 已清理的产物
+        不能当成"已有产物"：它的像素已经被删了，把它返回出去只会让详情里的「查看超分产物」
+        点出一个 410，而且让这张源图在产物墓碑期满前都没法重新超分。过期的那一行留给
+         `store_upscale()` 原地重写。
+
+        豁免与 `_is_expired` 同源（#71）：收藏**或入资产**都免除保留期，所以这里也认资产。
+        """
+
+        return session.scalar(
+            select(ImageRow.id).where(
+                ImageRow.parent_image_id == source_image_id,
+                or_(
+                    ImageRow.favorited_at.is_not(None),
+                    ImageRow.created_at >= now - self._retention,
+                    live_asset_exists(),
+                ),
+            )
         )
 
     # ---- 历史与收藏（#50）-------------------------------------------------
@@ -534,7 +716,11 @@ class ImageLibrary:
             row = self._owned_row(session, image_id, owner_id)
             if self._is_expired(session, row, now):
                 raise ImageGone(str(image_id))
-            detail = _to_detail(row, in_asset=self._in_asset(session, row.id, row.owner_id))
+            detail = _to_detail(
+                row,
+                in_asset=self._in_asset(session, row.id, row.owner_id),
+                upscale_image_id=self._live_product_id(session, image_id, now),
+            )
         if not self._store.has_original(image_id):
             raise ImageGone(str(image_id))
         return detail
@@ -750,10 +936,13 @@ def summary_of(row: ImageRow, *, in_asset: bool) -> ImageSummary:
         width=row.width,
         height=row.height,
         model_name=row.model_name,
+        upscalable=row.kind == "normal",
     )
 
 
-def _to_detail(row: ImageRow, *, in_asset: bool) -> ImageDetail:
+def _to_detail(
+    row: ImageRow, *, in_asset: bool, upscale_image_id: int | None
+) -> ImageDetail:
     """详情投影：只在这里把行翻译成对外可用的元数据（#52）。"""
 
     return ImageDetail(
@@ -774,6 +963,8 @@ def _to_detail(row: ImageRow, *, in_asset: bool) -> ImageDetail:
         denoise=row.denoise,
         seed=row.seed,
         mode=row.mode,
+        upscalable=row.kind == "normal",
+        upscale_image_id=upscale_image_id,
     )
 
 
@@ -791,6 +982,16 @@ def live_asset_exists() -> ColumnElement[bool]:
     )
 
 
+def _png_size(data: bytes) -> tuple[int, int]:
+    """按 PNG 头取真实像素尺寸：产物的宽高是像素事实，不从源图乘 4 猜。"""
+
+    try:
+        with PILImage.open(BytesIO(data)) as image:
+            return int(image.width), int(image.height)
+    except OSError as exc:
+        raise ValueError(f"超分产物不是可解析的图片：{exc}") from exc
+
+
 def _is_current(cached: Path, original: Path) -> bool:
     """缓存比原件新才算命中：原件被重新落盘时缓存自动失效。"""
 
@@ -802,4 +1003,10 @@ def _is_current(cached: Path, original: Path) -> bool:
 
 def _transcode_to_webp(original: Path, dest: Path) -> None:
     with PILImage.open(original) as source:
-        source.convert("RGB").save(dest, format="WEBP", quality=WEBP_QUALITY)
+        image = source.convert("RGB")
+        # #72：展示图长边不超过 2048（4096 的原件只用来下载）。普通出图本来就 ≤1536，不受影响。
+        if max(image.size) > DISPLAY_MAX_EDGE:
+            image.thumbnail(
+                (DISPLAY_MAX_EDGE, DISPLAY_MAX_EDGE), PILImage.Resampling.LANCZOS
+            )
+        image.save(dest, format="WEBP", quality=WEBP_QUALITY)

@@ -22,8 +22,10 @@ from app.services.queue import TaskService
 from app.services.text_gate import BlocklistError, TextReviewer, build_text_gate
 from app.services.workflow import (
     TEMPLATE_NAMES,
+    UPSCALE_TEMPLATE_NAME,
     WorkflowTemplateError,
     validate_template,
+    validate_upscale_template,
 )
 
 
@@ -119,3 +121,9 @@ class Runtime:
                 )
             except WorkflowTemplateError as exc:
                 raise RuntimeError(f"工作流模板不可用，服务拒绝启动：{exc}") from exc
+        # 超分模板（#72）与模型清单无关：它不吃模型 / 采样参数，单独验一次结构。
+        # 缺了 LoadImage / 保存节点或模板被改回 PreviewImage，都在启动时拒绝（ADR-0008 决定 1）。
+        try:
+            validate_upscale_template(self.settings.workflow_dir / UPSCALE_TEMPLATE_NAME)
+        except WorkflowTemplateError as exc:
+            raise RuntimeError(f"超分模板不可用，服务拒绝启动：{exc}") from exc

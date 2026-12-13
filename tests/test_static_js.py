@@ -11,7 +11,8 @@
 `api.js`（错误体映射，#47）、`admin.js`（管理页行渲染，#51）、`format.js`（时间显示）、
 `gallery.js`（历史/收藏的卡片、空态与「加载更多」，含连点翻页，#50）、
 `detail.js`（详情弹窗、元数据与「复用参数」，#52）
-与 `messages.js`（消息列表、未读角标，#53）、`asset.js`（资产的入口判定、文案与标记同步，#71）。
+与 `messages.js`（消息列表、未读角标，#53）、`asset.js`（资产的入口判定、文案与标记同步，#71）
+与 `upscale.js`（超分入口与两句文案，#72）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -41,6 +42,7 @@ DETAIL_JS = STATIC_DIR / "js" / "detail.js"
 MESSAGES_JS = STATIC_DIR / "js" / "messages.js"
 ASSET_JS = STATIC_DIR / "js" / "asset.js"
 FORMAT_JS = STATIC_DIR / "js" / "format.js"
+UPSCALE_JS = STATIC_DIR / "js" / "upscale.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
@@ -147,7 +149,13 @@ def _task(*images: dict[str, Any]) -> dict[str, Any]:
     return {"task_id": "abc123", "status": "blocked", "queue_position": 0, "images": list(images)}
 
 
-def _image(ordinal: int, image_id: int | None, *, blocked: bool = False) -> dict[str, Any]:
+def _image(
+    ordinal: int,
+    image_id: int | None,
+    *,
+    blocked: bool = False,
+    upscalable: bool = True,
+) -> dict[str, Any]:
     """#48 的批次里，每张图要么按 id 取，要么走 CENSORED 占位图（没有 id、没有下载）。"""
 
     if blocked:
@@ -157,6 +165,7 @@ def _image(ordinal: int, image_id: int | None, *, blocked: bool = False) -> dict
             "url": "/censored.jpg",
             "download_url": None,
             "blocked": True,
+            "upscalable": False,
         }
     url = f"/api/images/{image_id}"
     return {
@@ -165,6 +174,8 @@ def _image(ordinal: int, image_id: int | None, *, blocked: bool = False) -> dict
         "url": url,
         "download_url": f"{url}/download",
         "blocked": False,
+        # #72：服务端按 kind 算好的判据；超分产物是 false（产物没有超分入口）。
+        "upscalable": upscalable,
     }
 
 
@@ -1384,11 +1395,14 @@ const doc = { createElement: (tag) => makeNode(tag) };
 const container = makeNode('div');
 const clicks = [];
 const detailClicks = [];
+const upscaleClicks = [];
 gallery.renderGallery(cases.images, container, {
   onFavorite: (id, next) => clicks.push('favorite:' + id + ':' + next),
   onDelete: (id) => clicks.push('delete:' + id),
   // 详情入口（#52）：历史与收藏都从这里打开同一个弹窗。
   onDetail: (id) => detailClicks.push('detail:' + id),
+  // 超分入口（#72）：只有 upscalable 的卡片才会有这个按钮。
+  onUpscale: (id) => upscaleClicks.push('upscale:' + id),
 }, doc);
 
 // 收藏页只给 onFavorite + onDetail（票面 #50 的收藏 AC 只有下载 / 取消收藏，详情是 #52）。
@@ -1438,6 +1452,9 @@ const rendered = container.children.map((figure, index) => {
     // 顺序固定：收藏 → 查看详情 →（历史才有的）删除。#52 的入口在两个页面都有。
     detailText: buttons[1].textContent,
     deleteText: buttons[2] ? buttons[2].textContent : null,
+    // #72：超分按钮排在删除之后（历史才有删除，所以它在收藏页是第 3 个按钮）。
+    upscaleText: (buttons.find((button) => button.textContent === '超分 4 倍') || {}).textContent
+      || null,
   };
 });
 
@@ -1449,6 +1466,12 @@ if (container.children.length > 0) {
   find(0, 'img').listeners.click.forEach((fn) => fn());
   const detailButton = childrenOf(0).filter((child) => child.tag === 'button')[1];
   (detailButton.listeners.click || []).forEach((fn) => fn());
+  const upscaleButton = childrenOf(0).find(
+    (child) => child.tag === 'button' && child.textContent === '超分 4 倍'
+  );
+  if (upscaleButton) {
+    (upscaleButton.listeners.click || []).forEach((fn) => fn());
+  }
 }
 
 // 第二张模拟 <img> 加载失败（410 的 JSON 也走这条路）。
@@ -1483,6 +1506,7 @@ process.stdout.write(JSON.stringify({
   rendered: rendered,
   clicks: clicks,
   detailClicks: detailClicks,
+  upscaleClicks: upscaleClicks,
   labels: [gallery.favoriteLabel(false), gallery.favoriteLabel(true)],
   toggles: [gallery.toggleFavorite(false), gallery.toggleFavorite(true)],
   // pendingReset 的合并：加载中连点「加载更多」（append + append）必须仍是 append。
@@ -1523,7 +1547,11 @@ def _gallery(images: list[dict[str, Any]], tmp_path: Path) -> dict[str, Any]:
 
 
 def _card(
-    image_id: int, *, favorited: bool = False, in_asset: bool = False
+    image_id: int,
+    *,
+    favorited: bool = False,
+    in_asset: bool = False,
+    upscalable: bool = True,
 ) -> dict[str, Any]:
     url = f"/api/images/{image_id}"
     return {
@@ -1536,6 +1564,8 @@ def _card(
         "model_name": "Anima_base-v1.0",
         "favorited": favorited,
         "in_asset": in_asset,
+        # #72：超分产物是 false（产物没有超分入口）。
+        "upscalable": upscalable,
     }
 
 
@@ -1575,6 +1605,20 @@ def test_gallery_cards_use_the_api_fields_and_one_favorite_toggle(
     # 收藏页不传 onDelete → 每格只有"收藏 / 查看详情"两个按钮，不出现删除。
     assert rendered["buttonsWhenDeleteIsAbsent"] == [2, 2]
     assert rendered["detailOnlyOnRequest"] == [["收藏", "查看详情"], ["取消收藏", "查看详情"]]
+    # #72：普通生成图带超分入口，点一下只报告 id（提交由页面做）。
+    assert rendered["rendered"][0]["upscaleText"] == "超分 4 倍"
+    assert rendered["upscaleClicks"] == ["upscale:7"]
+
+
+@requires_node
+def test_gallery_hides_the_upscale_entry_for_products(tmp_path: Path) -> None:
+    """AC：产物没有超分入口——卡片判据来自服务端的 `upscalable`，前端不自己推导。"""
+
+    rendered = _gallery([_card(7), _card(9, upscalable=False)], tmp_path)
+
+    assert [card["upscalable"] for card in rendered["cards"]] == [True, False]
+    assert [row["upscaleText"] for row in rendered["rendered"]] == ["超分 4 倍", None]
+    assert rendered["upscaleClicks"] == ["upscale:7"]
 
 
 @requires_node
@@ -1811,6 +1855,96 @@ def test_task_result_page_opens_detail_only_for_images_with_an_id(tmp_path: Path
     assert rendered["imgClickCount"] == 2
 
 
+RESULTS_UPSCALE_HARNESS = """
+const [, , resultsUrl, taskJson] = process.argv;
+const { renderImages } = await import(resultsUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    hidden: false,
+    className: '',
+    src: '',
+    alt: '',
+    href: '',
+    type: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag), createTextNode: (text) => ({ text }) };
+const container = makeNode('div');
+const upscaleClicks = [];
+renderImages(JSON.parse(taskJson), container, doc, {
+  onDetail: () => {},
+  onUpscale: (id) => upscaleClicks.push(id),
+});
+
+const rendered = container.children.map((figure) => {
+  const caption = figure.children.find((child) => child.tag === 'figcaption');
+  const upscale = figure.children.find(
+    (child) => child.tag === 'button' && child.textContent === '超分 4 倍'
+  );
+  return {
+    caption: [caption.textContent, ...caption.children.map((child) => child.text ?? '')].join(''),
+    alt: figure.children.find((child) => child.tag === 'img').alt,
+    upscale: upscale !== undefined,
+  };
+});
+
+// 点第一张的超分：结果区只报告 id，提交由页面做。
+const first = container.children[0].children.find(
+  (child) => child.tag === 'button' && child.textContent === '超分 4 倍'
+);
+if (first) {
+  first.listeners.click.forEach((fn) => fn());
+}
+process.stdout.write(JSON.stringify({ rendered, upscaleClicks }));
+"""
+
+
+@requires_node
+def test_result_page_offers_upscale_only_for_upscalable_images(tmp_path: Path) -> None:
+    """#72 AC：结果区只在「可超分」时出现入口；超分产物自己没有第二个入口。"""
+
+    rendered = _run_harness(
+        RESULTS_UPSCALE_HARNESS,
+        RESULTS_JS,
+        tmp_path,
+        json.dumps(_task(_image(0, 11), _image(1, None, blocked=True))),
+    )
+
+    assert [card["upscale"] for card in rendered["rendered"]] == [True, False]
+    assert rendered["upscaleClicks"] == [11]
+
+
+@requires_node
+def test_result_page_labels_the_upscale_product_as_such(tmp_path: Path) -> None:
+    """AC：产物不出现超分入口；结果区把超分任务的那一张说成「超分结果」而不是「第 1 张」。"""
+
+    task = _task(_image(0, 21, upscalable=False))
+    task["kind"] = "upscale"
+    rendered = _run_harness(RESULTS_UPSCALE_HARNESS, RESULTS_JS, tmp_path, json.dumps(task))
+
+    assert rendered["rendered"][0]["upscale"] is False
+    # 下载链接跟在 caption 后面，所以拼接结果带一个分隔符。
+    assert rendered["rendered"][0]["caption"] == "超分结果（4 倍） · "
+    assert rendered["rendered"][0]["alt"] == "超分结果"
+    assert rendered["upscaleClicks"] == []
+
+
 DETAIL_HARNESS = """
 const [, , moduleUrl, galleryUrl, detailJson] = process.argv;
 const detail = await import(moduleUrl);
@@ -1869,6 +2003,7 @@ const els = {
   download: makeNode('a'),
   favorite: makeNode('button'),
   asset: makeNode('button'),
+  upscale: makeNode('button'),
   reuse: makeNode('button'),
   status: makeNode('p'),
 };
@@ -1880,6 +2015,8 @@ const rendered = {
   favoriteText: els.favorite.textContent,
   assetText: els.asset.textContent,
   assetDisabled: els.asset.disabled === true,
+  upscaleText: els.upscale.textContent,
+  upscaleHidden: els.upscale.hidden === true,
   meta: els.meta.children.map((child) => child.textContent),
 };
 
@@ -1910,6 +2047,8 @@ const changed = [];
 const reused = [];
 const assetCalls = [];
 const assetChanged = [];
+const upscaleCalls = [];
+const waitedTasks = [];
 let dialogOpenWhenReused = null;
 const dialog = makeDialog();
 const panel = detail.mountDetailDialog(dialog, {
@@ -1936,12 +2075,22 @@ const panel = detail.mountDetailDialog(dialog, {
     dialogOpenWhenReused = dialog.open;
     reused.push(value);
   },
+  // #72：超分提交与轮询都由页面注入（弹窗自己不 fetch）。
+  upscale: async (id) => {
+    upscaleCalls.push(id);
+    return { task_id: 't1', image_id: null };
+  },
+  waitForTask: async (taskId) => {
+    waitedTasks.push(taskId);
+    return { status: 'completed', images: [{ id: 12 }] };
+  },
 });
 
 await panel.open(7);
 const opened = {
   dialogOpen: dialog.open === true,
-  loadedIds: loadedIds,
+  // 快照而不是引用：后面点超分会再 open 一次产物，直接存数组会被后续操作改掉。
+  loadedIds: loadedIds.slice(),
   src: panel.elements.img.src,
   favoriteText: panel.elements.favorite.textContent,
   assetText: panel.elements.asset.textContent,
@@ -1977,6 +2126,15 @@ const afterAsset = {
 await panel.elements.asset.listeners.click[0]();
 afterAsset.callsAfterSecondClick = assetCalls.length;
 
+// 点超分：提交（幂等由服务端兜底）→ 轮询到终态 → 自动打开产物详情。
+await panel.elements.upscale.listeners.click[0]();
+const afterUpscale = {
+  calls: upscaleCalls,
+  waited: waitedTasks,
+  loadedIds: loadedIds.slice(),
+  status: panel.elements.status.textContent,
+};
+
 // 点复用：先关弹窗，再把详情交给页面（页面负责切高级模式 + 回填 + 提示）。
 panel.elements.reuse.listeners.click[0]();
 const afterReuse = { dialogOpen: dialogOpenWhenReused, seeds: reused.map((v) => v.seed) };
@@ -2001,9 +2159,36 @@ const failed = {
   favoriteHidden: errorPanel.elements.favorite.hidden === true,
   assetHidden: errorPanel.elements.asset.hidden === true,
   downloadHidden: errorPanel.elements.download.hidden === true,
+  upscaleHidden: errorPanel.elements.upscale.hidden === true,
 };
 
-// 7) 地址栏里的 ?reuse=：只认正整数图片 id。
+// 7) 已有产物的源图：按钮变成「查看超分产物」，点它打开产物而不是再提交一次。
+const productDialog = makeDialog();
+const productIds = [];
+const productSubmits = [];
+const productPanel = detail.mountDetailDialog(productDialog, {
+  doc: doc,
+  loadDetail: async (id) => {
+    productIds.push(id);
+    return Object.assign({}, payload, { upscale_image_id: 9 });
+  },
+  setFavorite: async () => Object.assign({}, payload, { favorited: true }),
+  onReuse: () => {},
+  upscale: async (id) => {
+    productSubmits.push(id);
+    return { task_id: null, image_id: 9 };
+  },
+  waitForTask: async () => ({ status: 'completed', images: [] }),
+});
+await productPanel.open(7);
+const withProduct = {
+  text: productPanel.elements.upscale.textContent,
+  hidden: productPanel.elements.upscale.hidden === true,
+};
+await productPanel.elements.upscale.listeners.click[0]();
+const afterProductClick = { ids: productIds, submits: productSubmits };
+
+// 8) 地址栏里的 ?reuse=：只认正整数图片 id。
 const reuseIds = [
   detail.reuseImageId('?reuse=7'),
   detail.reuseImageId('?task=abc&reuse=12'),
@@ -2023,8 +2208,11 @@ process.stdout.write(JSON.stringify({
   afterImageError: afterImageError,
   afterFavorite: afterFavorite,
   afterAsset: afterAsset,
+  afterUpscale: afterUpscale,
   afterReuse: afterReuse,
   failed: failed,
+  withProduct: withProduct,
+  afterProductClick: afterProductClick,
   reuseIds: reuseIds,
 }));
 """
@@ -2051,6 +2239,9 @@ def _detail_payload() -> dict[str, Any]:
         "denoise": 0.75,
         "seed": 42,
         "mode": "advanced",
+        # #72：普通生成图能超分，且还没有产物。
+        "upscalable": True,
+        "upscale_image_id": None,
     }
 
 
@@ -2191,6 +2382,7 @@ def test_detail_load_failure_hides_the_actions_that_would_410(tmp_path: Path) ->
         "favoriteHidden": True,
         "assetHidden": True,
         "downloadHidden": True,
+        "upscaleHidden": True,
     }
 
 
@@ -2199,6 +2391,153 @@ def test_reuse_query_only_accepts_a_positive_image_id(tmp_path: Path) -> None:
     """空间页回主页复用参数走 `?reuse=<id>`：只认正整数，别把垃圾参数当图片 id。"""
 
     assert _detail(None, tmp_path)["reuseIds"] == [7, 12, None, None, None, None]
+
+
+@requires_node
+def test_detail_offers_upscale_and_opens_the_new_image(tmp_path: Path) -> None:
+    """AC：详情弹层是超分入口之一；排队的任务由页面注入的轮询跑完，再打开产物。"""
+
+    rendered = _detail(None, tmp_path)
+
+    assert rendered["rendered"]["upscaleText"] == "超分 4 倍"
+    assert rendered["rendered"]["upscaleHidden"] is False
+    assert rendered["afterUpscale"] == {
+        "calls": [7],
+        "waited": ["t1"],
+        "loadedIds": [7, 12],
+        # 打开产物后 status 由 open() 清空（详情本身就是结果，不需要再挂一行提示）。
+        "status": "",
+    }
+
+
+@requires_node
+def test_detail_hides_upscale_for_the_product_itself(tmp_path: Path) -> None:
+    """AC：产物没有超分入口——详情是五处入口里最后一道，也要守住。"""
+
+    payload = dict(_detail_payload(), upscalable=False, upscale_image_id=None)
+    rendered = _detail(payload, tmp_path)
+
+    assert rendered["rendered"]["upscaleHidden"] is True
+
+
+@requires_node
+def test_detail_links_to_the_existing_product_instead_of_running_again(tmp_path: Path) -> None:
+    """AC：详情返回已有产物 id；按钮变成「查看超分产物」，点了不再提交一次（幂等）。"""
+
+    rendered = _detail(None, tmp_path)
+
+    assert rendered["withProduct"] == {"text": "查看超分产物", "hidden": False}
+    assert rendered["afterProductClick"] == {"ids": [7, 9], "submits": []}
+
+
+UPSCALE_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const upscale = await import(moduleUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    textContent: '',
+    className: '',
+    type: '',
+    hidden: false,
+    listeners: {},
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const clicks = [];
+const button = upscale.upscaleButton(doc, 7, (id) => clicks.push(id));
+button.listeners.click.forEach((fn) => fn());
+
+process.stdout.write(JSON.stringify({
+  canUpscale: [
+    upscale.canUpscale({ id: 7, upscalable: true }),
+    upscale.canUpscale({ id: 9, upscalable: false }),
+    upscale.canUpscale({ id: null, upscalable: true }),
+    upscale.canUpscale({ id: 7, upscalable: true, blocked: true }),
+    upscale.canUpscale({ id: 7 }),
+    upscale.canUpscale(null),
+  ],
+  button: {
+    text: button.textContent,
+    className: button.className,
+    type: button.type,
+    clicks,
+  },
+  submitted: [
+    upscale.upscaleSubmittedText({ task_id: 't1', image_id: null }),
+    upscale.upscaleSubmittedText({ task_id: null, image_id: 21 }),
+  ],
+  hasProduct: [
+    upscale.hasProduct({ task_id: 't1', image_id: null }),
+    upscale.hasProduct({ task_id: null, image_id: 21 }),
+    upscale.hasProduct(null),
+  ],
+  labels: [
+    upscale.upscaleButtonLabel({ upscale_image_id: null }),
+    upscale.upscaleButtonLabel({ upscale_image_id: 9 }),
+    upscale.upscaleButtonLabel(null),
+  ],
+  done: [
+    upscale.upscaleDoneText({ status: 'completed', images: [{ id: 21 }] }),
+    upscale.upscaleDoneText({
+      status: 'failed',
+      error: { code: 'E_COMFY_DOWN', message: '连不上图像生成服务' },
+    }),
+  ],
+}));
+"""
+
+
+@requires_node
+def test_upscale_entry_judgement_and_copy_live_in_one_module(tmp_path: Path) -> None:
+    """#72：五处入口共用同一份判定与按钮；产物 / 命中图 / 没有 id 的图都不给入口。"""
+
+    if not UPSCALE_JS.is_file():
+        pytest.fail("超分入口应当在可测模块 static/js/upscale.js 里（#72）")
+    rendered = _run_harness(UPSCALE_HARNESS, UPSCALE_JS, tmp_path)
+
+    assert rendered["canUpscale"] == [True, False, False, False, False, False]
+    assert rendered["button"] == {
+        "text": "超分 4 倍",
+        "className": "btn",
+        "type": "button",
+        "clicks": [7],
+    }
+    assert rendered["submitted"] == [
+        "已提交超分任务，正在排队…",
+        "这张图已经超分过了（图片 #21），不会重复跑。",
+    ]
+    # 「已有产物」的判定与按钮文案也只有这一份（三处入口不再各抄一段 `!== null`）。
+    assert rendered["hasProduct"] == [False, True, False]
+    assert rendered["labels"] == ["超分 4 倍", "查看超分产物", "超分 4 倍"]
+    # 完成文案要说清"新图是另一张"以及下载是原尺寸；失败文案带稳定错误码。
+    assert "新图 #21" in rendered["done"][0]
+    assert "4 倍" in rendered["done"][0]
+    assert rendered["done"][1] == "超分失败：E_COMFY_DOWN — 连不上图像生成服务"
+
+
+def test_both_user_pages_wire_the_upscale_entry() -> None:
+    """AC：结果区 / 历史 / 收藏 / 详情都能发起超分——页面把提交与轮询都接到同一份实现。"""
+
+    for page in (INDEX_HTML, SPACE_HTML):
+        text = page.read_text(encoding="utf-8")
+        assert "/js/upscale.js" in text, page.name
+        assert "upscaleImage" in text, page.name
+        # 详情弹窗自己不认识 HTTP：提交与轮询由页面注入。
+        assert "upscale: upscaleImage" in text, page.name
+        assert "waitForTask" in text, page.name
+        # 卡片 / 结果区的入口由模块挂，页面只提供回调。
+        assert "onUpscale" in text, page.name
+    # #71 的三个分区（历史 / 收藏 / 资产）共用 galleryActions，所以资产面板也自动带超分入口；
+    # 这里守住"不是只给历史和收藏单独挂了一份"。
+    space = SPACE_HTML.read_text(encoding="utf-8")
+    assert "function galleryActions(state)" in space
+    assert "renderGallery(state.images, state.el, galleryActions(state))" in space
 
 
 def test_space_page_opens_the_shared_detail_dialog_from_history_and_favorites() -> None:

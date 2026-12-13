@@ -21,6 +21,10 @@
 `POST /api/account/delete`，也不经过这里。
 
 命中审核的图**没有行、没有 id**（AGENTS §6），所以根本走不到这里：任何 id 都只会 404。
+
+#72 起还提供 `POST /api/images/{id}/upscale`：4 倍超分，产物是一张**新图**（ADR-0008）。
+它只是把任务排进既有的队列（提交即返回 `task_id`）；已经超分过就返回已有产物 id，不重复跑。
+来源图过期 410、别人 / 不存在 404、产物自己不能再超分 400、冻结账号 403（依赖层）。
 """
 
 from __future__ import annotations
@@ -44,8 +48,9 @@ from app.models.api import (
     ImageDetailResponse,
     ImageFavoriteResponse,
     ImageListResponse,
+    UpscaleResponse,
 )
-from app.services.images import ImageGone, ImageNotFound
+from app.services.images import ImageGone, ImageNotFound, UpscaleNotAllowed
 
 logger = logging.getLogger("drawrtai")
 
@@ -152,6 +157,48 @@ def get_image_detail(
     except ImageGone as exc:
         raise image_gone(image_id) from exc
     return ImageDetailResponse(image=image_detail_info(detail))
+
+
+@router.post(
+    "/images/{image_id}/upscale",
+    response_model=UpscaleResponse,
+    status_code=202,
+    summary="4 倍超分（需要登录，#72）",
+)
+def upscale_image(
+    image_id: int, request: Request, account: ActiveAccountDep
+) -> UpscaleResponse:
+    """把这张图放大 4 倍，产物是一张新图（ADR-0008）。
+
+    - 202 + `task_id`：已经排进队列，用 `/api/tasks/{id}` 轮询；
+    - 202 + `image_id`：之前就超分过，直接给已有产物 id（**不重复跑**）；
+    - 404：不是你的图 / 不存在；410：源图已过期；400：这张图本身就是超分产物；
+    - 429：队列满（与出图同一条口径）；冻结账号 403 由 `ActiveAccountDep` 挡下。
+    """
+
+    runtime = get_runtime(request)
+    try:
+        submitted = runtime.tasks.submit_upscale(image_id, owner_id=account.id)
+    except ImageNotFound as exc:
+        raise image_not_found(image_id) from exc
+    except ImageGone as exc:
+        raise image_gone(image_id) from exc
+    except UpscaleNotAllowed as exc:
+        raise ApiError(
+            ErrorCode.E_BAD_REQUEST,
+            "这张图是超分产物，不能再次超分",
+            detail={"image_id": image_id},
+        ) from exc
+    if submitted.image_id is not None:
+        return UpscaleResponse(image_id=submitted.image_id)
+    task = submitted.task
+    assert task is not None
+    queue = runtime.tasks.queue_status(task)
+    return UpscaleResponse(
+        task_id=task.id,
+        queue_position=queue.position,
+        estimated_wait_s=queue.estimated_wait_s,
+    )
 
 
 @router.get("/images/{image_id}", summary="取展示图（WEBP，需要登录）")

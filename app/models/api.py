@@ -32,6 +32,17 @@ class TaskStatus(StrEnum):
     BLOCKED = "blocked"
 
 
+class TaskKind(StrEnum):
+    """任务种类（#72）：出图，或对一张已落地的图做 4 倍超分。
+
+    超分走同一个队列、同一个 worker（ADR-0008 决定 5），但**在判定解析之前**就分流：
+    超分模板里没有 Nudenet 节点，走生成那条路会被"判定缺失 = 拒绝"误杀（ADR-0002 决定 6）。
+    """
+
+    NORMAL = "normal"
+    UPSCALE = "upscale"
+
+
 class GenerateRequest(BaseModel):
     """一次生成请求。任务与批次 1:1：`count` 张图由一次 ComfyUI 调用出完。"""
 
@@ -103,6 +114,10 @@ class ImageInfo(BaseModel):
         description="下载图 URL（相对路径，PNG 原件）；`blocked=true` 时为 null",
     )
     blocked: bool = Field(default=False, description="是否被审核拦截")
+    upscalable: bool = Field(
+        default=False,
+        description="能否发起 4 倍超分（#72）：有 id 且是普通生成图；超分产物本身不可再超分",
+    )
 
 
 class ImageCardInfo(BaseModel):
@@ -124,6 +139,10 @@ class ImageCardInfo(BaseModel):
     width: int = Field(description="宽（像素）")
     height: int = Field(description="高（像素）")
     model_name: str = Field(description="出图模型名")
+    upscalable: bool = Field(
+        default=False,
+        description="能否发起 4 倍超分（#72）；超分产物为 false（产物没有超分入口）",
+    )
 
 
 class ImageListResponse(BaseModel):
@@ -187,12 +206,38 @@ class ImageDetailInfo(BaseModel):
     denoise: float = Field(description="降噪")
     seed: int = Field(description="种子（「复用参数」保留原值）")
     mode: Literal["normal", "advanced"] = Field(description="生成时的模式")
+    upscalable: bool = Field(
+        description="能否发起 4 倍超分（#72）：只有普通生成图可以，超分产物永远不可以"
+    )
+    upscale_image_id: int | None = Field(
+        default=None,
+        description="已有的超分产物 id（图片 id）；还没超分过则为 null",
+    )
 
 
 class ImageDetailResponse(BaseModel):
     """单张图片详情；与收藏开关的 `{"image": ...}` 同一层包装。"""
 
     image: ImageDetailInfo
+
+
+class UpscaleResponse(BaseModel):
+    """一次超分请求的结果（#72，`POST /api/images/{id}/upscale`，202）。
+
+    `task_id` 与 `image_id` 恰好只有一个非空：
+
+    - `task_id` 非空 → 已经排进队列，用既有的 `/api/tasks/{id}` 轮询（`kind=upscale`）；
+    - `image_id` 非空 → 这张源图之前就超分过，直接返回已有产物 id，**不重复跑**（ADR-0008 决定 3）。
+
+    `queue_position` / `estimated_wait_s` 与提交出图同源（新任务才有意义，已有产物时为 0）。
+    """
+
+    task_id: str | None = Field(default=None, description="新排的超分任务号；返回已有产物时为 null")
+    image_id: int | None = Field(
+        default=None, description="已有超分产物的图片 id；排了新任务时为 null"
+    )
+    queue_position: int = Field(default=0, description="前方还有多少个排队中的任务")
+    estimated_wait_s: int = Field(default=0, description="预计还要等多少秒（粗略）")
 
 
 class ImageFavoriteResponse(BaseModel):
@@ -246,6 +291,10 @@ class TaskResponse(BaseModel):
 
     task_id: str
     status: TaskStatus
+    kind: TaskKind = Field(
+        default=TaskKind.NORMAL,
+        description="任务种类（#72）：normal = 出图，upscale = 4 倍超分",
+    )
     queue_position: int
     estimated_wait_s: int = Field(
         default=0, description="预计还要等多少秒（粗略）；completed / failed / blocked 为 0"

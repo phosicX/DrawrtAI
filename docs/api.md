@@ -87,9 +87,12 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 - 位置与等待来自**同一次加锁采样**，两个数字不会来自两个瞬间。但两者量的不是一回事：
   正在生成的那张不占「前方」名额、却占时间，所以队首任务完全可能是「前方 0 个任务，约 12 秒」
   ——排队的人一个都没有，但 worker 还在忙别人的图。
-- `estimated_wait_s` 是**粗略值**：按 `WAIT_PER_IMAGE_S` 累加，冷启动（多 5–15s）或更重的参数会让它
-  偏离。估算被跑穿时给 0——**生成中**那张自然如此，**排在它后面的排队任务**也一样（前一张还没好，
-  "还要等多久"无从得知）。0 的意思是"按估算早该好了"，不是"立刻完成"；页面在两种状态下都不报秒数。
+- `estimated_wait_s` 是**粗略值**：按任务种类分别累加（#72）——出图按 `WAIT_PER_IMAGE_S`
+  （默认 15s/张）× 图数，超分按 `WAIT_PER_UPSCALE_S`（默认 10s，1024→4096 实测值，一次只有一张）。
+  不区分种类的话，10s 的超分会被报成 15s×N 的出图任务（ADR-0008 后果）。冷启动（多 5–15s）或更重的
+  参数会让它偏离。估算被跑穿时给 0——**生成中**那张自然如此，**排在它后面的排队任务**也一样
+  （前一张还没好，"还要等多久"无从得知）。0 的意思是"按估算早该好了"，不是"立刻完成"；页面在
+  两种状态下都不报秒数。
 
 ## 3. 端点
 
@@ -254,6 +257,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 {
   "task_id": "5f0c...",
   "status": "completed",
+  "kind": "normal",
   "queue_position": 0,
   "estimated_wait_s": 0,
   "created_at": "2026-12-06T06:30:59Z",
@@ -268,7 +272,8 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
       "ordinal": 0,
       "url": "/api/images/128",
       "download_url": "/api/images/128/download",
-      "blocked": false
+      "blocked": false,
+      "upscalable": true
     }
   ],
   "error": null
@@ -276,6 +281,8 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 ```
 
 - 未登录 / 会话过期 → `401 E_AUTH_REQUIRED`。
+- `kind`（#72）：`normal` = 出图任务，`upscale` = 4 倍超分任务（见 §5.5）。超分任务同样走本端点，
+  `images` 里只有一张（产物），页面按 `kind` 把它说成「超分结果」而不是「第 1 张」。
 - `queue_position` / `estimated_wait_s`：语义见 §2.1；终态时两者都是 0。
 - 失败时 `error = {"code": "...", "message": "..."}`，任务不会 500。
 - 未知任务号，**以及别人的任务号** → 同一种 `400 E_BAD_REQUEST`：不靠状态码区分"这个号存不存在"
@@ -292,6 +299,8 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
   - `ordinal`：该任务内的原始序号（0 起）。命中图不交付，但它的序号仍然占位。
   - `url` / `download_url`：按 `id` 拼出来的取图地址；命中图 `url` 指向 `/censored.jpg`、
     `download_url` 为 `null`。
+  - `upscalable`（#72）：能不能对这张图发起 4 倍超分；命中图为 `false`，超分产物也是 `false`
+    （ADR-0008 决定 4：产物没有超分入口）。页面据此决定「超分 4 倍」按钮的显隐，不自己推导。
   - 页面按 **`(ordinal, id)`** 全序渲染：一批 4 张、其中 1 张被拦时，每条结果也能唯一对上一个位置。
 - 命中审核的图不落库、不落盘（§6），也没有 id；拿任务号拼 v0.1 的旧取图路由只会得到 404
   （那两条路由已随本版删除）。
@@ -327,6 +336,10 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - 通过 L2 的每张图 = `image` 表一行 + 两个文件：原件 `var/images/<id>.png`（下载图，也是
   ComfyUI 给的字节）与展示图 `var/cache/<id>.webp`（落库时从原件转码，缓存缺失/损坏时按需重建）。
   派生文件与原件分开放，是为了让「命中图不落盘」的断言始终只盯 `var/images/`。
+- **展示图长边不超过 2048**（#72）：普通出图本来就 ≤1536，不受影响；超分产物的原件是 4096，
+  展示面不该背这个量，所以 `var/cache/` 里那一份会被缩到长边 2048，下载仍是原件
+  （`GET /api/images/{id}/download`）。判据写成"长边"而不是"只有 upscale 才缩"，
+  是为了不让展示图的规格取决于这张图是怎么来的。
 - **行与文件同生共死**：worker 先入库拿到 id 再按 id 落盘；落盘失败就回滚行并删掉已写的文件。
   一批里任何一张取回失败或判定不可信，整批都不留行与文件（ADR-0002 的 fail-closed）。
   展示图是派生物：转码失败只降级成一条 warning，不把一次成功的生成变成错误。
@@ -378,7 +391,8 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
       "in_asset": false,
       "width": 1024,
       "height": 1024,
-      "model_name": "Anima_base-v1.0"
+      "model_name": "Anima_base-v1.0",
+      "upscalable": true
     }
   ],
   "next_cursor": 97
@@ -388,8 +402,9 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - **最新在前**：按图片 id 倒序（id 随入库递增），`before` 翻页不重不漏。
 - `next_cursor` 是本页最后一条的 id；`null` 表示没有更多。
 - 卡片字段与 §3.3 的 `images[]` 同源（`url` / `download_url` 由 id 拼），另外带上 `created_at`、
-  尺寸、模型名、`favorited` 与 `in_asset`（这张图是否在资产里，§5.1），页面据此渲染历史/收藏
-  与「加入资产」按钮状态，不自己拼取图地址。
+  尺寸、模型名、`favorited`、`in_asset`（这张图是否在资产里，§5.1）与 `upscalable`（#72），
+  页面据此渲染历史/收藏与「加入资产」按钮状态，不自己拼取图地址。
+  `upscalable` 与 §3.4 同义：超分产物的卡片也是 `false`（没有第二个超分入口）。
 - 卡片**不含**提示词与采样参数：详情与「复用参数」见 §3.6.5（#52）。
 - **历史只列"现在还能看"的图**：未收藏、未入资产且超过保留期的行是墓碑（§3.6），列出来只会是 410，
   所以不进列表；收藏图**永不因保留期过期**，`favorited=true` 的一直在；已入资产的图同理
@@ -436,7 +451,9 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
     "scheduler": "normal",
     "denoise": 1.0,
     "seed": 123456789,
-    "mode": "normal"
+    "mode": "normal",
+    "upscalable": true,
+    "upscale_image_id": null
   }
 }
 ```
@@ -446,14 +463,18 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - `prompt` / `negative_prompt` 是**用户可见的那份**：普通模式是改写产物，高级模式是用户原文；
   **不含**服务端强制负向词（`MANDATORY_NEGATIVES` 只在生成时拼进发送串），所以详情里拿不到那七个词。
 - `model` 是提交时的模型 key（回填模型下拉框用），`model_name` 是展示名；两者当前同值、语义不同。
-- `url` / `download_url` 与 §3.3 / §3.6.3 同源，不另拼一套：「放大图」直接用 `url`（展示图原尺寸，
-  **不额外生成大图、不加分辨率参数**），「查看原图」打开 `download_url`（PNG 原件）。
+- `url` / `download_url` 与 §3.3 / §3.6.3 同源，不另拼一套：「放大图」直接用 `url`（**展示图**，
+  尺寸见 §3.6.1：普通图是原尺寸，超分产物长边被缩到 2048），「查看原图」打开 `download_url`
+  （PNG 原件；超分产物就是 4096 那张）。
 - 归属与过期判定与 §3.5 一致：未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；冻结账号**可以读**
   （ADR-0006 §6 只拦写）；没有这个 id、或不是你的 → `404 E_NOT_FOUND`（同形，防枚举）；
   未收藏、未入资产且已过保留期 → `410 E_IMAGE_GONE`；行还在但原件被清理 / 手工删掉 → 同样 `410`；
   墓碑期满硬删之后 → `404`。详情不转码，所以不会出现 §3.5 的 `503`。
 - `in_asset` 表示这张图现在在资产里（§5.1），详情弹窗据此显示「已在资产」而不是「加入资产」。
 - 命中审核的图没有行、也没有 id（§6），所以按 id 取详情永远 404；任务结果页也不会给它入口。
+- `upscalable` / `upscale_image_id`（#72）：前者表示能不能对这张图发起超分（超分产物为 `false`），
+  后者是**已经存在的产物 id**（还没超分过为 `null`）。有产物时页面的主要动作从「超分 4 倍」变成
+  「查看超分产物」，不再提交一次（服务端幂等兜底见 §5.5）。
 
 ### 3.7 `GET /api/queue` — 队列概览（需要登录）
 
@@ -632,6 +653,9 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
   `nudenet_verdict`（JSON 字符串数组，schema `drawrtai.nudenet.verdict/1`），保存节点带 `images`
 - `GET /view?filename=&subfolder=&type=`：图片字节
 - `GET /system_stats`：健康检查探测
+- `POST /upload/image`（#72）：multipart，字段 `image` + `overwrite=true` + `type=input` →
+  `{"name": "...", "subfolder": "", "type": "input"}`。**超分是唯一"后端把图推给 ComfyUI"的方向**：
+  它的输入必须位于 ComfyUI 的 input 目录，而后端的图在 `var/images/` 里。详见 §4.2。
 
 判定字段形状见 issue #1。L2 只认这条结构化 verdict，判读实现在 `app/services/review.py`：
 
@@ -663,10 +687,24 @@ ComfyUI 侧留下的东西：
 删不掉时任务仍 `completed`、取图仍 `200`。真机冒烟（`@pytest.mark.gpu`）只断言 history 被删——
 输出文件能不能删取决于运行环境对该目录的写权限，那属于"清理降级"的合法分支（ADR-0005）。
 
-## 5. v0.3 端点（§5.1 已落地，其余为占位）
+### 4.2 超分的输入文件（#72，ADR-0008 决定 1）
+
+超分上传的源图落在 ComfyUI 的 input 目录，文件名固定为 `drawrtai_up_<image_id>.png` 且带
+`overwrite=true`：
+
+- **每张源图最多一个文件**——不固定文件名 + 不覆盖的话，ComfyUI 会为避让同名文件加 ` (1)` 后缀，
+  超分几次就堆几份。固定名 + 覆盖把残留量钉在"被超分过的源图数"这个上界上。
+- 后端按 `/upload/image` **响应里**的 `name` 去填 `LoadImage`，而不是拿请求里的名字当事实：
+  覆盖是 ComfyUI 的行为，不是我们的假设。
+- **v0.3 不自动清理 input 目录**（ADR-0008 决定 1）：跨机部署时后端删不掉它；同机部署也只在
+  运维手动清时才会少。这是已知代价，不是 bug。清理方法就是按 glob 删
+  `<ComfyUI 的 --input-directory>/drawrtai_up_*.png`；那个目录只在 ComfyUI 那台机器上存在，
+  所以不做成配置项（`COMFY_OUTPUT_DIR` 那套自动清理对它不适用）。
+
+## 5. v0.3 端点（§5.1 / §5.5 已落地，其余为占位）
 
 本节立"**有哪些端点、谁能用、成功与主要失败状态码**"；行为与字段细节由各功能票补进来：
-资产 #71（已补，§5.1）、超分 #72、投稿 #73、审批与公开列表 #74、公开面完整化 #75。
+资产 #71（已补，§5.1）、超分 #72（已补，§5.5）、投稿 #73、审批与公开列表 #74、公开面完整化 #75。
 后续实现落地时把细节补进对应小节，**路径与权限不许变**（变了就是契约变更，要走 PR）。
 
 角色：`游客` = 不登录；`本人` = 登录且是资源属主；`管理员` = `role='admin'`。
@@ -760,5 +798,49 @@ ComfyUI 侧留下的东西：
 
 | 方法 | 路径 | 权限 | 成功 | 主要错误 |
 |---|---|---|---|---|
-| POST | `/api/images/{id}/upscale` | 本人 | `202`（返回 `task_id`；已有产物则直接返回那个产物 id，不重复跑） | `404 E_NOT_FOUND`、`410 E_IMAGE_GONE`（源图过期）、`429 E_QUEUE_FULL` |
+| POST | `/api/images/{id}/upscale` | 本人 | `202`（返回 `task_id`；已有产物则直接返回那个产物 id，不重复跑） | `400 E_BAD_REQUEST`（这张图本身就是超分产物）、`403 E_ACCOUNT_FROZEN`（冻结账号）、`404 E_NOT_FOUND`（别人的 / 不存在）、`410 E_IMAGE_GONE`（源图过期或原件没了）、`429 E_QUEUE_FULL` |
 | GET | `/api/images/{id}/detail` | 本人 | `200`（**新增** `upscalable`、`upscale_image_id` 两个字段） | `404 E_NOT_FOUND` |
+
+`POST /api/images/{id}/upscale`（无请求体）把一张**已落地**的图放大 4 倍。产物是一张**新图**：
+新 `image` 行、`kind=upscale`、`parent_image_id` 指向源图（ADR-0008）。它不覆盖源图，也不返回
+一张"临时放大图"。
+
+```json
+{
+  "task_id": "9d1e...",
+  "image_id": null,
+  "queue_position": 1,
+  "estimated_wait_s": 10
+}
+```
+
+- `task_id` 与 `image_id` **恰好只有一个非空**：前者是排进队列的新任务（用 §3.4 轮询，
+  `kind="upscale"`）；后者表示这张源图之前就超分过，直接给出已有产物 id，**不重复跑**
+  （同样的输入、同样的模型，白占 10s 队列）。两次请求之间同一张源图的超分任务还在排队 / 在跑时，
+  也返回**同一个** `task_id`，不会排第二个任务；落库那一步还有 `parent_image_id` 的唯一索引兜底。
+- `queue_position` / `estimated_wait_s` 与 §3.3 同源（新任务才有意义；返回已有产物时都是 0）。
+  超分按 `WAIT_PER_UPSCALE_S` 估时（§2.1）。
+- 产物**不可再超分**：它自己是 `kind=upscale`，`POST` 到它会得到 `400 E_BAD_REQUEST`
+  （"这张图是超分产物，不能再次超分"）；详情里 `upscalable=false`，页面也不给入口。
+- 源图过期（未收藏且满保留期 `/ 原件已被清理`）→ `410 E_IMAGE_GONE`；别人 / 不存在的图 →
+  `404 E_NOT_FOUND`（同形，防枚举）；队列满 → `429 E_QUEUE_FULL`；冻结账号 → `403 E_ACCOUNT_FROZEN`
+  （超分是生成类写操作，ADR-0006 §6）；游客 → `401 E_AUTH_REQUIRED`。
+- 队列里的失败一律映射成 `E_COMFY_DOWN`（连不上 / 超时 / 上传接口不可用）；源图在排队期间过期
+  的任务失败码是 `E_IMAGE_GONE`（任务的 `error.code`，HTTP 仍是 200 的任务响应）。
+- **超分不重新过 L2**：输入是已经过 L2 的源图，RealESRGAN 只放大、不补语义；派生图继承源图的
+  审核结论，追溯链是 `image.parent_image_id`（ADR-0008 决定 6 / ADR-0002 2026-12-13 修订）。
+  超分工作流里没有 Nudenet 节点，任务在**判定解析之前**就分流，绝不会被"判定缺失 = 拒绝"误杀。
+- **展示与下载分开**（AC）：展示图（`GET /api/images/{id}`）是长边 2048 的 WEBP；
+  下载（`GET /api/images/{id}/download`）给原件 PNG——源图 1024 时就是 4096 的那张。
+  产物的元数据（模型、正负提示词、采样参数、种子、mode）从源图抄一份，尺寸取**真实像素**；
+  属主同源图，保留期从产物自己的 `created_at` 起算，所以它可以收藏、进资产、投稿。
+- 产物被删除（§3.6.2）后名额自然释放：再请求一次会重新跑，并复用同一个 ComfyUI 输入文件名
+  （见 §4.2）。
+- 产物**按自己的保留期**过期（未收藏**且未入资产**、满保留期）后，也不再算"已有产物"：详情里的
+  `upscale_image_id` 回到 `null`，再请求一次会重新跑，并**原地重写**那一行（唯一索引不允许同一
+  源图两行，行 id 不变）；这样"收藏源图、产物过期"不会被一行墓碑卡到墓碑期满。
+
+入口（UI 层，字段同上）：文生图结果区、历史、收藏、资产面板、详情弹层都读 `upscalable` 决定
+是否显示「超分 4 倍」；产物、命中图、没有 id 的图都不显示。判据与按钮只有一份实现
+（`static/js/upscale.js` 的 `canUpscale` / `upscaleButton`），资产面板经 #71 的 `galleryActions`
+复用同一份。

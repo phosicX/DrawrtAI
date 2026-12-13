@@ -1,6 +1,9 @@
 """ComfyUI HTTP 客户端：只与一个实例对话，地址由配置注入（ADR-0001）。
 
 这一层只做协议翻译：把 httpx 的异常收敛成 `ComfyFailure`，让上层能给出稳定的错误码。
+
+v0.3 起多一个方向：`upload_image` 把图片**推给** ComfyUI（超分需要源图在它的 input 目录里，
+ADR-0008 决定 1）；出图仍然是"ComfyUI 把图推给后端"。
 """
 
 from __future__ import annotations
@@ -83,6 +86,29 @@ class ComfyClient:
         if not isinstance(prompt_id, str) or not prompt_id:
             raise ComfyFailure("bad_response", "ComfyUI /prompt 响应缺少 prompt_id")
         return prompt_id
+
+    def upload_image(self, data: bytes, *, filename: str) -> str:
+        """把一张图送进 ComfyUI 的 input 目录，返回它对 `LoadImage` 可见的文件名（#72）。
+
+        `filename` 固定（`drawrtai_up_<image_id>.png`）且带 `overwrite=true`：ComfyUI 只在
+        没有 overwrite 时才会为了避让同名文件而加 ` (1)` 后缀，那样每超分一次就多留一份残渣。
+        这里仍然用响应的 `name` 而不是请求里的名字去填 `LoadImage`——覆盖是 ComfyUI 的行为，
+        不是我们的假设（ADR-0008 决定 1：远端后端删不掉这个文件，只能保证"有界"）。
+        """
+
+        response = self._request(
+            "POST",
+            "/upload/image",
+            timeout=self._request_timeout_s,
+            files={"image": (filename, data, "image/png")},
+            data={"overwrite": "true", "type": "input"},
+        )
+        if response.status_code != 200:
+            raise ComfyFailure("http", f"ComfyUI /upload/image 返回 HTTP {response.status_code}")
+        name = self._json(response).get("name")
+        if not isinstance(name, str) or not name:
+            raise ComfyFailure("bad_response", "ComfyUI /upload/image 响应缺少 name")
+        return name
 
     def history(self, prompt_id: str) -> dict[str, Any] | None:
         """取 `prompt_id` 的执行结果；尚未完成时返回 None（ComfyUI 回空对象）。"""

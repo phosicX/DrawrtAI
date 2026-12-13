@@ -9,6 +9,7 @@
 
 import { assetButtonLabel, canAddToAsset } from './asset.js';
 import { formatTime } from './format.js';
+import { canUpscale, upscaleButton } from './upscale.js';
 
 /** 收藏开关的唯一判定：点一下之后应该是什么状态（不是"取反按钮文案"）。 */
 export function toggleFavorite(favorited) {
@@ -85,6 +86,8 @@ export function cardView(image) {
     favoriteLabel: favoriteLabel(image.favorited === true),
     inAsset: inAsset,
     assetLabel: assetButtonLabel(inAsset),
+    // #72：服务端按 kind 算好的判据；超分产物是 false，所以卡片上没有第二个超分入口。
+    upscalable: image.upscalable === true,
   };
 }
 
@@ -126,11 +129,12 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
     let asset = null;
     let removeAsset = null;
     let detail = null;
+    let upscale = null;
     img.addEventListener('error', function () {
       img.hidden = true;
       notice.hidden = false;
-      // 取不到的图也不该留一个会 410 的下载 / 收藏 / 资产 / 详情入口。
-      [download, favorite, asset, removeAsset, detail].forEach(function (element) {
+      // 取不到的图也不该留一个会 410 的下载 / 收藏 / 资产 / 详情 / 超分入口。
+      [download, favorite, asset, removeAsset, detail, upscale].forEach(function (element) {
         if (element) {
           element.hidden = true;
         }
@@ -198,6 +202,11 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
         actions.onDelete(view.id);
       });
       figure.appendChild(remove);
+    }
+    // 超分入口（#72）：与详情入口同一份判定；产物（upscalable=false）不出现。
+    if (actions.onUpscale && canUpscale(view)) {
+      upscale = upscaleButton(doc, view.id, actions.onUpscale);
+      figure.appendChild(upscale);
     }
     container.appendChild(figure);
   });

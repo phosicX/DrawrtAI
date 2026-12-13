@@ -19,7 +19,16 @@ from tests.fake_comfy import (
 
 
 def _workflow(batch_size: int = 1) -> dict[str, Any]:
-    return {"5": {"class_type": "EmptyLatentImage", "inputs": {"batch_size": batch_size}}}
+    """最小的出图工作流：真机只会为**跑过的节点**写 outputs，所以审核 / 保存节点也要在里面。
+
+    超分模板没有 `ApplyNudenet`（#72）——假服务因此对那种执行不产出判定字段，见 fake_comfy.py。
+    """
+
+    return {
+        "5": {"class_type": "EmptyLatentImage", "inputs": {"batch_size": batch_size}},
+        "9": {"class_type": "ApplyNudenet", "inputs": {}},
+        "11": {"class_type": "SaveImageAdvanced", "inputs": {}},
+    }
 
 
 def _submit(server: FakeComfyServer, workflow: dict[str, Any] | None = None) -> str:

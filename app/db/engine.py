@@ -2,7 +2,7 @@
 
 三条硬约束，都在这里落地：
 
-1. **应用不建表**：`Database.start()` 只做"连得上 + 四张表在 + 结构与模型一致（列 / 索引）"校验，
+1. **应用不建表**：`Database.start()` 只做"连得上 + 七张表在 + 结构与模型一致（列 / 索引）"校验，
    缺表或旧库结构不全就抛出可读错误，由 `Runtime.start()` 让服务拒绝启动。建表是运维执行
    `db/schema.sql` 的事（应用账号没有 DDL）。
 2. **连接口径**：MySQL 每个连接 `SET time_zone = '+00:00'`（本机 MySQL 默认是 SYSTEM/+08:00，
@@ -27,8 +27,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.db.models import Base
 
-#: 启动校验的"表在"清单；四张表缺一不可（ADR-0006 §1）。
-REQUIRED_TABLES: tuple[str, ...] = ("app_user", "user_session", "image", "message")
+#: 启动校验的"表在"清单；七张表缺一不可（ADR-0006 §1 + docs/v0.3-plan.md §2）。
+#: 顺序与 `scripts/gen_schema.py` 的生成顺序一致：被引用的表在前。
+REQUIRED_TABLES: tuple[str, ...] = (
+    "app_user",
+    "user_session",
+    "image",
+    "asset",
+    "submission",
+    "work",
+    "message",
+)
 
 #: SQLite 写锁等待上限：worker（queue.py）与图片清理线程（images.py）会并发写同一个文件，
 #: 拿不到写锁时等待重试而不是立刻 `database is locked`。
@@ -124,7 +133,7 @@ def apply_connection_defaults(backend: str, cursor: Any) -> None:
 
 
 def _schema_gaps(connection: Any) -> tuple[list[str], list[str]]:
-    """对照模型检查四张表的结构，返回 (缺表, 缺列/索引的可读描述)。
+    """对照模型检查七张表的结构，返回 (缺表, 缺列/索引的可读描述)。
 
     光看"表在"不够：`CREATE TABLE IF NOT EXISTS` 不会给旧库补列 / 补索引，
     缺 `image.ordinal` 的库能正常启动，直到 T3 第一次 INSERT 才 1054。启动时就拒绝。
@@ -161,7 +170,7 @@ class Database:
     _session_factory: sessionmaker[Session] | None = field(default=None, init=False, repr=False)
 
     def start(self) -> None:
-        """建引擎并确认"连得上 + 四张表在 + 结构与模型一致"，否则抛 `DatabaseStartupError`。"""
+        """建引擎并确认"连得上 + 七张表在 + 结构与模型一致"，否则抛 `DatabaseStartupError`。"""
 
         engine = build_engine(self.settings)
         try:

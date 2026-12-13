@@ -11,7 +11,15 @@ import pytest
 
 from scripts import init_dev_db
 
-EXPECTED_TABLES = {"app_user", "user_session", "image", "message"}
+EXPECTED_TABLES = {
+    "app_user",
+    "user_session",
+    "image",
+    "asset",
+    "submission",
+    "work",
+    "message",
+}
 
 
 @contextmanager
@@ -44,7 +52,7 @@ def _user_count(path: Path) -> int:
         return int(connection.execute("SELECT COUNT(*) FROM app_user").fetchone()[0])
 
 
-def test_creates_exactly_the_four_tables(tmp_path: Path) -> None:
+def test_creates_exactly_the_seven_tables(tmp_path: Path) -> None:
     target = tmp_path / "dev.sqlite3"
 
     assert init_dev_db.main(["--path", str(target)]) == 0

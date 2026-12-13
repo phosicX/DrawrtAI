@@ -1,8 +1,8 @@
--- DrawrtAI v0.2 schema —— MySQL 8.4
+-- DrawrtAI v0.3 schema —— MySQL 8.4
 --
 -- 谁执行：本项目由 phosicX 以 root 执行（可重复执行，但见下面的"升级旧库"）。
 --          执行时带上 `--default-character-set=utf8mb4`（COMMENT 里有中文）。
--- 谁不执行：应用。应用账号只有 DML 权限；启动时只校验"连得上 + 四张表在 + 结构与模型一致"，
+-- 谁不执行：应用。应用账号只有 DML 权限；启动时只校验"连得上 + 七张表在 + 结构与模型一致"，
 --          缺表 / 缺列 / 缺索引都拒绝启动。详见 docs/adr/0006-accounts-and-mysql.md。
 --
 -- 时间：所有 DATETIME(6) 均为 UTC。应用连接后执行 SET time_zone = '+00:00'，
@@ -10,12 +10,13 @@
 --
 -- 本文件代表"最新一次全新安装"（ADR-0006 §1），分两段：
 --   手工段（本段到起始标记）：建库、应用账号、授权、USE、运维注释——人工维护；
---   生成段（两个标记之间）：四张 CREATE TABLE，由 scripts/gen_schema.py 从 SQLAlchemy 模型生成。
+--   生成段（两个标记之间）：七张 CREATE TABLE，由 scripts/gen_schema.py 从 SQLAlchemy 模型生成。
 --   改表先改 app/db/models.py，再跑生成器；不要手改生成段（CI 会逐字比对并变红）。
 --
 -- 升级旧库：本文件可以重复执行，但 `CREATE TABLE IF NOT EXISTS` **不会**给已存在的表补列 / 补索引。
 --   * v0.2 开发期（库内无业务数据）：DROP DATABASE drawrtai; 后重跑本文件；
 --   * v0.2 发布后：变更新增 db/migrations/NNN-*.sql，再重生成生成段（新装拿最新，已装跑 migration）。
+--     v0.3 的升级是 db/migrations/001-v0.3-gallery.sql（可重复执行：先查 information_schema 再改）。
 --   启动校验会对照模型检查列 / 索引，旧库结构不全会明确拒绝启动。
 
 CREATE DATABASE IF NOT EXISTS drawrtai
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS user_session (
 -- 图片。只存通过 L2 审核的图；被拦截的图不落库、不落文件。
 --
 -- 过期规则见 ADR-0006 §5：未收藏且 7 天后接口恒 410，14 天后整行硬删。
+-- `kind=upscale` 的图是超分产物（ADR-0008）：`parent_image_id` 指向源图，源图 1:0..1 产物。
 CREATE TABLE IF NOT EXISTS image (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   owner_id BIGINT UNSIGNED NOT NULL,
@@ -89,10 +91,15 @@ CREATE TABLE IF NOT EXISTS image (
   width SMALLINT UNSIGNED NOT NULL,
   height SMALLINT UNSIGNED NOT NULL,
   mode VARCHAR(16) NOT NULL,
+  kind VARCHAR(16) NOT NULL COMMENT 'normal = 生成的图；upscale = 超分产物（ADR-0008）' DEFAULT 'normal',
+  parent_image_id BIGINT UNSIGNED COMMENT '超分产物的源图；来源图删除后置空。UNIQUE 保证源图最多一份产物',
   favorited_at DATETIME(6) COMMENT '非空 = 已收藏，免于保留期',
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (id),
+  CONSTRAINT uk_image_parent UNIQUE (parent_image_id),
   CONSTRAINT ck_image_mode CHECK (mode IN ('normal', 'advanced')),
+  CONSTRAINT ck_image_kind CHECK (kind IN ('normal', 'upscale')),
+  CONSTRAINT fk_image_parent FOREIGN KEY (parent_image_id) REFERENCES image (id) ON DELETE SET NULL,
   CONSTRAINT fk_image_owner FOREIGN KEY (owner_id) REFERENCES app_user (id) ON DELETE CASCADE,
   KEY ix_image_created (created_at),
   KEY ix_image_owner_created (owner_id, created_at),
@@ -100,7 +107,87 @@ CREATE TABLE IF NOT EXISTS image (
   KEY ix_image_task (task_id)
 ) ENGINE=InnoDB;
 
--- 消息。只能由账号状态变化（冻结 / 解冻）产生。
+-- 资产：用户标记为"可再次使用"的自产图（ADR-0007 §2）。永久保留，移出只摘标记、不删图。
+CREATE TABLE IF NOT EXISTS asset (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  owner_id BIGINT UNSIGNED NOT NULL,
+  image_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  removed_at DATETIME(6) COMMENT 'NULL = 在资产里；非空 = 已移出（只摘标记）',
+  PRIMARY KEY (id),
+  CONSTRAINT uk_asset_owner_image UNIQUE (owner_id, image_id),
+  CONSTRAINT fk_asset_owner FOREIGN KEY (owner_id) REFERENCES app_user (id) ON DELETE CASCADE,
+  CONSTRAINT fk_asset_image FOREIGN KEY (image_id) REFERENCES image (id) ON DELETE CASCADE,
+  KEY ix_asset_owner_removed (owner_id, removed_at)
+) ENGINE=InnoDB;
+
+-- 投稿：一张资产 + 标题 / 描述 / 是否隐藏提示词（ADR-0007 §3）。
+--
+-- 状态机见 ADR-0007 §4；`review_image_path` 是待审区的审阅副本，通过时 move 到作品目录，
+-- 全程不缩放、不重编码（审批面 = 公开面 = 留存面）。
+CREATE TABLE IF NOT EXISTS submission (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  owner_id BIGINT UNSIGNED NOT NULL,
+  asset_id BIGINT UNSIGNED NOT NULL,
+  image_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(40) NOT NULL,
+  description VARCHAR(300),
+  hide_prompt BOOL NOT NULL COMMENT '1 = 通过后作品行不存正负提示词（ADR-0007 §6）' DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  attempt_no SMALLINT UNSIGNED NOT NULL COMMENT '该资产第几次投稿（累计被拒 3 次后锁定）' DEFAULT 1,
+  review_image_path VARCHAR(300) COMMENT '待审区副本路径；通过时 move 到作品目录，是同一份字节',
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  reviewed_at DATETIME(6),
+  reviewed_by BIGINT UNSIGNED,
+  reason VARCHAR(200) COMMENT '拒绝 / 强制下架理由，必填由服务层保证',
+  work_id BIGINT UNSIGNED COMMENT '通过后指向 work.id；与 work.submission_id 互为反向指针（不加外键，避免循环）',
+  PRIMARY KEY (id),
+  CONSTRAINT ck_submission_status CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn', 'offline')),
+  CONSTRAINT fk_submission_owner FOREIGN KEY (owner_id) REFERENCES app_user (id) ON DELETE CASCADE,
+  CONSTRAINT fk_submission_asset FOREIGN KEY (asset_id) REFERENCES asset (id) ON DELETE CASCADE,
+  CONSTRAINT fk_submission_image FOREIGN KEY (image_id) REFERENCES image (id) ON DELETE CASCADE,
+  CONSTRAINT fk_submission_reviewer FOREIGN KEY (reviewed_by) REFERENCES app_user (id) ON DELETE SET NULL,
+  KEY ix_submission_owner_created (owner_id, created_at),
+  KEY ix_submission_status_created (status, created_at)
+) ENGINE=InnoDB;
+
+-- 作品：通过审批后的公开快照（ADR-0007 §6/§7）。源图删除、过期、作者注销都不影响它。
+--
+-- `hide_prompt=1` 时 `positive_prompt` / `negative_prompt` 为 NULL——连后台都不存（ADR-0007 §6）；
+-- 这是"结构上允许为空"的唯一理由，正常作品两列必有值。
+CREATE TABLE IF NOT EXISTS work (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  submission_id BIGINT UNSIGNED COMMENT '投稿删除（注销）后置空，作品必须活下来',
+  owner_id BIGINT UNSIGNED COMMENT '作者注销后置空，对外显示「已注销」',
+  author_nickname VARCHAR(50) NOT NULL COMMENT '通过时的昵称快照',
+  title VARCHAR(40) NOT NULL,
+  description VARCHAR(300),
+  hide_prompt BOOL NOT NULL COMMENT '1 = 提示词从未入库' DEFAULT 0,
+  model VARCHAR(64) NOT NULL,
+  model_name VARCHAR(120) NOT NULL,
+  positive_prompt TEXT COMMENT 'hide_prompt=1 时为 NULL，不是「存着不返回」',
+  negative_prompt TEXT,
+  steps SMALLINT UNSIGNED NOT NULL,
+  cfg FLOAT NOT NULL,
+  sampler VARCHAR(64) NOT NULL,
+  scheduler VARCHAR(64) NOT NULL,
+  denoise FLOAT NOT NULL,
+  seed BIGINT UNSIGNED NOT NULL,
+  width SMALLINT UNSIGNED NOT NULL,
+  height SMALLINT UNSIGNED NOT NULL,
+  source_created_at DATETIME(6) NOT NULL COMMENT '源图的生成时间（详情页展示用）',
+  image_path VARCHAR(300) NOT NULL COMMENT '公开副本路径（var/works/<id>.webp）；没有下载端点',
+  approved_at DATETIME(6) NOT NULL,
+  offline_at DATETIME(6),
+  offline_reason VARCHAR(200),
+  PRIMARY KEY (id),
+  CONSTRAINT fk_work_submission FOREIGN KEY (submission_id) REFERENCES submission (id) ON DELETE SET NULL,
+  CONSTRAINT fk_work_owner FOREIGN KEY (owner_id) REFERENCES app_user (id) ON DELETE SET NULL,
+  KEY ix_work_approved (approved_at),
+  KEY ix_work_owner_approved (owner_id, approved_at)
+) ENGINE=InnoDB;
+
+-- 消息。账号状态变化（冻结 / 解冻）与投稿审批结果（`work_review`）自动产生。
 CREATE TABLE IF NOT EXISTS message (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   user_id BIGINT UNSIGNED NOT NULL,
@@ -108,9 +195,13 @@ CREATE TABLE IF NOT EXISTS message (
   body VARCHAR(500) NOT NULL,
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   read_at DATETIME(6),
+  submission_id BIGINT UNSIGNED COMMENT '审批结果消息关联的投稿；其余消息为空',
+  work_id BIGINT UNSIGNED COMMENT '审批通过 / 下架后关联的作品；被拒绝的投稿没有作品，为空',
   PRIMARY KEY (id),
-  CONSTRAINT ck_message_kind CHECK (kind IN ('frozen', 'unfrozen')),
+  CONSTRAINT ck_message_kind CHECK (kind IN ('frozen', 'unfrozen', 'work_review')),
   CONSTRAINT fk_message_user FOREIGN KEY (user_id) REFERENCES app_user (id) ON DELETE CASCADE,
+  CONSTRAINT fk_message_submission FOREIGN KEY (submission_id) REFERENCES submission (id) ON DELETE SET NULL,
+  CONSTRAINT fk_message_work FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL,
   KEY ix_message_user_created (user_id, created_at),
   KEY ix_message_user_read (user_id, read_at)
 ) ENGINE=InnoDB;

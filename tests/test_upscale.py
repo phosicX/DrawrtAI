@@ -13,12 +13,13 @@ from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image as PILImage
 
 from app.core.clock import FrozenClock
 from app.core.config import Settings
-from app.services.images import DISPLAY_MAX_EDGE, ImageStore
+from app.services.images import DISPLAY_MAX_EDGE, ImageNotFound, ImageStore
 from tests.fake_comfy import FakeComfyServer
 from tests.helpers import (
     TEST_EMAIL,
@@ -281,6 +282,28 @@ def test_the_assets_panel_reports_which_cards_can_be_upscaled(
             source["id"]: True,
             product["id"]: False,
         }
+
+
+def test_store_upscale_refuses_another_users_image_even_when_a_product_exists(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """交叉审提示：已有产物时也不能把别人的产物 id 交出去。
+
+    路由今天已经先校验过属主，走不到这条分支；但 `store_upscale` 是服务层方法，隐含契约是
+    "不是你的就别返回 id"——顺序错了就变成"把别人的图片 id 当返回值"。
+    """
+
+    buffer = BytesIO()
+    PILImage.new("RGB", (2, 2), (1, 2, 3)).save(buffer, format="PNG")
+    with make_client(settings) as client:
+        source = _source(client, fake_comfy)
+        _wait(client, _upscale(client, source["id"]))
+        library = client.app.state.runtime.image_library
+
+        with pytest.raises(ImageNotFound):
+            library.store_upscale(
+                source["id"], 999_999, task_id="foreign", data=buffer.getvalue()
+            )
 
 
 def test_an_expired_product_does_not_block_a_new_upscale(

@@ -336,6 +336,10 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - 通过 L2 的每张图 = `image` 表一行 + 两个文件：原件 `var/images/<id>.png`（下载图，也是
   ComfyUI 给的字节）与展示图 `var/cache/<id>.webp`（落库时从原件转码，缓存缺失/损坏时按需重建）。
   派生文件与原件分开放，是为了让「命中图不落盘」的断言始终只盯 `var/images/`。
+- **展示图长边不超过 2048**（#72）：普通出图本来就 ≤1536，不受影响；超分产物的原件是 4096，
+  展示面不该背这个量，所以 `var/cache/` 里那一份会被缩到长边 2048，下载仍是原件
+  （`GET /api/images/{id}/download`）。判据写成"长边"而不是"只有 upscale 才缩"，
+  是为了不让展示图的规格取决于这张图是怎么来的。
 - **行与文件同生共死**：worker 先入库拿到 id 再按 id 落盘；落盘失败就回滚行并删掉已写的文件。
   一批里任何一张取回失败或判定不可信，整批都不留行与文件（ADR-0002 的 fail-closed）。
   展示图是派生物：转码失败只降级成一条 warning，不把一次成功的生成变成错误。
@@ -459,8 +463,9 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 - `prompt` / `negative_prompt` 是**用户可见的那份**：普通模式是改写产物，高级模式是用户原文；
   **不含**服务端强制负向词（`MANDATORY_NEGATIVES` 只在生成时拼进发送串），所以详情里拿不到那七个词。
 - `model` 是提交时的模型 key（回填模型下拉框用），`model_name` 是展示名；两者当前同值、语义不同。
-- `url` / `download_url` 与 §3.3 / §3.6.3 同源，不另拼一套：「放大图」直接用 `url`（展示图原尺寸，
-  **不额外生成大图、不加分辨率参数**），「查看原图」打开 `download_url`（PNG 原件）。
+- `url` / `download_url` 与 §3.3 / §3.6.3 同源，不另拼一套：「放大图」直接用 `url`（**展示图**，
+  尺寸见 §3.6.1：普通图是原尺寸，超分产物长边被缩到 2048），「查看原图」打开 `download_url`
+  （PNG 原件；超分产物就是 4096 那张）。
 - 归属与过期判定与 §3.5 一致：未登录 / 会话过期 → `401 E_AUTH_REQUIRED`；冻结账号**可以读**
   （ADR-0006 §6 只拦写）；没有这个 id、或不是你的 → `404 E_NOT_FOUND`（同形，防枚举）；
   未收藏、未入资产且已过保留期 → `410 E_IMAGE_GONE`；行还在但原件被清理 / 手工删掉 → 同样 `410`；
@@ -793,7 +798,7 @@ ComfyUI 侧留下的东西：
 
 | 方法 | 路径 | 权限 | 成功 | 主要错误 |
 |---|---|---|---|---|
-| POST | `/api/images/{id}/upscale` | 本人 | `202`（返回 `task_id`；已有产物则直接返回那个产物 id，不重复跑） | `404 E_NOT_FOUND`、`410 E_IMAGE_GONE`（源图过期）、`429 E_QUEUE_FULL` |
+| POST | `/api/images/{id}/upscale` | 本人 | `202`（返回 `task_id`；已有产物则直接返回那个产物 id，不重复跑） | `400 E_BAD_REQUEST`（这张图本身就是超分产物）、`403 E_ACCOUNT_FROZEN`（冻结账号）、`404 E_NOT_FOUND`（别人的 / 不存在）、`410 E_IMAGE_GONE`（源图过期或原件没了）、`429 E_QUEUE_FULL` |
 | GET | `/api/images/{id}/detail` | 本人 | `200`（**新增** `upscalable`、`upscale_image_id` 两个字段） | `404 E_NOT_FOUND` |
 
 `POST /api/images/{id}/upscale`（无请求体）把一张**已落地**的图放大 4 倍。产物是一张**新图**：

@@ -449,12 +449,14 @@ class ImageLibrary:
         created_at = self._clock.now()
         image_id: int
         with self._db.session_factory() as session:
-            existing = self._live_product_id(session, source_image_id, created_at)
-            if existing is not None:
-                return existing
+            # 先认属主、再谈"已有产物"：这个方法的隐含契约是"不是你的就别返回 id"，
+            # 不能靠路由层已经校验过来兜底（将来别的调用方会踩）。
             parent = session.get(ImageRow, source_image_id)
             if parent is None or parent.owner_id != owner_id:
                 raise ImageNotFound(str(source_image_id))
+            existing = self._live_product_id(session, source_image_id, created_at)
+            if existing is not None:
+                return existing
             width, height = _png_size(data)
             row = session.scalar(
                 select(ImageRow).where(ImageRow.parent_image_id == source_image_id)

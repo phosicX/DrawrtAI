@@ -7,11 +7,16 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.core.config import Settings
+from app.db.models import AppUser, Asset, Image, Message, Submission, Work
 from tests.helpers import (
+    TEST_EMAIL,
     TEST_PASSWORD,
     error_code,
     make_client,
@@ -63,8 +68,18 @@ def test_admin_freeze_and_unfreeze_are_listed_newest_first(
         body = first.json()
         assert body["unread"] == 1
         assert len(body["messages"]) == 1
-        assert set(body["messages"][0]) == {"id", "kind", "body", "created_at", "read_at"}
+        assert set(body["messages"][0]) == {
+            "id",
+            "kind",
+            "body",
+            "submission_id",
+            "work_id",
+            "created_at",
+            "read_at",
+        }
         assert body["messages"][0]["kind"] == "frozen"
+        assert body["messages"][0]["submission_id"] is None
+        assert body["messages"][0]["work_id"] is None
         assert "重复发布违规内容" in body["messages"][0]["body"]
         assert body["messages"][0]["read_at"] is None
 
@@ -247,3 +262,101 @@ def test_messages_cannot_be_deleted_or_cleared(
     delete = client.delete(path)
     assert delete.status_code not in (200, 202, 204), delete.text
     assert client.get("/api/messages").status_code == 200
+
+
+def _seed_approved_submission(client: TestClient) -> tuple[int, int]:
+    """造 图 → 资产 → 投稿 → 作品 一条链，返回 `(submission_id, work_id)`。
+
+    v0.3 的投稿 / 审批端点要等 #73 / #74 才有 HTTP 入口，所以这条链只能直接从库里造；
+    它同时验证三张新表的外键在这一层真的接得上（列表响应里选中的是两个真实 id）。
+    """
+
+    db = client.app.state.runtime.db
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with db.session_factory() as session:
+        user = session.scalars(select(AppUser).where(AppUser.email == TEST_EMAIL)).one()
+        image = Image(
+            owner_id=user.id,
+            task_id="c" * 32,
+            ordinal=0,
+            model="anima",
+            model_name="Anima",
+            positive_prompt="a cat",
+            negative_prompt="",
+            steps=20,
+            cfg=7.0,
+            sampler="euler",
+            scheduler="normal",
+            denoise=1.0,
+            seed=1,
+            width=1024,
+            height=1024,
+            mode="normal",
+        )
+        session.add(image)
+        session.flush()
+        asset = Asset(owner_id=user.id, image_id=image.id)
+        session.add(asset)
+        session.flush()
+        submission = Submission(
+            owner_id=user.id,
+            asset_id=asset.id,
+            image_id=image.id,
+            title="作品标题",
+            description=None,
+            hide_prompt=True,
+            status="approved",
+        )
+        session.add(submission)
+        session.flush()
+        work = Work(
+            submission_id=submission.id,
+            owner_id=user.id,
+            author_nickname=user.nickname,
+            title="作品标题",
+            description=None,
+            hide_prompt=True,
+            model="anima",
+            model_name="Anima",
+            positive_prompt=None,
+            negative_prompt=None,
+            steps=20,
+            cfg=7.0,
+            sampler="euler",
+            scheduler="normal",
+            denoise=1.0,
+            seed=1,
+            width=1024,
+            height=1024,
+            source_created_at=now,
+            image_path="works/1.webp",
+            approved_at=now,
+        )
+        session.add(work)
+        session.flush()
+        submission.work_id = work.id
+        session.add(
+            Message(
+                user_id=user.id,
+                kind="work_review",
+                body="你的投稿已通过",
+                submission_id=submission.id,
+                work_id=work.id,
+            )
+        )
+        session.commit()
+        return submission.id, work.id
+
+
+def test_review_message_carries_submission_and_work_ids(client: TestClient) -> None:
+    """ADR-0006 §7 / ADR-0007 §8：审批结果消息带 `submission_id` / `work_id`，`body` 不承载 id。"""
+
+    submission_id, work_id = _seed_approved_submission(client)
+
+    body = client.get("/api/messages").json()
+    message = body["messages"][0]
+
+    assert message["kind"] == "work_review"
+    assert message["submission_id"] == submission_id
+    assert message["work_id"] == work_id
+    assert message["body"] == "你的投稿已通过"

@@ -1,9 +1,12 @@
-"""用户消息（#53，ADR-0006 §7）：只有冻结 / 解冻会写消息，用户只能读。
+"""用户消息（#53，ADR-0006 §7）：冻结 / 解冻与投稿审批结果会写消息，用户只能读。
 
 职责边界：写入留给管理员操作（`app.services.admin` 在同一个事务里写 `message` 行），
 本模块只负责读与"打开消息页即全部标已读"。**不提供删除 / 清空**——消息是可追溯的账号通知，
 随注销一起消失（外键级联）。被冻结的用户仍然可以读、可以把未读标掉：冻结只拦"写内容"，
 读消息不是写内容，否则用户永远看不到自己被冻结的原因。
+
+v0.3（#69）：每条消息还带 `submission_id` / `work_id`（`work_review` 用它们跳到对应对象）；
+`body` 仍是给人读的文本，不承载 id（ADR-0006 §7 / ADR-0007 §8）。
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ class MessageItem:
     id: int
     kind: str
     body: str
+    submission_id: int | None
+    work_id: int | None
     created_at: datetime
     read_at: datetime | None
 
@@ -43,6 +48,8 @@ def _to_item(row: Message) -> MessageItem:
         id=row.id,
         kind=row.kind,
         body=row.body,
+        submission_id=row.submission_id,
+        work_id=row.work_id,
         created_at=row.created_at,
         read_at=row.read_at,
     )

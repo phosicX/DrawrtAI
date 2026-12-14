@@ -13,6 +13,8 @@
   「追溯自己下架了什么」，不是公开面。
 - **通知作者**：写一条 `work_review` 消息（与通过 / 拒绝同一种 kind，ADR-0007 §8）；
   作者注销后没有收信人，就不写。
+- **留痕与作品同寿命**：「谁下架的」另存一份昵称快照在作品行（#90，与 #86 的审批人快照
+  对称）——消息只是通知，作者注销就随账号级联删除，作品行才是审计答案。
 - **投稿行跟着翻状态**：`approved → offline`（ADR-0007 §4 的状态机），这一翻同时释放
   「同一资产只能有一条 approved」与已通过配额，作者可以重新投稿（ADR-0007 §3）。
   作品行本身留着（含公开副本）——它是快照，恢复上架是以后的事，不由这张票发明。
@@ -88,6 +90,7 @@ class WorkDetail:
     approved_at: datetime
     offline_at: datetime | None
     offline_reason: str | None
+    offline_by_nickname: str | None
     is_owner: bool
 
 
@@ -219,6 +222,9 @@ class Works:
         - 管理员：任何可见作品都能强制下架，理由去首尾空白后必填、≤200；
           管理员没有「恢复上架」入口——这张票只做「下架」。
         - 已下架的作品再下架一次按 404 处理：它已经不在公开面上，动作也该没有对象。
+        - 「谁下架的」另存一份快照到作品行（`offline_by_nickname`，#90）：昵称取**动作那一刻**
+          的账号昵称（管理员与作者都可能改过名），通知随作者注销一起没而作品行还在，答案必须
+          写在作品自己身上（与 #86 的审批人快照同一口径）。
         """
 
         clean_reason: str | None = None
@@ -237,17 +243,21 @@ class Works:
                 # 别人的作品与不存在同一种回答：下架按钮只在自己页面上出现，这里不泄露。
                 raise WorkNotFound(str(work_id))
 
-            actor = _actor_nickname(session, account_id) if as_admin else row.author_nickname
+            # 下架人昵称一律取**当下**的账号昵称：管理员强制下架与作者自下架都可能发生在
+            # 改过昵称之后，用 `author_nickname`（通过审批时的快照）会答错人（#90）。
+            offline_by = _offline_actor_nickname(session, account_id)
             row.offline_at = now
             row.offline_reason = clean_reason
+            # 「谁下架的」写进作品行（#90）：消息会随作者注销级联删除，作品比消息活得久。
+            row.offline_by_nickname = offline_by
             self._follow_submission(session, row)
-            self._notify_author(session, row, actor=actor, now=now, reason=clean_reason)
+            self._notify_author(session, row, offline_by=offline_by, now=now, reason=clean_reason)
             detail = _to_detail(row, viewer_id=account_id)
             owner_id = row.owner_id
             session.commit()
 
         logger.info(
-            "work offline work=%d actor=%d admin=%s owner=%s",
+            "work offline work=%d offline_by=%d admin=%s owner=%s",
             work_id,
             account_id,
             as_admin,
@@ -290,7 +300,7 @@ class Works:
         session: Session,
         work: Work,
         *,
-        actor: str,
+        offline_by: str,
         now: datetime,
         reason: str | None,
     ) -> None:
@@ -304,7 +314,7 @@ class Works:
         else:
             body = (
                 f"你的作品「{work.title}」已被管理员下架"
-                f"（管理员：{actor}，{moment} UTC：{reason}），不再出现在作品墙。"
+                f"（管理员：{offline_by}，{moment} UTC：{reason}），不再出现在作品墙。"
             )
         session.add(
             Message(
@@ -318,16 +328,17 @@ class Works:
         )
 
 
-def _actor_nickname(session: Session, account_id: int) -> str:
-    """下架人的昵称：管理员之后注销，消息里仍要能回答「谁下架的」。
+def _offline_actor_nickname(session: Session, account_id: int) -> str:
+    """下架人昵称快照（#90）：动作之后账号注销，作品行仍要能回答「谁下架的」。
 
-    账号由鉴权保证存在；万一取不到就拒绝动作，绝不往通知里写一个编出来的名字
+    取的是**动作那一刻**的昵称，不是通过审批时的快照——作者可以改昵称，答错人等于没留痕。
+    账号由鉴权保证存在；万一取不到就拒绝动作，绝不往作品行 / 通知里写一个编出来的名字
     （与 `app.services.publication._reviewer_nickname` 同一口径）。
     """
 
     account = session.get(AppUser, account_id)
     if account is None:
-        raise ApiError(ErrorCode.E_FORBIDDEN, "管理员账号已不存在")
+        raise ApiError(ErrorCode.E_FORBIDDEN, "下架人账号已不存在")
     return account.nickname
 
 
@@ -357,5 +368,6 @@ def _to_detail(work: Work, *, viewer_id: int | None) -> WorkDetail:
         approved_at=work.approved_at,
         offline_at=work.offline_at,
         offline_reason=work.offline_reason,
+        offline_by_nickname=work.offline_by_nickname,
         is_owner=work.owner_id is not None and work.owner_id == viewer_id,
     )

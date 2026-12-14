@@ -50,6 +50,15 @@ def user_messages(client: TestClient, user_id: int) -> list[Message]:
         )
 
 
+def delete_account(client: TestClient) -> None:
+    """注销当前登录账号（ADR-0006 §7）：「数据没了、作品还在」的用例都从这里走。"""
+
+    response = client.post(
+        "/api/account/delete", json={"password": TEST_PASSWORD, "confirmation": "删除"}
+    )
+    assert response.status_code == 204, response.text
+
+
 def sqlite_database_url(directory: Path, *, filename: str = "drawrtai-test.sqlite3") -> str:
     """测试库 URL：`directory` 下的 SQLite **文件**库（ADR-0006 §1，内存库跨线程不可用）。"""
 

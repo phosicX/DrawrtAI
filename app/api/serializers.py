@@ -237,6 +237,7 @@ def work_detail_info(item: WorkDetail) -> WorkDetailInfo:
         approved_at=item.approved_at,
         offline_at=item.offline_at,
         offline_reason=item.offline_reason,
+        offline_by_nickname=item.offline_by_nickname,
         is_owner=item.is_owner,
         image_url=f"/api/works/{item.id}/image",
     )

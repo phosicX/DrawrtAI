@@ -84,20 +84,29 @@ def review_reason_problem(reason: str) -> str | None:
 
 
 def _reviewer_nickname(session: Session, admin_id: int) -> str:
-    """审批人昵称快照（#86）：管理员之后注销，作品与消息仍要能回答「谁批的」。"""
+    """审批人昵称快照（#86）：管理员之后注销，作品与消息仍要能回答「谁批的」。
+
+    账号由鉴权保证存在；这里万一取不到就**拒绝审批**，绝不往审计里写一个编出来的审批人
+    （与 `_to_review` 的「不给不存在的情况编昵称」同一口径）。
+    """
 
     admin = session.get(AppUser, admin_id)
-    return admin.nickname if admin is not None else "已注销用户"
+    if admin is None:
+        raise ApiError(ErrorCode.E_FORBIDDEN, "审批人账号已不存在")
+    return admin.nickname
 
 
-def _audit_moment(value: datetime) -> str:
-    """消息正文里的时间：库里一律 naive UTC，正文写明 UTC，免得读者按本地时间理解。"""
+def _review_notice(reviewer: str, now: datetime, *, reason: str | None = None) -> str:
+    """消息正文里「谁、何时、（为什么）」那一段；库里一律 naive UTC，正文写明 UTC。"""
 
-    return value.strftime("%Y-%m-%d %H:%M")
+    moment = now.strftime("%Y-%m-%d %H:%M")
+    head = f"审批人：{reviewer}，{moment} UTC"
+    return head if reason is None else f"{head}：{reason}"
 
 
 class PublicationReview:
     """`submission` 的管理员侧：待审队列、审阅图、通过 / 拒绝。"""
+
     def __init__(self, db: Database, clock: Clock, store: ImageStore) -> None:
         self._db = db
         self._clock = clock
@@ -198,8 +207,8 @@ class PublicationReview:
                     user_id=row.owner_id,
                     kind="work_review",
                     body=(
-                        f"你的投稿「{row.title}」已通过审批（审批人：{reviewer}，"
-                        f"{_audit_moment(now)} UTC），作品已上架到作品墙。"
+                        f"你的投稿「{row.title}」已通过审批"
+                        f"（{_review_notice(reviewer, now)}），作品已上架到作品墙。"
                     ),
                     submission_id=row.id,
                     work_id=work.id,
@@ -254,8 +263,8 @@ class PublicationReview:
                     user_id=row.owner_id,
                     kind="work_review",
                     body=(
-                        f"你的投稿「{row.title}」未通过审批（审批人：{reviewer}，"
-                        f"{_audit_moment(now)} UTC）：{clean_reason}"
+                        f"你的投稿「{row.title}」未通过审批"
+                        f"（{_review_notice(reviewer, now, reason=clean_reason)}）"
                     ),
                     submission_id=row.id,
                     work_id=None,

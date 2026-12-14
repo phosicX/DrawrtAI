@@ -1,16 +1,20 @@
-"""#86 审批审计：源图删除、审批人注销之后，仍要能回答「谁、何时、为什么」。
+"""#86 审批审计：源图删除、审批人注销、作者注销之后，仍要能回答「谁、何时、为什么」。
 
 接缝与 #74 一致：应用 HTTP 行为 + 文件型 SQLite（ADR-0007 / #67 的 Testing Decisions）。
-本票只验收**留痕的寿命**，不动审批行为本身。
+本票只验收**留痕的寿命**，不动审批行为本身；时间走注入时钟（`FrozenClock`），不 sleep。
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.core.clock import FrozenClock
 from app.core.config import Settings
-from app.db.models import AppUser, Message, Work
+from app.db.models import AppUser, Message, Submission, Work
 from tests.fake_comfy import FakeComfyServer
 from tests.helpers import (
     TEST_PASSWORD,
@@ -20,6 +24,7 @@ from tests.helpers import (
 )
 
 ADMIN_EMAIL = "audit-reviewer@example.com"
+REVIEW_MOMENT = datetime(2026, 12, 14, 9, 30, 0)
 
 
 def _admin(settings: Settings):
@@ -63,15 +68,29 @@ def _messages(client: TestClient, user_id: int) -> list[Message]:
         )
 
 
-def _admin_nickname(client: TestClient) -> str:
+def _submission(client: TestClient, submission_id: int) -> Submission:
+    with client.app.state.runtime.db.session_factory() as session:
+        row = session.get(Submission, submission_id)
+        assert row is not None
+        return row
+
+
+def _admin_user(client: TestClient) -> AppUser:
     with client.app.state.runtime.db.session_factory() as session:
         row = session.scalar(select(AppUser).where(AppUser.email == ADMIN_EMAIL))
         assert row is not None
-        return row.nickname
+        return row
 
 
 def _user_id(client: TestClient) -> int:
     return int(client.get("/api/auth/me").json()["user"]["id"])
+
+
+def _delete_account(client: TestClient) -> None:
+    response = client.post(
+        "/api/account/delete", json={"password": TEST_PASSWORD, "confirmation": "删除"}
+    )
+    assert response.status_code == 204, response.text
 
 
 def test_approval_snapshot_survives_source_image_deletion(
@@ -85,7 +104,7 @@ def test_approval_snapshot_survives_source_image_deletion(
             image, submission = _submit_one(user, fake_comfy)
             approved = admin.post(f"/api/admin/submissions/{submission['id']}/approve")
             assert approved.status_code == 200, approved.text
-            nickname = _admin_nickname(admin)
+            nickname = _admin_user(admin).nickname
 
             works = _works(user)
             assert len(works) == 1
@@ -107,7 +126,7 @@ def test_approval_snapshot_survives_source_image_deletion(
 def test_approval_snapshot_survives_reviewer_account_deletion(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
-    """审批人账号被删之后，作品仍能回答「谁批的」。"""
+    """审批人账号被删（`submission.reviewed_by` 置空）之后，作品仍能回答「谁批的」。"""
 
     admin_context, admin = _admin(settings)
     try:
@@ -115,19 +134,46 @@ def test_approval_snapshot_survives_reviewer_account_deletion(
             _image, submission = _submit_one(user, fake_comfy)
             approved = admin.post(f"/api/admin/submissions/{submission['id']}/approve")
             assert approved.status_code == 200, approved.text
-            nickname = _admin_nickname(admin)
+
+            reviewer = _admin_user(admin)
+            reviewer_id, nickname = reviewer.id, reviewer.nickname
+            assert _submission(user, int(submission["id"])).reviewed_by == reviewer_id
 
             with user.app.state.runtime.db.session_factory() as session:
-                reviewer = session.scalar(select(AppUser).where(AppUser.email == ADMIN_EMAIL))
-                assert reviewer is not None
-                session.delete(reviewer)
+                session.delete(session.get(AppUser, reviewer_id))
                 session.commit()
 
+            # 「必须存快照」的理由：外键已经被置空，靠 join 回不去。
+            assert _submission(user, int(submission["id"])).reviewed_by is None
             works = _works(user)
             assert len(works) == 1
-            assert works[0].reviewed_by_nickname == nickname, (
-                "#86：审批人注销后，作品行里的昵称快照还在"
-            )
+            assert works[0].reviewed_by_nickname == nickname
+    finally:
+        admin_context.__exit__(None, None, None)
+
+
+def test_work_and_snapshot_survive_author_account_deletion(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """作者注销（`work.owner_id` 置空）之后，作品与审批人快照都还在。"""
+
+    frozen = replace(settings, clock=FrozenClock(REVIEW_MOMENT))
+    admin_context, admin = _admin(frozen)
+    try:
+        with make_client(frozen) as user:
+            _image, submission = _submit_one(user, fake_comfy)
+            approved = admin.post(f"/api/admin/submissions/{submission['id']}/approve")
+            assert approved.status_code == 200, approved.text
+            nickname = _admin_user(admin).nickname
+
+            _delete_account(user)
+
+            works = _works(user)
+            assert len(works) == 1, "AC1：作者注销后作品仍在"
+            assert works[0].owner_id is None, "作者注销后作品归属置空"
+            assert works[0].author_nickname, "作者昵称快照还在"
+            assert works[0].reviewed_by_nickname == nickname, "AC1：审批人仍可查"
+            assert works[0].approved_at == REVIEW_MOMENT, "AC1：审批时间仍可查"
     finally:
         admin_context.__exit__(None, None, None)
 
@@ -139,20 +185,20 @@ def test_rejected_message_keeps_who_when_why_after_source_image_deletion(
 
     admin_context, admin = _admin(settings)
     try:
-        with make_client(settings) as user:
-            image, submission = _submit_one(user, fake_comfy)
+        with make_client(settings) as client:
+            image, submission = _submit_one(client, fake_comfy)
             rejected = admin.post(
                 f"/api/admin/submissions/{submission['id']}/reject",
                 json={"reason": "画面与标题不符"},
             )
             assert rejected.status_code == 200, rejected.text
-            nickname = _admin_nickname(admin)
+            nickname = _admin_user(admin).nickname
 
-            deleted = user.delete(f"/api/images/{image['id']}")
+            deleted = client.delete(f"/api/images/{image['id']}")
             assert deleted.status_code == 204, deleted.text
-            assert _works(user) == [], "拒绝不产生作品"
+            assert _works(client) == [], "拒绝不产生作品"
 
-            messages = _messages(user, _user_id(user))
+            messages = _messages(client, _user_id(client))
             assert [message.kind for message in messages] == ["work_review"]
             body = messages[0].body
             assert nickname in body, "#86：消息正文要写明谁批的"
@@ -165,16 +211,20 @@ def test_rejected_message_keeps_who_when_why_after_source_image_deletion(
 def test_approved_message_keeps_who_and_when(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
-    admin_context, admin = _admin(settings)
+    """通过的消息要带**那一刻**的时间，不是只带「UTC」两个字。"""
+
+    clock = FrozenClock(REVIEW_MOMENT)
+    frozen = replace(settings, clock=clock)
+    admin_context, admin = _admin(frozen)
     try:
-        with make_client(settings) as user:
+        with make_client(frozen) as user:
             _image, submission = _submit_one(user, fake_comfy)
             approved = admin.post(f"/api/admin/submissions/{submission['id']}/approve")
             assert approved.status_code == 200, approved.text
 
             messages = _messages(user, _user_id(user))
             body = messages[0].body
-            assert _admin_nickname(admin) in body
-            assert "UTC" in body
+            nickname = _admin_user(admin).nickname
+            assert f"审批人：{nickname}，2026-12-14 09:30 UTC" in body
     finally:
         admin_context.__exit__(None, None, None)

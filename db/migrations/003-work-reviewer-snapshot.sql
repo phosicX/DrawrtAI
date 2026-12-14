@@ -24,7 +24,7 @@ SET @sql = IF(
   (SELECT COUNT(*) FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'work'
        AND COLUMN_NAME = 'reviewed_by_nickname') = 0,
-  'ALTER TABLE work ADD COLUMN reviewed_by_nickname VARCHAR(50) COMMENT ''审批人昵称快照（#86）：审批人注销后仍能回答「谁批的」；迁移前通过的作品为 NULL'' AFTER approved_at',
+  'ALTER TABLE work ADD COLUMN reviewed_by_nickname VARCHAR(50) COMMENT ''审批人昵称快照（#86）；迁移前通过的作品为 NULL'' AFTER approved_at',
   'SELECT 1');
 PREPARE drawrtai_migration FROM @sql;
 EXECUTE drawrtai_migration;

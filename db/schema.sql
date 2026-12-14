@@ -196,6 +196,7 @@ CREATE TABLE IF NOT EXISTS work (
   source_created_at DATETIME(6) NOT NULL COMMENT '源图的生成时间（详情页展示用）',
   image_path VARCHAR(300) NOT NULL COMMENT '公开副本路径（var/works/<id>.webp）；没有下载端点',
   approved_at DATETIME(6) NOT NULL,
+  reviewed_by_nickname VARCHAR(50) COMMENT '审批人昵称快照（#86）；迁移前通过的作品为 NULL',
   offline_at DATETIME(6),
   offline_reason VARCHAR(200),
   PRIMARY KEY (id),

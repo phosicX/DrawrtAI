@@ -434,6 +434,9 @@ class Work(Base):
         String(300), nullable=False, comment="公开副本路径（var/works/<id>.webp）；没有下载端点"
     )
     approved_at: Mapped[datetime] = mapped_column(Timestamp, nullable=False)
+    reviewed_by_nickname: Mapped[str | None] = mapped_column(
+        String(50), nullable=True, comment="审批人昵称快照（#86）；迁移前通过的作品为 NULL"
+    )
     offline_at: Mapped[datetime | None] = mapped_column(Timestamp, nullable=True)
     offline_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
 

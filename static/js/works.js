@@ -59,6 +59,29 @@ export function workPageRange(page) {
 }
 
 /**
+ * 空页的落点（#75）：请求页被下架掏空 / 手改页码越界时，返回应该重取的页码；否则 null。
+ * 只在"这一页是空的、但墙上有作品"时重取，避免把真正的空墙画成加载循环。
+ */
+export function workWallFallbackPage(page, wanted) {
+  const range = workPageRange(page);
+  if (page.works.length > 0 || range.total === 0) {
+    return null;
+  }
+  return range.page !== wanted ? range.page : null;
+}
+
+/**
+ * 作品墙的状态行文案：有作品时不提示；空页但墙上有作品（夹页失败）与真正的空墙分开说，
+ * 免得同时出现「还没有作品」与「第 1 / 1 页」。
+ */
+export function workWallStatusText(page) {
+  if (page.works.length > 0) {
+    return '';
+  }
+  return workPageRange(page).total > 0 ? '这一页暂时没有作品。' : workWallEmptyMessage();
+}
+
+/**
  * 把作品按给定顺序画成墙。只画"看"的元素：图片、标题、作者与通过时间。
  * `actions.onOpen(id)` 由页面提供（打开作品详情弹窗）；卡片本身与「查看详情」按钮都走它。
  * `doc` 只为测试注入假 document。

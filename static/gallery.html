@@ -71,7 +71,12 @@
       logout, offlineWork, unreadForNav, withdrawSubmission, workDetail
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
-    import { renderWorkWall, workPageRange, workWallEmptyMessage } from '/js/works.js';
+    import {
+      renderWorkWall,
+      workPageRange,
+      workWallFallbackPage,
+      workWallStatusText
+    } from '/js/works.js';
     import { mountWorkDetailDialog } from '/js/work-detail.js';
     import {
       DESCRIPTION_MAX, TITLE_MAX, emptyText, renderAssetChoices, renderSubmissionCards,
@@ -171,19 +176,24 @@
     }
 
     async function loadWorkWall(page) {
+      const wanted = page || 1;
       workWallStatusEl.className = 'muted';
       workWallStatusEl.textContent = '加载中…';
       try {
-        const data = await listWorks(page || 1);
+        const data = await listWorks(wanted);
+        const fallback = workWallFallbackPage(data, wanted);
+        if (fallback !== null) {
+          // 最后一页被下架掏空（或手改页码越界）：夹回边界后重取该页，别同时显示"还没有作品"与越界页码。
+          await loadWorkWall(fallback);
+          return;
+        }
         renderWorkWall(data.works, workWallEl, {
           onOpen: function (id) {
             workDialog.open(id);
           }
         }, document);
         paintWorkPager(data);
-        workWallStatusEl.textContent = data.works.length === 0
-          ? workWallEmptyMessage()
-          : '';
+        workWallStatusEl.textContent = workWallStatusText(data);
       } catch (err) {
         workWallStatusEl.textContent = err.message || '作品墙加载失败，请稍后再试。';
         workWallStatusEl.className = 'bad';

@@ -768,7 +768,9 @@ class WorkDetailInfo(BaseModel):
     height: int
     source_created_at: datetime = Field(description="原图的生成时间（快照）")
     approved_at: datetime
-    offline_at: datetime | None = Field(description="下架时间；仍可见的详情里恒为 null")
+    offline_at: datetime | None = Field(
+        description="下架时间；公开详情里恒为 null，属主与管理员追溯时才有值"
+    )
     offline_reason: str | None = Field(description="管理员强制下架的理由；作者自下架为 null")
     is_owner: bool = Field(description="当前请求者是不是作者；不是鉴权")
     image_url: str = Field(description="作品公开副本（WEBP）；没有下载端点")

@@ -332,6 +332,9 @@ def _actor_nickname(session: Session, account_id: int) -> str:
 
 
 def _to_detail(work: Work, *, viewer_id: int | None) -> WorkDetail:
+    # hide_prompt 是展示开关：写入侧就不该把提示词落库，读取侧再兜一层，
+    # 历史数据 / 手改数据库也不会漏（作者自己也看不到，参数不是私有数据）。
+    prompts_visible = not work.hide_prompt
     return WorkDetail(
         id=work.id,
         title=work.title,
@@ -340,8 +343,8 @@ def _to_detail(work: Work, *, viewer_id: int | None) -> WorkDetail:
         hide_prompt=work.hide_prompt,
         model=work.model,
         model_name=work.model_name,
-        positive_prompt=work.positive_prompt,
-        negative_prompt=work.negative_prompt,
+        positive_prompt=work.positive_prompt if prompts_visible else None,
+        negative_prompt=work.negative_prompt if prompts_visible else None,
         steps=work.steps,
         cfg=work.cfg,
         sampler=work.sampler,

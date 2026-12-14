@@ -304,7 +304,7 @@ def test_public_reads_use_peek_and_do_not_extend_sessions(
         row = session.scalars(select(UserSession)).one()
         before = (row.expires_at, row.last_seen_at)
 
-    # 列表走 OptionalAccountDep，详情 / 取图走 OptionalAccountDep；三处都不能滑动会话。
+    # 列表没有账号依赖；详情 / 取图走 OptionalAccountDep（peek）。带 cookie 的公开读取也不能滑动。
     assert anon_client.get("/api/works").status_code == 200
     assert client.get("/api/works").status_code == 200
     assert client.get(f"/api/works/{work_id}").status_code == 200
@@ -313,6 +313,32 @@ def test_public_reads_use_peek_and_do_not_extend_sessions(
     with client.app.state.runtime.db.session_factory() as session:
         row = session.scalars(select(UserSession)).one()
         assert (row.expires_at, row.last_seen_at) == before
+
+
+def test_hidden_prompt_is_withheld_even_when_the_row_still_holds_it(
+    client: TestClient, anon_client: TestClient
+) -> None:
+    """`hide_prompt` 是展示开关：历史行 / 手改数据里残留提示词时，读取侧也不漏。"""
+
+    me = _me(client)
+    work_id = _insert_work(
+        client,
+        owner_id=int(me["id"]),
+        title="历史数据",
+        approved_at=datetime(2026, 2, 1, 12, 0, 0),
+        hide_prompt=True,
+    )
+    with client.app.state.runtime.db.session_factory() as session:
+        work = session.get(Work, work_id)
+        assert work is not None
+        work.positive_prompt = "残留的正向提示词"
+        work.negative_prompt = "残留的负向提示词"
+        session.commit()
+
+    detail = anon_client.get(f"/api/works/{work_id}").json()["work"]
+    assert detail["hide_prompt"] is True
+    assert detail["positive_prompt"] is None
+    assert detail["negative_prompt"] is None
 
 
 def test_offline_or_unknown_works_are_invisible_to_everyone(

@@ -561,8 +561,11 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 | `POST /api/account/delete` | `204` | 体：`{password, confirmation}`，`confirmation` 去首尾空白后必须是「删除」。硬删用户行、图片行与文件、会话、消息（外键级联 + 应用删文件），同时清 cookie；之后同邮箱可重新注册。确认词不对 → `400 E_BAD_REQUEST`；密码不对 → `401 E_LOGIN_FAILED`。**冻结账号也能注销**（ADR-0006 §6） |
 
 会话有效期 7 天，**滑动**：每次通过鉴权的请求都把它推到 `now + 7 天`（库里的 `expires_at` 与
-浏览器 cookie 的 `max-age` 一起滑动）。`/api/generate` 需要登录：未登录 `401 E_AUTH_REQUIRED`，
-冻结账号 `403 E_ACCOUNT_FROZEN`；L1 文本闸仍然在入队之前跑。
+浏览器 cookie 的 `max-age` 一起滑动）。**例外**：公开读取端点（`GET /api/works`、`GET /api/works/{id}`、
+`GET /api/works/{id}/image`）只校验会话、**不续期**——这是三端共用的读路径，看作品墙不该替别人
+延长登录；属主与管理员看到追溯字段时同样不续期，只有登录、`/api/auth/me`、写操作等鉴权路径才滑动。
+`/api/generate` 需要登录：未登录 `401 E_AUTH_REQUIRED`，冻结账号 `403 E_ACCOUNT_FROZEN`；L1 文本闸
+仍然在入队之前跑。
 
 管理员登录后前端直接落到 `/admin.html`（普通用户留在主页）；这是页面行为，不是接口契约。
 
@@ -921,10 +924,10 @@ ComfyUI 侧留下的东西：
 }
 ```
 
-- **详情只取已通过的作品**：不存在、未通过、已下架一律 `404 E_NOT_FOUND`，
-  `detail` 里带 `work_id`；对非属主且非管理员，属主与其他人看到的是同一个 404
-  （不区分「你的」与「别人的」）。唯一例外是**下架后的属主与管理员**：他们仍能读到详情
-  （`offline_at` / `offline_reason` 有值）与作品副本，用来追溯自己下架了什么；游客与他人 404。
+- **详情与取图只对「看得到的人」开放**：不存在、未通过、已下架的作品，对游客与他人一律
+  `404 E_NOT_FOUND`，`detail` 里带 `work_id`；游客与别人看到的是同一个 404（不区分「你的」
+  与「别人的」）。**例外**是下架后的属主与管理员：他们仍能读到详情（`offline_at` /
+  `offline_reason` 有值）与作品副本，用来追溯自己下架了什么；游客与他人 404。
 - 全部字段来自**作品快照**，不回头读 `image`：源图之后被改、被删、过期、作者注销都不影响详情。
 - `hide_prompt=true` 的作品，`positive_prompt` / `negative_prompt` 是 `null`（审批通过时就没有入库）；
   详情页显示「作者未公开参数」，其余元数据照常返回。

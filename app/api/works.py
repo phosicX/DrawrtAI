@@ -52,10 +52,11 @@ def list_works(
     summary="作品详情（公开，不含下载地址）",
 )
 def get_work(work_id: int, request: Request, viewer: OptionalAccountDep) -> WorkDetailResponse:
-    """游客可读；不存在 / 未通过 / 已下架统一 404。
+    """游客可读；不存在 / 未通过 / 已下架对游客与他人统一 404，属主与管理员可追溯。
 
     登录用户多一个 `is_owner`（作者本人为 true），其余字段与游客完全一致：
     隐藏提示词的作品，作者这里也只有 null——参数是可以公开或隐藏的，不是私有的。
+    属主与管理员看已下架作品时，`offline_at` / `offline_reason` 有值。
     """
 
     runtime = get_runtime(request)
@@ -70,9 +71,9 @@ def get_work(work_id: int, request: Request, viewer: OptionalAccountDep) -> Work
 def get_work_image(
     work_id: int, request: Request, viewer: OptionalAccountDep
 ) -> Response:
-    """作品自己的公开副本（WEBP）；不存在 / 未通过 / 已下架统一 404。
+    """作品自己的公开副本（WEBP）；不存在 / 未通过 / 已下架对游客与他人统一 404。
 
-    下架后只有属主与管理员还能取到（追溯用），其余人 404。
+    已下架的作品只有属主与管理员还能取到（追溯用），其余人 404。
     """
 
     runtime = get_runtime(request)

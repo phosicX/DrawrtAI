@@ -3149,6 +3149,16 @@ process.stdout.write(JSON.stringify({
     works.workPageRange({ total: 40, page: 3, page_size: 20 }),
     works.workPageRange({}),
   ].map((range) => [range.page, range.pages, range.hasPrev, range.hasNext]),
+  fallback: [
+    works.workWallFallbackPage({ total: 20, page: 2, page_size: 20, works: [] }, 2),
+    works.workWallFallbackPage({ total: 20, page: 1, page_size: 20, works: [items[0]] }, 1),
+    works.workWallFallbackPage({ total: 0, page: 1, page_size: 20, works: [] }, 1),
+  ],
+  status: [
+    works.workWallStatusText({ total: 0, page: 1, page_size: 20, works: [] }),
+    works.workWallStatusText({ total: 20, page: 1, page_size: 20, works: [] }),
+    works.workWallStatusText({ total: 20, page: 1, page_size: 20, works: [items[0]] }),
+  ],
 }));
 """
 
@@ -3218,6 +3228,13 @@ def test_work_wall_uses_the_works_own_image_url_and_has_no_download(
         [2, 3, True, True],
         [2, 2, True, False],
         [1, 1, False, False],
+    ]
+    # AC：最后一页被下架掏空 / 页码越界 → 重取被夹紧后的页；空墙与空页的文案分开。
+    assert rendered["fallback"] == [1, None, None]
+    assert rendered["status"] == [
+        rendered["empty"],
+        "这一页暂时没有作品。",
+        "",
     ]
 
 
@@ -3843,7 +3860,8 @@ def test_gallery_page_renders_the_public_work_wall_for_guests() -> None:
     assert "/js/work-detail.js" in text
     assert "listWorks" in text
     assert "renderWorkWall" in text
-    assert "workWallEmptyMessage" in text
+    assert "workWallStatusText" in text
+    assert "workWallFallbackPage" in text
     # 详情弹窗与下架（#75）：模块挂载，页面注入 API 与二次确认文案。
     assert "mountWorkDetailDialog" in text
     assert "workDetail" in text

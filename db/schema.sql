@@ -199,6 +199,7 @@ CREATE TABLE IF NOT EXISTS work (
   reviewed_by_nickname VARCHAR(50) COMMENT '审批人昵称快照（#86）；迁移前通过的作品为 NULL',
   offline_at DATETIME(6),
   offline_reason VARCHAR(200),
+  offline_by_nickname VARCHAR(50) COMMENT '下架人昵称快照（#90）；迁移前下架的作品为 NULL',
   PRIMARY KEY (id),
   CONSTRAINT fk_work_submission FOREIGN KEY (submission_id) REFERENCES submission (id) ON DELETE SET NULL,
   CONSTRAINT fk_work_owner FOREIGN KEY (owner_id) REFERENCES app_user (id) ON DELETE SET NULL,

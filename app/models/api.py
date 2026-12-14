@@ -772,6 +772,9 @@ class WorkDetailInfo(BaseModel):
         description="下架时间；公开详情里恒为 null，属主与管理员追溯时才有值"
     )
     offline_reason: str | None = Field(description="管理员强制下架的理由；作者自下架为 null")
+    offline_by_nickname: str | None = Field(
+        description="下架人昵称快照（#90）；迁移前下架的作品为 null，作品行没下架时为 null"
+    )
     is_owner: bool = Field(description="当前请求者是不是作者；不是鉴权")
     image_url: str = Field(description="作品公开副本（WEBP）；没有下载端点")
 

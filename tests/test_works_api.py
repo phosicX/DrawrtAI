@@ -371,6 +371,8 @@ def test_offline_or_unknown_works_are_invisible_to_everyone(
             trace = user.get(f"/api/works/{work_id}")
             assert trace.status_code == 200, trace.text
             assert trace.json()["work"]["offline_reason"] == "测试下架"
+            # 直接改库的历史行没有下架人快照：NULL 表示「不知道」，不编一个名字（#90）。
+            assert trace.json()["work"]["offline_by_nickname"] is None
             assert user.get(f"/api/works/{work_id}/image").status_code == 200
             admin_view = admin.get(f"/api/works/{work_id}")
             assert admin_view.status_code == 200, admin_view.text
@@ -468,6 +470,7 @@ DETAIL_FIELDS = {
     "approved_at",
     "offline_at",
     "offline_reason",
+    "offline_by_nickname",
     "is_owner",
     "image_url",
 }
@@ -500,6 +503,7 @@ def test_detail_shows_public_metadata_and_marks_the_owner(
             assert work["steps"] > 0 and work["width"] == 1024 and work["height"] == 1024
             assert work["image_url"] == f"/api/works/{work_id}/image"
             assert work["offline_at"] is None and work["offline_reason"] is None
+            assert work["offline_by_nickname"] is None, "没下架的作品没有下架人"
             assert work["is_owner"] is False
             # 公开面仍然没有下载端点（AC：不提供下载）。
             assert "download" not in guest.text.lower()

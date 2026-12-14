@@ -439,6 +439,9 @@ class Work(Base):
     )
     offline_at: Mapped[datetime | None] = mapped_column(Timestamp, nullable=True)
     offline_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    offline_by_nickname: Mapped[str | None] = mapped_column(
+        String(50), nullable=True, comment="下架人昵称快照（#90）；迁移前下架的作品为 NULL"
+    )
 
 
 class Message(Base):

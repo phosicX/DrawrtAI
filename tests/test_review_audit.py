@@ -18,6 +18,7 @@ from app.db.models import AppUser, Message, Submission, Work
 from tests.fake_comfy import FakeComfyServer
 from tests.helpers import (
     TEST_PASSWORD,
+    delete_account,
     generate_task,
     make_client,
     promote_to_admin,
@@ -84,13 +85,6 @@ def _admin_user(client: TestClient) -> AppUser:
 
 def _user_id(client: TestClient) -> int:
     return int(client.get("/api/auth/me").json()["user"]["id"])
-
-
-def _delete_account(client: TestClient) -> None:
-    response = client.post(
-        "/api/account/delete", json={"password": TEST_PASSWORD, "confirmation": "删除"}
-    )
-    assert response.status_code == 204, response.text
 
 
 def test_approval_snapshot_survives_source_image_deletion(
@@ -166,7 +160,7 @@ def test_work_and_snapshot_survive_author_account_deletion(
             assert approved.status_code == 200, approved.text
             nickname = _admin_user(admin).nickname
 
-            _delete_account(user)
+            delete_account(user)
 
             works = _works(user)
             assert len(works) == 1, "AC1：作者注销后作品仍在"

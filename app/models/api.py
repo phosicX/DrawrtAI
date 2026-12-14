@@ -740,6 +740,63 @@ class WorkListResponse(BaseModel):
     page_size: int
 
 
+class WorkDetailInfo(BaseModel):
+    """作品详情（#75）：公开面能看到的全部字段，**没有下载地址**。
+
+    - `image_url` 只指向作品自己的公开副本（与列表同一口径）；
+    - `hide_prompt=1` 的作品，`positive_prompt` / `negative_prompt` 都是 `null`：
+      作者把参数藏起来之后，公开面与审批面都拿不到（ADR-0007 §6）；
+    - `is_owner` 只告诉页面"给不给下架按钮"，不是鉴权：非属主拿到的字段与游客完全一致。
+    """
+
+    id: int
+    title: str
+    description: str | None
+    author_nickname: str = Field(description="作者昵称快照；作者注销后为「已注销」")
+    hide_prompt: bool = Field(description="作者是否隐藏了生成参数")
+    model: str
+    model_name: str
+    positive_prompt: str | None = Field(description="隐藏提示词时为 null")
+    negative_prompt: str | None = Field(description="隐藏提示词时为 null")
+    steps: int
+    cfg: float
+    sampler: str
+    scheduler: str
+    denoise: float
+    seed: int
+    width: int
+    height: int
+    source_created_at: datetime = Field(description="原图的生成时间（快照）")
+    approved_at: datetime
+    offline_at: datetime | None = Field(description="下架时间；仍可见的详情里恒为 null")
+    offline_reason: str | None = Field(description="管理员强制下架的理由；作者自下架为 null")
+    is_owner: bool = Field(description="当前请求者是不是作者；不是鉴权")
+    image_url: str = Field(description="作品公开副本（WEBP）；没有下载端点")
+
+
+class WorkDetailResponse(BaseModel):
+    """`GET /api/works/{id}`：单件作品的公开详情。"""
+
+    work: WorkDetailInfo
+
+
+class OfflineWorkRequest(BaseModel):
+    """下架作品的请求体（#75）。
+
+    作者自己下架不需要理由（`POST /api/works/{id}/offline` 可以不带 body）；
+    管理员强制下架走 `POST /api/admin/works/{id}/offline`，理由去首尾空白后必填、≤200
+    （ADR-0007 §5）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(
+        default="",
+        max_length=1000,
+        description="强制下架理由：去首尾空白后 1–200 字；作者下架时不用传",
+    )
+
+
 class ModelTypeInfo(BaseModel):
     """一个模型家族：共享分辨率白名单，内部若干模型。"""
 

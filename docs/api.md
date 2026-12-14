@@ -853,12 +853,12 @@ ComfyUI 侧留下的东西：
 | 方法 | 路径 | 权限 | 成功 | 主要错误 |
 |---|---|---|---|---|
 | GET | `/api/works` | 游客 | `200`（通过时间倒序、每页 20） | — |
-| GET | `/api/works/{id}` | 游客 | `200` | `404 E_NOT_FOUND`（不存在 / 未通过 / 已下架，非属主不区分） |
+| GET | `/api/works/{id}` | 游客 | `200` | `404 E_NOT_FOUND`（不存在 / 未通过 / 已下架；非属主且非管理员不区分） |
 | GET | `/api/works/{id}/image` | 游客 | `200`（公开副本 WEBP；**没有下载端点**） | `404 E_NOT_FOUND` |
 | POST | `/api/works/{id}/offline` | 作者（立即生效） | `200` | `404 E_NOT_FOUND` |
 
-#74 已落地的是**最简公开面**：列表与作品自己的图片副本；详情、复用参数、下架与页面分页
-由 #75 补完。以下字段与行为以 #74 为准，后续票只能加字段，不能改语义。
+#74 落地列表与作品自己的图片副本；#75 补齐详情、复用参数、下架与管理员的强制下架。
+以下字段与行为以 #74 / #75 为准，后续票只能加字段，不能改语义。
 
 `GET /api/works?page=1`：
 
@@ -887,9 +887,65 @@ ComfyUI 侧留下的东西：
 - `image_url` **只指向作品自己的公开副本**（`var/works/<id>.webp`），不是源图地址；
   公开面**没有下载端点**、没有 `download_url`。
 - `author_nickname` 是通过时的昵称快照；作者注销后固定显示「已注销」（不回落旧昵称）。
+- 页面分页（#75）由画廊页按 `total` / `page_size` 翻页：越界页给空列表，不报错。
+
+`GET /api/works/{id}`（#75，游客可读）：
+
+```json
+{
+  "work": {
+    "id": 12,
+    "title": "晚风里的图书馆",
+    "description": "傍晚的阅览室。",
+    "author_nickname": "小明",
+    "hide_prompt": false,
+    "model": "sdxl_base",
+    "model_name": "SDXL Base 1.0",
+    "positive_prompt": "evening library",
+    "negative_prompt": "nsfw",
+    "steps": 25,
+    "cfg": 6.5,
+    "sampler": "dpmpp_2m",
+    "scheduler": "karras",
+    "denoise": 0.55,
+    "seed": 42,
+    "width": 1024,
+    "height": 1024,
+    "source_created_at": "2026-12-13T23:58:00",
+    "approved_at": "2026-12-14T02:00:00",
+    "offline_at": null,
+    "offline_reason": null,
+    "is_owner": false,
+    "image_url": "/api/works/12/image"
+  }
+}
+```
+
+- **详情只取已通过的作品**：不存在、未通过、已下架一律 `404 E_NOT_FOUND`，
+  `detail` 里带 `work_id`；对非属主且非管理员，属主与其他人看到的是同一个 404
+  （不区分「你的」与「别人的」）。唯一例外是**下架后的属主与管理员**：他们仍能读到详情
+  （`offline_at` / `offline_reason` 有值）与作品副本，用来追溯自己下架了什么；游客与他人 404。
+- 全部字段来自**作品快照**，不回头读 `image`：源图之后被改、被删、过期、作者注销都不影响详情。
+- `hide_prompt=true` 的作品，`positive_prompt` / `negative_prompt` 是 `null`（审批通过时就没有入库）；
+  详情页显示「作者未公开参数」，其余元数据照常返回。
+- `is_owner` 表示**当前登录用户**（游客一律 `false`）是不是作者——前端按它决定是否显示「下架作品」。
+- 公开面没有下载地址：响应里没有 `download_url`，图片只有 `image_url` 这一个副本地址。
 
 `GET /api/works/{id}/image` 返回 `image/webp`，字节与审批时用的审阅副本完全相同（不缩放、
-不重编码）；作品不存在、已下架、副本文件缺失一律 `404 E_NOT_FOUND`。**没有** `/download`。
+不重编码）；作品不存在、已下架（非属主且非管理员）、副本文件缺失一律 `404 E_NOT_FOUND`。
+下架后的属主与管理员仍可取到这张副本（追溯用）。**没有** `/download`。
+
+`POST /api/works/{id}/offline`（#75，作者本人，立即生效）：
+
+- 成功 `200 {"work": <同上>}`，其中 `offline_at` 已有值、`offline_reason` 为 `null`（作者下架不需要理由）。
+- 下架后作品行仍在，但**对非属主与非管理员立刻消失**（列表、详情、取图都按 404 处理）；
+  属主与管理员仍可通过详情与副本追溯。作品副本文件保留。
+- 同一件作品重复下架、或不是作者本人 → `404 E_NOT_FOUND`；游客 → `401 E_AUTH_REQUIRED`；
+  冻结账号 → `403 E_ACCOUNT_FROZEN`（与投稿 / 生成同一套账号判据）。
+- 关联的投稿行同时置为 `offline`：作者可以改标题 / 描述后重新投稿（同一张资产不再被
+  「已上架」锁住）。审批拒绝理由字段不动，下架理由记在作品行与通知里。
+- 作者每下架一次都收到一条 `work_review` 消息：正文含作品标题与时间；管理员强制下架时
+  还含理由与管理员昵称（作者自己下架时没有「谁」，因为动作就是作者本人）。
 
 ### 5.4 审批（#74，管理员）
 
@@ -902,7 +958,11 @@ ComfyUI 侧留下的东西：
 | POST | `/api/admin/submissions/{id}/reject` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`403 E_FORBIDDEN`、`404 E_NOT_FOUND` |
 | POST | `/api/admin/works/{id}/offline` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`404 E_NOT_FOUND` |
 
-`POST /api/admin/works/{id}/offline` 由 #75 落地；#74 只有投稿审批。
+`POST /api/admin/works/{id}/offline` 是 #75 补的**强制下架**：理由必填（与拒绝投稿同一口径，
+去首尾空白后 1–200 字），下架后作品立刻从公开面消失（属主与管理员仍可追溯）；作者收到一条
+`work_review` 消息（正文含理由、审批人昵称与 UTC 时间）；作品行与投稿行同时记为 `offline`
+（下架理由只写在作品行与消息里，不覆写投稿的审批拒绝理由 `reason`），作者可以改标题 /
+描述后重新投稿。已下架 / 不存在的作品按 `404 E_NOT_FOUND` 处理，同一件作品不重复下架。
 
 - **只有待审队列**：`GET /api/admin/submissions?status=pending` 只接受 `pending`，其余值
   → `400 E_BAD_REQUEST`；按 `created_at` 升序（先到先审），响应

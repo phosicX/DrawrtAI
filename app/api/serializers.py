@@ -20,6 +20,7 @@ from app.models.api import (
     SubmissionStatus,
     TaskResponse,
     UserInfo,
+    WorkDetailInfo,
     WorkInfo,
 )
 from app.services.accounts import Account
@@ -31,7 +32,7 @@ from app.services.prompt import RewrittenPrompts
 from app.services.publication import ReviewSubmission
 from app.services.queue import ImageRecord, QueuePosition, Task
 from app.services.submissions import SubmissionItem
-from app.services.works import WorkSummary
+from app.services.works import WorkDetail, WorkSummary
 
 #: 与 `app/db/models.py` 的 CHECK 约束同值；cast 只是告诉类型检查器"库已经校验过"。
 Role = Literal["user", "admin"]
@@ -208,6 +209,36 @@ def work_info(item: WorkSummary) -> WorkInfo:
         width=item.width,
         height=item.height,
         approved_at=item.approved_at,
+    )
+
+
+def work_detail_info(item: WorkDetail) -> WorkDetailInfo:
+    """作品详情 → 对外字段。提示词原样透传：隐藏与否在写入作品时就决定了（库里是 NULL）。"""
+
+    return WorkDetailInfo(
+        id=item.id,
+        title=item.title,
+        description=item.description,
+        author_nickname=item.author_nickname,
+        hide_prompt=item.hide_prompt,
+        model=item.model,
+        model_name=item.model_name,
+        positive_prompt=item.positive_prompt,
+        negative_prompt=item.negative_prompt,
+        steps=item.steps,
+        cfg=item.cfg,
+        sampler=item.sampler,
+        scheduler=item.scheduler,
+        denoise=item.denoise,
+        seed=item.seed,
+        width=item.width,
+        height=item.height,
+        source_created_at=item.source_created_at,
+        approved_at=item.approved_at,
+        offline_at=item.offline_at,
+        offline_reason=item.offline_reason,
+        is_owner=item.is_owner,
+        image_url=f"/api/works/{item.id}/image",
     )
 
 

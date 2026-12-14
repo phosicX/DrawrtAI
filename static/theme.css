@@ -477,6 +477,35 @@ body.page-admin td {
   margin: var(--space-4) 0;
 }
 
+/* 审阅弹窗（#74）：与 #detail-dialog 的图片 / 元数据同一套排版，只是作用域不同。 */
+#review-dialog {
+  max-width: min(46rem, 92vw);
+}
+
+#review-dialog .review-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-muted);
+}
+
+#review-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-3) 0;
+}
+
+#review-meta dt {
+  color: var(--color-text-strong);
+}
+
+#review-meta dd {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ---- 页面：画廊 / 投稿（#73） ---- */
 
 body.page-gallery .gallery {

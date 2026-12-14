@@ -279,8 +279,8 @@ app/
   api/             路由（thin）
   core/            config, errors, logging, clock（可注入时钟）
   services/        accounts / admin / artifacts / assets / comfy / images / llm / messages /
-                   model_catalogue / prompt / queue / review / runtime / submissions / text_gate /
-                   warmup / workflow
+                   model_catalogue / prompt / publication / queue / review / runtime / submissions /
+                   text_gate / warmup / works / workflow
   models/          pydantic schema
   db/              引擎 / 会话 / SQLAlchemy 模型（v0.2，ADR-0006）
 static/            无构建链前端：index.html（主页）+ space.html（用户页）+ gallery.html（画廊 / 投稿）

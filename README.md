@@ -154,6 +154,8 @@ app/
                      queue（任务与串行 worker）、images（按 id 落盘/转码/图片行 + 保留期清理）、
                      assets（资产：加入 / 移出 / 配额，v0.3）、
                      submissions（投稿：从资产进待审、配额 / 锁定、撤回，v0.3）、
+                     publication（发布审批：待审队列、通过 / 拒绝、作品快照，v0.3）、
+                     works（作品墙公开列表与作品自己的副本，v0.3）、
                      accounts（注册/登录/会话，v0.2）、
                      messages（冻结 / 解冻通知与未读，v0.2）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime

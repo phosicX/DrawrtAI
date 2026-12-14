@@ -293,6 +293,21 @@ export async function withdrawSubmission(id) {
   return result.data.submission;
 }
 
+// ---- 作品墙（#74）：公开列表；游客也能读，图片地址是作品自己的公开副本 ----
+
+/**
+ * 一页作品墙（通过时间倒序、每页 20）。返回 `{works, total, page, page_size}`；
+ * 每个作品带 `image_url`（`/api/works/<id>/image`），公开面没有下载地址。
+ */
+export async function listWorks(page) {
+  const query = '?page=' + encodeURIComponent(page || 1);
+  const result = await requestJson('/api/works' + query);
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
 // ---- 管理端（#51）：只有 admin 能调；非 admin / 冻结的 admin 一律 403 ----
 
 /** 分页用户列表。返回 `{users, total, page, page_size}`。 */
@@ -327,4 +342,50 @@ export async function unfreezeUser(id) {
     throw parseError(result.status, result.data);
   }
   return result.data.user;
+}
+
+// ---- 发布审批（#74）：待审队列、审阅详情、通过 / 拒绝 ----
+
+/** 待审投稿（最早提交的在前）。返回 `{submissions, total}`；列表不含提示词。 */
+export async function listPendingSubmissions() {
+  const result = await requestJson('/api/admin/submissions?status=pending');
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
+/** 单条投稿的审阅详情（元数据快照；`image_url` 只在 pending 时有值）。 */
+export async function reviewSubmission(id) {
+  const result = await requestJson(
+    '/api/admin/submissions/' + encodeURIComponent(id)
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.submission;
+}
+
+/** 通过投稿；后端生成作品、移走审阅副本并发消息。 */
+export async function approveSubmission(id) {
+  const result = await requestJson(
+    '/api/admin/submissions/' + encodeURIComponent(id) + '/approve',
+    { method: 'POST' }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.submission;
+}
+
+/** 拒绝投稿；理由必填（≤200 字），页面先校验一次，服务端仍会再判。 */
+export async function rejectSubmission(id, reason) {
+  const result = await requestJson(
+    '/api/admin/submissions/' + encodeURIComponent(id) + '/reject',
+    jsonBody({ reason: reason })
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.submission;
 }

@@ -18,6 +18,7 @@ from app.services.images import ImageLibrary, ImageStore
 from app.services.messages import Messages
 from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.prompt import build_rewriter
+from app.services.publication import PublicationReview
 from app.services.queue import TaskService
 from app.services.submissions import SubmissionService
 from app.services.text_gate import BlocklistError, TextReviewer, build_text_gate
@@ -28,6 +29,7 @@ from app.services.workflow import (
     validate_template,
     validate_upscale_template,
 )
+from app.services.works import Works
 
 
 class Runtime:
@@ -78,6 +80,10 @@ class Runtime:
             max_attempts=settings.submit_attempt_max,
             history_max=settings.submit_history_max,
         )
+        # v0.3 发布审批（#74）：管理员看待审、通过 / 拒绝；通过后写作品行与公开副本。
+        self.publication = PublicationReview(self.db, settings.clock, self.images)
+        # v0.3 作品墙（#74）：公开列表与作品自己的图片副本（游客可读）。
+        self.works = Works(self.db, self.images)
         # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程；注销时由它清图片。
         self.accounts = Accounts(
             self.db,
@@ -104,6 +110,8 @@ class Runtime:
         setup_logging()
         # 数据库先于一切后台线程：缺库/缺表时立刻拒绝启动，不启动 worker 与清理线程。
         self.db.start()
+        # 作品副本清点先于 worker：审阅副本 / 作品副本都是启动时收无主文件，不是运行期竞态。
+        self.works.sweep_orphans()
         # 图片清理线程第一件事是清无主文件：必须在 worker 开始写文件之前跑完。
         self.image_library.start()
         self.accounts.start()

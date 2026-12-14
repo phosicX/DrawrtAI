@@ -6,7 +6,8 @@
 > 改契约的顺序：先改本文件 → 再改 `app/models/api.py` 与 `app/core/errors.py` → 最后改实现与测试。
 > `tests/test_errors.py` 会守住「本文件的错误码表 == 代码里的枚举」。
 
-- 版本：v0.2.0（§1–§4 全量）；v0.3 端点见 §5（§5.1 资产已由 #71 落地，其余仍为占位）
+- 版本：v0.2.0（§1–§4 全量）；v0.3 端点见 §5（§5.1 / §5.2 / §5.3 最简面 / §5.4 / §5.5 已落地，
+  完整公开面见 #75）
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
@@ -45,11 +46,11 @@
 | `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 展示图转码失败 / 生成侧配置或内部错误（ADR-0004） |
 | `E_REVIEW_DOWN` | 503 | 拿不到 Nudenet verdict（缺失 / 看不懂 / 张数对不上），按 fail-closed 拒绝（#2、ADR-0002） |
 | `E_LLM_TIMEOUT` | 504 | 提示词改写超时或拒答（#7）。**L1 云端复核超时不算这一类**：按"不可达"降级放行，见 `docs/moderation.md` |
-| `E_IMAGE_GONE` | 410 | 行还在但像素已不可取回：未收藏、未入资产且超过保留期（墓碑窗口内恒定 410），或文件被清理 / 手工删除（ADR-0006 §5） |
+| `E_IMAGE_GONE` | 410 | 行还在但像素已不可取回：未收藏、未入资产且超过保留期（墓碑窗口内恒定 410），或文件被清理 / 手工删除（ADR-0006 §5）；审批通过时审阅副本已不在也用它（#74） |
 | `E_AUTH_REQUIRED` | 401 | 没登录或会话过期：需要登录的端点（生成、队列、任务查询、取图、账号） |
 | `E_LOGIN_FAILED` | 401 | 邮箱或密码不正确；**不区分**这两种情况（ADR-0006 §2） |
 | `E_ACCOUNT_FROZEN` | 403 | 冻结账号做写操作（生成、改昵称、改密码、收藏、删图、加入 / 移出资产）（ADR-0006 §6） |
-| `E_FORBIDDEN` | 403 | 权限不足：非 admin 访问管理端点。**属主不符不报 403**——与"不存在"同回 404，防枚举（ADR-0006 §4） |
+| `E_FORBIDDEN` | 403 | 权限不足：非 admin 访问管理端点，或管理员审批自己的投稿。**属主不符不报 403**——与"不存在"同回 404，防枚举（ADR-0006 §4） |
 | `E_NOT_FOUND` | 404 | 目标不存在或无权查看：按 id 取图时别人的图与不存在的图同回本码（归档图过期 404） |
 | `E_EMAIL_TAKEN` | 409 | 邮箱已注册 |
 | `E_ASSET_FULL` | 409 | 资产张数达到 `ASSET_MAX`（默认 200）：移出一张再加（v0.3，#71 消费） |
@@ -701,11 +702,11 @@ ComfyUI 侧留下的东西：
   `<ComfyUI 的 --input-directory>/drawrtai_up_*.png`；那个目录只在 ComfyUI 那台机器上存在，
   所以不做成配置项（`COMFY_OUTPUT_DIR` 那套自动清理对它不适用）。
 
-## 5. v0.3 端点（§5.1 / §5.2 / §5.5 已落地，其余为占位）
+## 5. v0.3 端点（§5.1 / §5.2 / §5.3 最简面 / §5.4 投稿审批 / §5.5 已落地；完整公开面见 #75）
 
 本节立"**有哪些端点、谁能用、成功与主要失败状态码**"；行为与字段细节由各功能票补进来：
-资产 #71（已补，§5.1）、投稿 #73（已补，§5.2）、超分 #72（已补，§5.5）、
-审批与公开列表 #74、公开面完整化 #75。
+资产 #71（已补，§5.1）、投稿 #73（已补，§5.2）、审批与最简公开列表 #74（已补，§5.3 / §5.4）、
+超分 #72（已补，§5.5）、公开面完整化 #75（详情 / 复用 / 下架 / 页面分页）。
 后续实现落地时把细节补进对应小节，**路径与权限不许变**（变了就是契约变更，要走 PR）。
 
 角色：`游客` = 不登录；`本人` = 登录且是资源属主；`管理员` = `role='admin'`。
@@ -854,16 +855,75 @@ ComfyUI 侧留下的东西：
 | GET | `/api/works/{id}/image` | 游客 | `200`（公开副本 WEBP；**没有下载端点**） | `404 E_NOT_FOUND` |
 | POST | `/api/works/{id}/offline` | 作者（立即生效） | `200` | `404 E_NOT_FOUND` |
 
+#74 已落地的是**最简公开面**：列表与作品自己的图片副本；详情、复用参数、下架与页面分页
+由 #75 补完。以下字段与行为以 #74 为准，后续票只能加字段，不能改语义。
+
+`GET /api/works?page=1`：
+
+```json
+{
+  "works": [
+    {
+      "id": 12,
+      "title": "晚风里的图书馆",
+      "author_nickname": "小明",
+      "image_url": "/api/works/12/image",
+      "width": 1024,
+      "height": 1024,
+      "approved_at": "2026-12-14T02:00:00"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20
+}
+```
+
+- **游客可读**，不要求登录；`page` 从 1 开始，每页固定 20，越界页码返回空 `works`（不是 404）。
+- 只列 **已通过且未下架**（`offline_at IS NULL`）的作品，按 `approved_at` 倒序（同刻按 id 倒序）；
+  未通过、被拒、待审、已下架的投稿/作品都不会出现。
+- `image_url` **只指向作品自己的公开副本**（`var/works/<id>.webp`），不是源图地址；
+  公开面**没有下载端点**、没有 `download_url`。
+- `author_nickname` 是通过时的昵称快照；作者注销后固定显示「已注销」（不回落旧昵称）。
+
+`GET /api/works/{id}/image` 返回 `image/webp`，字节与审批时用的审阅副本完全相同（不缩放、
+不重编码）；作品不存在、已下架、副本文件缺失一律 `404 E_NOT_FOUND`。**没有** `/download`。
+
 ### 5.4 审批（#74，管理员）
 
 | 方法 | 路径 | 权限 | 成功 | 主要错误 |
 |---|---|---|---|---|
-| GET | `/api/admin/submissions` | 管理员（可按 `status=pending` 过滤） | `200` | `403 E_FORBIDDEN` |
-| GET | `/api/admin/submissions/{id}` | 管理员（审阅副本 + 标题描述 + 元数据快照） | `200` | `404 E_NOT_FOUND` |
+| GET | `/api/admin/submissions` | 管理员（只列 `pending`） | `200` | `403 E_FORBIDDEN` |
+| GET | `/api/admin/submissions/{id}` | 管理员（**仅 `pending`**：审阅副本 + 标题描述 + 元数据快照） | `200` | `404 E_NOT_FOUND` |
 | GET | `/api/admin/submissions/{id}/image` | 管理员（**仅 `pending`**） | `200` | `404 E_NOT_FOUND` |
-| POST | `/api/admin/submissions/{id}/approve` | 管理员（不能审批自己的投稿） | `200` | `404 E_NOT_FOUND` |
-| POST | `/api/admin/submissions/{id}/reject` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`404 E_NOT_FOUND` |
+| POST | `/api/admin/submissions/{id}/approve` | 管理员（不能审批自己的投稿） | `200` | `404 E_NOT_FOUND`、`403 E_FORBIDDEN`、`400 E_BAD_REQUEST`、`410 E_IMAGE_GONE` |
+| POST | `/api/admin/submissions/{id}/reject` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`403 E_FORBIDDEN`、`404 E_NOT_FOUND` |
 | POST | `/api/admin/works/{id}/offline` | 管理员（理由必填 ≤200） | `200` | `400 E_BAD_REQUEST`、`404 E_NOT_FOUND` |
+
+`POST /api/admin/works/{id}/offline` 由 #75 落地；#74 只有投稿审批。
+
+- **只有待审队列**：`GET /api/admin/submissions?status=pending` 只接受 `pending`，其余值
+  → `400 E_BAD_REQUEST`；按 `created_at` 升序（先到先审），响应
+  `{"submissions": [...], "total": N}`。列表项只有队列字段（id / 标题 / 作者昵称 / 提交时间 /
+  投稿次数 / `text_degraded` / `image_url`），**不含提示词与元数据快照**——点开才取详情。
+- **没有按用户浏览图库的端点**：管理员能看到的图片只有 `pending` 投稿的审阅副本；不存在
+  `/api/admin/images`、`/api/admin/users/{id}/images` 之类入口（ADR-0007 §5）。
+- `GET /api/admin/submissions/{id}` **只取待审投稿**（已通过 / 被拒 / 撤回 / 下架按不存在处理）：
+  返回投稿快照——标题 / 描述 / `hide_prompt` / `text_degraded` /
+  作者昵称 / `model` / `model_name` / `prompt` / `negative_prompt` / `steps` / `cfg` / `sampler` /
+  `scheduler` / `denoise` / `seed` / 宽高 / `source_created_at` / 审计字段。审计写在投稿行上、
+  没有改写入口；后台不提供"已审记录回看"，`image_url` 只在 `pending` 时非空。
+- `hide_prompt=true` 的投稿，`prompt` / `negative_prompt` 在库里就是 NULL，审批响应不会补出来。
+- **通过**：生成 `work` 行（作者昵称、标题、描述、隐藏标记、元数据全部取自投稿快照）、把审阅副本
+  **move** 到 `var/works/<work_id>.webp`（字节不变）、写审计（`reviewed_by` / `reviewed_at`）、
+  发一条 `work_review` 消息（带 `submission_id` / `work_id`）。源图之后被删、过期、作者注销都不
+  影响作品。审阅副本已不在 → `410 E_IMAGE_GONE`，投稿保持 `pending`。
+- **拒绝**：`reason` 去首尾空白后 1–200 字；写审计与一条 `work_review` 消息（`work_id` 为空），
+  删除审阅副本，不产生作品。
+- **状态机**：只有 `pending` 能通过 / 拒绝；审过之后再调用 → `400 E_BAD_REQUEST`，审计字段
+  不会被覆盖。管理员不能审批自己的投稿 → `403 E_FORBIDDEN`（管理员账号本身也不能投稿）。
+- 非管理员访问以上端点 → `403 E_FORBIDDEN`；游客 → `401 E_AUTH_REQUIRED`；冻结的管理员
+  → `403 E_ACCOUNT_FROZEN`。
 
 ### 5.5 超分（#72）
 

@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         database.stop()
 
     print(f"管理员已创建：{account.email}（id={account.id}）")
-    print("用这个邮箱在网站主页登录，登录后会进入 /admin.html。")
+    print("用这个邮箱在文生图页登录，登录后会进入 /admin.html。")
     return 0
 
 

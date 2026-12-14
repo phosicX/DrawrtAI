@@ -310,14 +310,14 @@ td {
 /* ---- 页面：首页 / 文生图 ---- */
 
 /* 首页入口壳（#76）：两列入门卡片，视觉细化留给 #77。 */
-.home-entries {
+body.page-home .home-entries {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
   gap: var(--space-4);
   margin-top: var(--space-5);
 }
 
-.home-entry {
+body.page-home .home-entry {
   display: block;
   padding: var(--space-4);
   border: 1px solid var(--color-border-soft);
@@ -325,12 +325,12 @@ td {
   text-decoration: none;
 }
 
-.home-entry:hover,
-.home-entry:focus-visible {
+body.page-home .home-entry:hover,
+body.page-home .home-entry:focus-visible {
   border-color: var(--color-border);
 }
 
-.home-entry h2 {
+body.page-home .home-entry h2 {
   margin-top: 0;
   font-size: var(--font-size-lg);
 }

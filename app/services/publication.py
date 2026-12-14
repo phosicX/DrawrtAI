@@ -92,14 +92,18 @@ class PublicationReview:
         self._store = store
 
     # ---- 读取 -------------------------------------------------------------
-    def list_pending(self) -> list[ReviewSubmission]:
-        """待审队列，**最早提交的在前**（先到先审，避免个别人一直排不上）。"""
+    def list_pending(self, *, status: str = "pending") -> list[ReviewSubmission]:
+        """待审队列，**最早提交的在前**（先到先审，避免个别人一直排不上）。
+
+        `status` 由路由的 `Literal["pending"]` 限定，这里保留参数是为了让审批队列的过滤条件
+        只有一处——将来要回看某种状态时不用再开第二条查询路径。
+        """
 
         with self._db.session_factory() as session:
             rows = list(
                 session.scalars(
                     select(Submission)
-                    .where(Submission.status == "pending")
+                    .where(Submission.status == status)
                     .order_by(Submission.created_at.asc(), Submission.id.asc())
                 ).all()
             )

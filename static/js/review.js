@@ -75,7 +75,7 @@ export function renderReviewCards(submissions, container, actions, doc = globalT
 
     const open = doc.createElement('button');
     open.type = 'button';
-    open.className = 'btn btn--primary';
+    open.className = 'btn';
     open.textContent = '审阅';
     open.addEventListener('click', function () {
       if (actions && actions.onOpen) {

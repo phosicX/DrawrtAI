@@ -43,7 +43,7 @@ def list_pending_submissions(
     """最早提交的在前；只含 `pending`，不提供按用户浏览图片的能力。"""
 
     runtime = get_runtime(request)
-    items = runtime.publication.list_pending()
+    items = runtime.publication.list_pending(status=status)
     return ReviewSubmissionListResponse(
         submissions=[review_submission_summary(item) for item in items],
         total=len(items),
@@ -58,7 +58,7 @@ def list_pending_submissions(
 def get_review_submission(
     submission_id: int, request: Request, admin: AdminDep
 ) -> ReviewSubmissionResponse:
-    """标题描述 + 审阅图 + 投稿时的元数据快照；已审过的行可回看审计，但没有审阅图。"""
+    """标题描述 + 审阅图 + 投稿时的元数据快照；**只取待审投稿**，其余状态一律 404。"""
 
     runtime = get_runtime(request)
     try:

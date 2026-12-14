@@ -49,6 +49,7 @@ WORKS_JS = STATIC_DIR / "js" / "works.js"
 WORK_DETAIL_JS = STATIC_DIR / "js" / "work-detail.js"
 REVIEW_JS = STATIC_DIR / "js" / "review.js"
 INDEX_HTML = STATIC_DIR / "index.html"
+HOME_HTML = STATIC_DIR / "home.html"
 SPACE_HTML = STATIC_DIR / "space.html"
 GALLERY_HTML = STATIC_DIR / "gallery.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
@@ -1083,7 +1084,7 @@ def test_messages_module_renders_kind_time_and_body(tmp_path: Path) -> None:
 
 
 def test_index_page_shows_the_unread_badge() -> None:
-    """#53：主页导航也要显示未读数，而不是只有用户页显示。"""
+    """#53：文生图页导航也要显示未读数，而不是只有用户页显示。"""
 
     text = INDEX_HTML.read_text(encoding="utf-8")
     assert "unreadForNav" in text
@@ -1138,7 +1139,7 @@ def test_space_page_has_the_five_tabs_and_no_delete_account_button() -> None:
         assert f'id="tab-{tab}"' in text
         assert f'id="panel-{tab}"' in text
     assert "注销" not in text
-    # 与主页同一条红线：页面不构造 img.src，也不引用图片端点（#47 不碰图片归属）。
+    # 与文生图页同一条红线：页面不构造 img.src，也不引用图片端点（#47 不碰图片归属）。
     assert "img.src" not in text
     assert "/images/" not in text
 
@@ -1176,7 +1177,7 @@ def test_space_messages_panel_uses_the_message_module_and_cannot_delete() -> Non
 
 
 def test_index_page_wires_the_login_dialog_and_gated_submit() -> None:
-    """主页：导航条、登录/注册框、未登录时拦截提交并在登录后重放（#47）。"""
+    """文生图页：导航条、登录/注册框、未登录时拦截提交并在登录后重放（#47）。"""
 
     text = INDEX_HTML.read_text(encoding="utf-8")
     assert 'id="site-nav"' in text
@@ -1323,7 +1324,7 @@ def test_admin_page_lists_accounts_without_any_image_or_prompt_surface() -> None
 
 
 def test_admin_login_lands_on_the_admin_page(tmp_path: Path) -> None:
-    """#51：管理员登录后直接落到 /admin.html，普通用户留在主页（可测的纯函数）。"""
+    """#51：管理员登录后直接落到 /admin.html，普通用户留在文生图页（可测的纯函数）。"""
 
     harness = """
 const [, , moduleUrl] = process.argv;
@@ -1343,11 +1344,11 @@ process.stdout.write(JSON.stringify({
 
 
 @requires_node
-def test_user_pages_never_link_to_the_admin_page(tmp_path: Path) -> None:
-    """ADR-0006 §6：`/admin.html` 只由登录跳转进入，导航条（含管理员）不挂管理入口。
+def test_only_admins_see_the_admin_nav_entry(tmp_path: Path) -> None:
+    """#76：后台入口只在管理员登录后出现；普通用户与游客的导航里没有它。
 
-    #70 只做四项（首页 / 文生图 / 画廊 / 用户空间）；「后台」第五项留给 #76 的导航收口，
-    届时由 #76 同步改 ADR / docs/api.md 与本用例。
+    这条同时守住「后台是第五项、排在站点四项之后」——它是站点导航的一部分，
+    不是塞进账号区的按钮。
     """
 
     harness = """
@@ -1356,13 +1357,74 @@ const { navItems } = await import(moduleUrl);
 process.stdout.write(JSON.stringify({
   admin: navItems({ nickname: '老板', email: 'boss@example.com', role: 'admin', status: 'active' }),
   user: navItems({ nickname: '小明', email: 'a@b.c', role: 'user', status: 'active' }),
+  guest: navItems(null),
 }));
 """
     rendered = _run_harness(harness, NAV_JS, tmp_path)
-    for who in ("admin", "user"):
+    admin_links = [item for item in rendered["admin"] if item["kind"] == "link"]
+    assert [item["href"] for item in admin_links] == [
+        "/",
+        "/index.html",
+        "/gallery.html",
+        "/space.html",
+        "/admin.html",
+    ]
+    assert admin_links[4]["label"] == "后台"
+    for who in ("user", "guest"):
         links = [item for item in rendered[who] if item["kind"] == "link"]
         assert all(item["href"] != "/admin.html" for item in links)
         assert all("后台" not in item["label"] for item in rendered[who])
+
+
+def test_home_page_is_an_entry_shell_not_the_generate_form() -> None:
+    """#76：首页只做落地区——两个主入口 + 一段简介，不搬文生图表单，也不做营销页。"""
+
+    assert HOME_HTML.is_file(), "首页壳应当落在 static/home.html（#76）"
+    text = HOME_HTML.read_text(encoding="utf-8")
+    assert '<header id="site-nav"></header>' in text
+    assert 'href="/index.html"' in text
+    assert 'href="/gallery.html"' in text
+    assert "开始创作" in text
+    assert "进入画廊" in text
+    # 首页不是文生图表单：表单与结果区仍只在 index.html。
+    assert 'id="generate-form"' not in text
+    assert 'id="prompt"' not in text
+    assert 'id="results"' not in text
+    # 不做营销落地页：没有轮播、示例作品墙或成排的 CTA。
+    assert "carousel" not in text.lower()
+    assert "轮播" not in text
+
+
+def test_every_page_mounts_the_same_shared_nav() -> None:
+    """#76 AC：全局导航在所有页面一致可用；页面只接共享模块，不各抄一份导航。"""
+
+    pages = sorted(STATIC_DIR.glob("*.html"))
+    assert len(pages) >= 5, [page.name for page in pages]
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        assert '<header id="site-nav"></header>' in text, page.name
+        assert "/js/nav.js" in text, page.name
+        assert "renderNav(" in text, page.name
+        # AC：深链接与刷新走真实 URL，不做 hash 路由。
+        assert "location.hash" not in text, page.name
+        assert "hashchange" not in text, page.name
+        # 与既有页面同一条红线：不拼 innerHTML，也不构造取图地址。
+        assert ".innerHTML" not in text, page.name
+        assert "img.src" not in text, page.name
+        assert "/images/" not in text, page.name
+
+
+def test_login_entry_lands_on_the_only_auth_dialog() -> None:
+    """#76：登录框只在文生图页；其它页面带 `?login=1` 过去，由那一页清参数并弹框。"""
+
+    for page in (HOME_HTML, GALLERY_HTML, SPACE_HTML, ADMIN_HTML):
+        text = page.read_text(encoding="utf-8")
+        assert "/index.html?login=1" in text, page.name
+
+    index = INDEX_HTML.read_text(encoding="utf-8")
+    assert "openLoginFromSearch" in index
+    # 弹过一次就把参数清掉：刷新不该反复弹框。
+    assert "query.delete('login')" in index
 
 
 GALLERY_HARNESS = """
@@ -1706,7 +1768,7 @@ def test_space_page_renders_history_and_favorites_through_the_gallery_module() -
     # 复审 blocker 1：加载中禁用「加载更多」，补跑按调用方意图而不是硬编码重拉第一页。
     assert "state.moreEl.disabled = state.loading" in text
     assert "loadGallery(state, resetNext)" in text
-    # 与主页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
+    # 与文生图页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
     assert "img.src" not in text
     assert "/images/" not in text
     assert "innerHTML" not in text
@@ -2394,7 +2456,7 @@ def test_detail_load_failure_hides_the_actions_that_would_410(tmp_path: Path) ->
 
 @requires_node
 def test_reuse_query_only_accepts_a_positive_image_id(tmp_path: Path) -> None:
-    """空间页回主页复用参数走 `?reuse=<id>`：只认正整数，别把垃圾参数当图片 id。"""
+    """空间页回文生图页复用参数走 `?reuse=<id>`：只认正整数，别把垃圾参数当图片 id。"""
 
     assert _detail(None, tmp_path)["reuseIds"] == [7, 12, None, None, None, None]
 
@@ -2559,9 +2621,9 @@ def test_space_page_opens_the_shared_detail_dialog_from_history_and_favorites() 
     assert "setFavorite: setFavorite" in text
     # 历史与收藏共用同一面墙，因此两个入口都走同一个 onDetail。
     assert "onDetail:" in text
-    # 复用参数要回主页的高级模式：空间页只负责跳转，不自己造表单。
+    # 复用参数要回文生图页的高级模式：空间页只负责跳转，不自己造表单。
     assert "reuse=" in text
-    # 与主页同一条红线：页面不构造 img.src，也不引用图片端点。
+    # 与文生图页同一条红线：页面不构造 img.src，也不引用图片端点。
     assert "img.src" not in text
     assert "/images/" not in text
     assert "innerHTML" not in text
@@ -2607,9 +2669,8 @@ FRONTEND_DOC = Path(__file__).resolve().parents[1] / "docs" / "frontend-style.md
 def test_theme_stylesheet_is_the_only_style_source() -> None:
     """AC：变量与四类组件只有 `static/theme.css` 一处来源，页面不再各写一份 <style>。
 
-    四个逻辑页面（首页 / 文生图 / 用户空间 / 后台）目前落在三个 HTML 里：首页与文生图
-    共用 index.html，直到 #76 把首页壳拆开；所以这里遍历 `static/*.html`，拆页后新页面
-    只要 link 同一份样式就会被一起检查。
+    #76 拆页后首页、文生图、画廊、用户空间、后台各有一个 HTML；这里遍历 `static/*.html`，
+    新页面只要 link 同一份样式就会被一起检查。
     """
 
     assert THEME_CSS.is_file(), "样式层应当落在 static/theme.css（#70）"
@@ -2639,7 +2700,7 @@ def test_pages_use_the_shared_button_form_card_and_dialog_components() -> None:
         assert 'class="dialog' in text, name
     assert 'class="form"' in index
     assert 'class="form"' in space
-    # 卡片组件至少落在主页的改写面板与管理页的表格容器上。
+    # 卡片组件至少落在文生图页的改写面板与管理页的表格容器上。
     assert 'class="card' in index
     assert 'class="card' in admin
 
@@ -2660,17 +2721,19 @@ process.stdout.write(JSON.stringify({
 def test_nav_lists_the_current_items_and_the_gallery_entry_links_to_the_page(
     tmp_path: Path,
 ) -> None:
-    """#73 起画廊页存在：导航项是普通链接，不再渲染不可点的占位。"""
+    """#76：站点五项由一份配置产出；后台项只对管理员出现，其余四项人人可见。"""
 
     rendered = _run_harness(SITE_NAV_HARNESS, NAV_JS, tmp_path)
-    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间"]
+    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间", "后台"]
 
-    # 四种身份看到同样的四项；后台不出现（ADR-0006 §6 / docs/api.md，留给 #76）。
+    # 管理员看到五项；普通用户与游客看不到后台（#76 的 AC）。
+    assert [item["label"] for item in rendered["admin"][:5]] == rendered["configured"]
+    for group in ("user", "guest"):
+        items = rendered[group]
+        assert [item["label"] for item in items[:4]] == rendered["configured"][:4]
+        assert all("后台" not in item["label"] for item in items)
     for group in ("admin", "user", "guest"):
         items = rendered[group]
-        assert [item["label"] for item in items[:4]] == rendered["configured"]
-        assert all("后台" not in item["label"] for item in items)
-        assert all(item["kind"] != "placeholder" for item in items)
         gallery = items[2]
         assert gallery["kind"] == "link"
         assert gallery["href"] == "/gallery.html"
@@ -2683,13 +2746,13 @@ def test_nav_lists_the_current_items_and_the_gallery_entry_links_to_the_page(
         if "href" in item
     }
     assert "/gallery.html" in hrefs
-    assert all(href != "/admin.html" for href in hrefs)
+    assert "/admin.html" in hrefs  # 只来自管理员那一组
     for href in hrefs:
-        target = STATIC_DIR / ("index.html" if href == "/" else href.lstrip("/"))
+        target = STATIC_DIR / ("home.html" if href == "/" else href.lstrip("/"))
         assert target.is_file(), href
 
 
-NAV_PLACEHOLDER_HARNESS = """
+NAV_RENDER_HARNESS = """
 const [, , moduleUrl] = process.argv;
 const { renderNav } = await import(moduleUrl);
 
@@ -2730,14 +2793,13 @@ process.stdout.write(JSON.stringify(container.children.map((child) => ({
 
 @requires_node
 def test_gallery_nav_entry_renders_as_a_link(tmp_path: Path) -> None:
-    """#73：画廊页建好后，导航项渲染成 <a href="/gallery.html">，不再是 span 占位。"""
+    """#73 / #76：游客的四项站点导航都渲染成真链接，画廊项指向 /gallery.html。"""
 
-    rendered = _run_harness(NAV_PLACEHOLDER_HARNESS, NAV_JS, tmp_path)
+    rendered = _run_harness(NAV_RENDER_HARNESS, NAV_JS, tmp_path)
     assert [item["tag"] for item in rendered] == ["a", "a", "a", "a", "button"]
     gallery = rendered[2]
     assert gallery["text"] == "画廊"
     assert gallery["href"] == "/gallery.html"
-    assert "nav-disabled" not in gallery["className"]
     assert all((item["href"] or "") != "/admin.html" for item in rendered)
 
 
@@ -3868,7 +3930,7 @@ def test_gallery_page_renders_the_public_work_wall_for_guests() -> None:
     assert "offlineWork" in text
     assert "adminOfflineWork" in text
     assert "下架" in text
-    # 复用参数回主页高级模式：页面只负责跳转，不自己造表单。
+    # 复用参数回文生图页高级模式：页面只负责跳转，不自己造表单。
     assert "reuse_work" in text
     # 作品墙在登录判断之前加载：游客也要看到（不像投稿区那样 401 后清空）。
     assert text.index("loadWorkWall") < text.index("if (!account)")

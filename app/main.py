@@ -7,9 +7,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
@@ -20,6 +20,9 @@ from app.services.runtime import Runtime
 from app.services.text_gate import TextReviewer
 
 STATIC_DIR = REPO_ROOT / "static"
+# `/?task=` / `/?reuse=` / `/?reuse_work=` 是首页拆分前文生图页的深链接形状（#35 / #52 / #75），
+# 拆分后统一跳回 `/index.html`，已分享的地址不失效。
+LEGACY_GENERATE_QUERY = ("task", "reuse", "reuse_work")
 logger = logging.getLogger("drawrtai")
 
 
@@ -89,6 +92,15 @@ def create_app(
 
     app.include_router(api_router)
     if STATIC_DIR.is_dir():
+        @app.get("/", include_in_schema=False)
+        async def home_page(request: Request) -> Response:
+            """站点入口壳（#76）：`/` 是首页，文生图表单留在 `/index.html`。"""
+
+            if any(key in request.query_params for key in LEGACY_GENERATE_QUERY):
+                query = "?" + request.url.query if request.url.query else ""
+                return RedirectResponse("/index.html" + query, status_code=307)
+            return FileResponse(STATIC_DIR / "home.html", media_type="text/html")
+
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app
 

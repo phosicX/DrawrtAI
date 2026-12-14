@@ -390,10 +390,10 @@ def test_logs_carry_fingerprints_but_never_the_prompt_text(
 # ---- 页面：只读展示 -----------------------------------------------------------
 
 
-def test_landing_page_shows_the_rewrite_read_only(client: TestClient) -> None:
+def test_generate_page_shows_the_rewrite_read_only(client: TestClient) -> None:
     """AC：改写结果以只读形式展示给用户；前端完全不认识强制负向词。"""
 
-    page = client.get("/")
+    page = client.get("/index.html")
     assert page.status_code == 200
     html = page.text
 
@@ -415,14 +415,14 @@ def test_landing_page_shows_the_rewrite_read_only(client: TestClient) -> None:
         assert "nsfw, nude" not in text
 
 
-def test_landing_page_remembers_the_task_across_reloads(client: TestClient) -> None:
+def test_generate_page_remembers_the_task_across_reloads(client: TestClient) -> None:
     """AC：提交 → 刷新页面 → 改写结果仍然可见。
 
     页面本来不记任务号，刷新后连任务都查不到；#35 把任务号放进地址栏（`?task=`），
     刷新时按它重新查任务，改写结果随之恢复。
     """
 
-    page = client.get("/")
+    page = client.get("/index.html")
     assert page.status_code == 200
     html = page.text
 

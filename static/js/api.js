@@ -308,6 +308,41 @@ export async function listWorks(page) {
   return result.data;
 }
 
+// ---- 作品详情与下架（#75）：详情带元数据与（按隐藏标记的）提示词；下架立刻从公开面消失 ----
+
+/** 单件作品的公开详情。已下架 / 未通过 / 不存在一律 404（非属主不区分）。 */
+export async function workDetail(id) {
+  const result = await requestJson('/api/works/' + encodeURIComponent(id));
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.work;
+}
+
+/** 作者自行下架；没有理由，成功返回更新后的作品（`offline_at` 已有值）。 */
+export async function offlineWork(id) {
+  const result = await requestJson(
+    '/api/works/' + encodeURIComponent(id) + '/offline',
+    { method: 'POST' }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.work;
+}
+
+/** 管理员强制下架：理由必填（服务端再判一次），成功返回更新后的作品。 */
+export async function adminOfflineWork(id, reason) {
+  const result = await requestJson(
+    '/api/admin/works/' + encodeURIComponent(id) + '/offline',
+    jsonBody({ reason: reason })
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.work;
+}
+
 // ---- 管理端（#51）：只有 admin 能调；非 admin / 冻结的 admin 一律 403 ----
 
 /** 分页用户列表。返回 `{users, total, page, page_size}`。 */

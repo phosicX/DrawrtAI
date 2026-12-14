@@ -63,6 +63,8 @@ v0.1 的产品形态是"无账号、无会话、拿到任务号就能取图"（A
 - 服务端 `user_session` 表：浏览器持 32 字节随机 token（cookie `drawrtai_sid`，HttpOnly、
   SameSite=Lax，内网 HTTP 不开 Secure），库里只存 `sha256(token)`。
 - 有效期 7 天、滑动续期；登出删行；改密删该用户其它会话；冻结与注销删该用户全部会话。
+  例外（#75）：公开读取端点（作品墙列表 / 作品详情 / 作品图）只校验、不续期——三端共用的读
+  路径不替属主延长登录；写操作与 `/api/auth/me` 仍滑动。
 - 每个请求查会话 + 用户，因此"冻结"对下一个请求立即生效。
 - 过期行由现有后台线程按 `expires_at` 清理（启动 + 周期），不是"从不清扫"；
   `user_session` 因此需要 `ix_user_session_expires (expires_at)`，复合索引

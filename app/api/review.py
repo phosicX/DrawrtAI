@@ -15,15 +15,22 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
 from app.api.deps import AdminDep, get_runtime
-from app.api.serializers import review_submission_info, review_submission_summary
+from app.api.serializers import (
+    review_submission_info,
+    review_submission_summary,
+    work_detail_info,
+)
 from app.core.errors import ApiError, ErrorCode
 from app.models.api import (
+    OfflineWorkRequest,
     RejectSubmissionRequest,
     ReviewSubmissionListResponse,
     ReviewSubmissionResponse,
+    WorkDetailResponse,
 )
 from app.services.images import ImageGone
 from app.services.submissions import SubmissionInvalid, SubmissionNotFound
+from app.services.works import WorkNotFound
 
 router = APIRouter()
 
@@ -136,5 +143,38 @@ def reject_submission(
     return ReviewSubmissionResponse(submission=review_submission_info(item))
 
 
+@router.post(
+    "/admin/works/{work_id}/offline",
+    response_model=WorkDetailResponse,
+    summary="强制下架作品（理由必填，仅管理员）",
+)
+def force_work_offline(
+    work_id: int,
+    payload: OfflineWorkRequest,
+    request: Request,
+    admin: AdminDep,
+) -> WorkDetailResponse:
+    """管理员强制下架：理由必填、去首尾空白后 ≤200（ADR-0007 §5）。
+
+    - 404：作品不存在或已经下架（动作没有对象）；
+    - 400：理由为空 / 超过 200 字；
+    - 生效后立即离开作品墙，并给作者发一条 `work_review` 消息（作者已注销则没有收信人）；
+    - **没有恢复上架的入口**：这张票只做「下架」，恢复不在 #75 的范围里。
+    """
+
+    runtime = get_runtime(request)
+    try:
+        item = runtime.works.take_offline(
+            work_id, account_id=admin.id, as_admin=True, reason=payload.reason
+        )
+    except WorkNotFound as exc:
+        raise _not_found_work(work_id) from exc
+    return WorkDetailResponse(work=work_detail_info(item))
+
+
 def _not_found(submission_id: int) -> ApiError:
     return ApiError(ErrorCode.E_NOT_FOUND, detail={"submission_id": submission_id})
+
+
+def _not_found_work(work_id: int) -> ApiError:
+    return ApiError(ErrorCode.E_NOT_FOUND, detail={"work_id": work_id})

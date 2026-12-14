@@ -53,6 +53,18 @@ def require_account(request: Request, response: Response) -> Account:
     return account
 
 
+def read_account(request: Request) -> Account | None:
+    """当前登录用户（可选）：没登录时返回 `None`，不抛 401。
+
+    只给"游客也能看、登录用户多一两个字段"的读取端点用（作品详情要标 `is_owner`）：
+    不续 cookie（读端点不做会话滑动），冻结账号照样算登录——冻结只禁写，不禁读
+    （ADR-0006 §6）。
+    """
+
+    token = request.cookies.get(SESSION_COOKIE, "")
+    return get_runtime(request).accounts.peek(token)
+
+
 def require_active_account(request: Request, response: Response) -> Account:
     """冻结账号只能读：需要写入的端点用这个依赖（ADR-0006 §6）。"""
 
@@ -79,6 +91,7 @@ def require_admin(request: Request, response: Response) -> Account:
 AccountDep = Annotated[Account, Depends(require_account)]
 ActiveAccountDep = Annotated[Account, Depends(require_active_account)]
 AdminDep = Annotated[Account, Depends(require_admin)]
+OptionalAccountDep = Annotated[Account | None, Depends(read_account)]
 
 
 def image_not_found(image_id: int) -> ApiError:

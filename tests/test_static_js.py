@@ -46,6 +46,7 @@ FORMAT_JS = STATIC_DIR / "js" / "format.js"
 UPSCALE_JS = STATIC_DIR / "js" / "upscale.js"
 SUBMISSION_JS = STATIC_DIR / "js" / "submission.js"
 WORKS_JS = STATIC_DIR / "js" / "works.js"
+WORK_DETAIL_JS = STATIC_DIR / "js" / "work-detail.js"
 REVIEW_JS = STATIC_DIR / "js" / "review.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
@@ -2580,6 +2581,12 @@ def test_index_page_opens_the_detail_dialog_and_reuse_fills_every_advanced_field
     assert "onDetail:" in text
     # 高级模式与每一个回填字段都必须落到具体控件上，不能只切模式不给参数。
     assert "reuseDetail" in text
+    # 作品墙「复用参数」（#75）：`?reuse_work=` 走同一套回填，提示词隐藏时不回填。
+    assert "/js/work-detail.js" in text
+    assert "reuseWorkId" in text
+    assert "workReuseValues" in text
+    assert "workDetail" in text
+    assert "reuse_work" in text
     for field in (
         "mode", "prompt", "model", "negativePrompt", "customWidth", "customHeight",
         "seed", "steps", "cfg", "denoise", "samplerName", "scheduler",
@@ -3045,12 +3052,22 @@ def test_gallery_page_wires_the_submission_module_and_shared_components() -> Non
         'id="submit-description"',
         'id="submit-hide-prompt"',
         'id="submit-confirm"',
+        # 作品墙与详情弹窗（#74 / #75）：列表、分页、弹窗容器都要在页面上。
+        'id="work-wall"',
+        'id="work-wall-pager"',
+        'id="work-prev"',
+        'id="work-next"',
+        'id="work-page"',
+        'id="work-detail-dialog"',
     ):
         assert element in text, element
     assert '/theme.css' in text
     assert '/js/api.js' in text
     assert '/js/nav.js' in text
     assert '/js/submission.js' in text
+    assert '/js/works.js' in text
+    assert '/js/work-detail.js' in text
+    assert 'workPageRange' in text
     assert 'class="dialog"' in text
     assert 'class="form"' in text
     assert 'class="btn' in text
@@ -3076,6 +3093,8 @@ function makeNode(tag) {
     href: '',
     hidden: false,
     loading: '',
+    disabled: false,
+    title: '',
     listeners: {},
     appendChild(child) {
       this.children.push(child);
@@ -3092,10 +3111,19 @@ function makeNode(tag) {
 
 const doc = { createElement: (tag) => makeNode(tag) };
 const container = makeNode('div');
-works.renderWorkWall(items, container, doc);
+const opened = [];
+works.renderWorkWall(items, container, { onOpen: (id) => opened.push(id) }, doc);
+
+const event = { stopped: false, stopPropagation() { this.stopped = true; } };
+// 点整张卡片（#75）→ 打开这件作品；再点「查看详情」按钮 → 同一个入口、不冒泡重复触发。
+container.children[1].listeners.click[0](event);
+const cardClick = opened.slice();
+const detailButton = container.children[1].children.find((child) => child.tag === 'button');
+detailButton.listeners.click[0](event);
 
 process.stdout.write(JSON.stringify({
   cards: items.map(works.workCardView),
+  canOpen: items.map(works.canOpenWork),
   rendered: container.children.map((figure) => {
     const img = figure.children.find((child) => child.tag === 'img');
     const caption = figure.children.find((child) => child.tag === 'figcaption');
@@ -3108,9 +3136,29 @@ process.stdout.write(JSON.stringify({
       meta: meta ? meta.textContent : null,
       links: figure.children.filter((child) => child.tag === 'a').length,
       buttons: figure.children.filter((child) => child.tag === 'button').length,
+      clickable: (figure.listeners.click || []).length > 0,
     };
   }),
+  cardClick: cardClick,
+  afterButton: opened,
+  eventStopped: event.stopped,
   empty: works.workWallEmptyMessage(),
+  pageRange: [
+    works.workPageRange({ total: 0, page: 1, page_size: 20 }),
+    works.workPageRange({ total: 41, page: 2, page_size: 20 }),
+    works.workPageRange({ total: 40, page: 3, page_size: 20 }),
+    works.workPageRange({}),
+  ].map((range) => [range.page, range.pages, range.hasPrev, range.hasNext]),
+  fallback: [
+    works.workWallFallbackPage({ total: 20, page: 2, page_size: 20, works: [] }, 2),
+    works.workWallFallbackPage({ total: 20, page: 1, page_size: 20, works: [items[0]] }, 1),
+    works.workWallFallbackPage({ total: 0, page: 1, page_size: 20, works: [] }, 1),
+  ],
+  status: [
+    works.workWallStatusText({ total: 0, page: 1, page_size: 20, works: [] }),
+    works.workWallStatusText({ total: 20, page: 1, page_size: 20, works: [] }),
+    works.workWallStatusText({ total: 20, page: 1, page_size: 20, works: [items[0]] }),
+  ],
 }));
 """
 
@@ -3158,15 +3206,414 @@ def test_work_wall_uses_the_works_own_image_url_and_has_no_download(
     assert local.strftime("%Y-%m-%d %H:%M") in cards[0]["caption"]
 
     assert rendered["rendered"][0] == {
-        "className": "card gallery-card",
+        "className": "card gallery-card work-card",
         "src": "/api/works/7/image",
         "alt": "作品 7",
         "title": "晚风里的图书馆",
         "meta": local.strftime("%Y-%m-%d %H:%M") + " · 小明 · 1024×768",
         "links": 0,
-        "buttons": 0,
+        "buttons": 1,
+        "clickable": True,
     }
+    # 下载 / 收藏都不在公开面：卡片上只有「查看详情」这一个按钮。
     assert "作品" in rendered["empty"]
+    # 卡片与按钮打开同一件作品（#75）：点卡片 → 8；再点按钮 → 8，且按钮不把点击冒泡回卡片。
+    assert rendered["cardClick"] == [8]
+    assert rendered["afterButton"] == [8, 8]
+    assert rendered["eventStopped"] is True
+    assert rendered["canOpen"] == [True, True]
+    # AC：分页由后端给 total / page_size，页码夹在 1..pages；越界页码不画成空页。
+    assert rendered["pageRange"] == [
+        [1, 1, False, False],
+        [2, 3, True, True],
+        [2, 2, True, False],
+        [1, 1, False, False],
+    ]
+    # AC：最后一页被下架掏空 / 页码越界 → 重取被夹紧后的页；空墙与空页的文案分开。
+    assert rendered["fallback"] == [1, None, None]
+    assert rendered["status"] == [
+        rendered["empty"],
+        "这一页暂时没有作品。",
+        "",
+    ]
+
+
+# ---- #75：作品详情弹窗（work-detail.js）的字段、隐藏提示词与复用参数 ----
+
+WORK_DETAIL_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const module = await import(moduleUrl);
+
+const work = {
+  id: 7,
+  title: '晚风里的图书馆',
+  description: '傍晚的阅览室。',
+  author_nickname: '小明',
+  hide_prompt: false,
+  model: 'sdxl_base',
+  model_name: 'SDXL Base 1.0',
+  positive_prompt: 'evening library',
+  negative_prompt: 'nsfw',
+  steps: 25,
+  cfg: 6.5,
+  sampler: 'dpmpp_2m',
+  scheduler: 'karras',
+  denoise: 0.55,
+  seed: 42,
+  width: 1024,
+  height: 768,
+  source_created_at: '2026-12-10T08:55:00',
+  approved_at: '2026-12-10T09:05:00',
+  is_owner: false,
+  image_url: '/api/works/7/image',
+};
+const hidden = {
+  ...work,
+  id: 8,
+  hide_prompt: true,
+  positive_prompt: null,
+  negative_prompt: null,
+};
+
+process.stdout.write(JSON.stringify({
+  meta: module.workMetaRows(work),
+  hiddenMeta: module.workMetaRows(hidden),
+  prompts: [
+    module.workPromptText(work),
+    module.workPromptText({ ...work, positive_prompt: null, negative_prompt: null }),
+    module.workPromptText(hidden),
+  ],
+  reuse: module.workReuseValues(work),
+  hiddenReuse: module.workReuseValues(hidden),
+  hiddenText: module.hiddenPromptText(),
+  ids: [
+    '?reuse_work=12',
+    '?reuse=3&reuse_work=12',
+    '?reuse_work=0',
+    '?reuse_work=abc',
+    '?reuse=3',
+    '',
+  ].map(module.reuseWorkId),
+  errorTexts: [404, 401, 403, 500].map((status) => module.workDetailErrorText({ status })),
+  renders: {
+    guest: renderFor(work, false),
+    owner: renderFor({ ...work, is_owner: true }, false),
+    admin: renderFor(work, true),
+    hidden: renderFor(hidden, false),
+  },
+}));
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    src: '',
+    alt: '',
+    hidden: false,
+    disabled: false,
+    value: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+function renderFor(work, isAdmin) {
+  const doc = { createElement: (tag) => makeNode(tag) };
+  const els = {
+    img: makeNode('img'),
+    title: makeNode('h2'),
+    description: makeNode('p'),
+    meta: makeNode('dl'),
+    reuse: makeNode('button'),
+    offline: makeNode('button'),
+    force: makeNode('button'),
+    reasonBox: makeNode('div'),
+    reasonInput: makeNode('input'),
+    status: makeNode('p'),
+  };
+  module.renderWorkDetail(work, els, { doc: doc, isAdmin: () => isAdmin });
+  return {
+    imgSrc: els.img.src,
+    title: els.title.textContent,
+    description: els.description.textContent,
+    descriptionHidden: els.description.hidden,
+    metaRows: els.meta.children.length,
+    reuseDisabled: els.reuse.disabled,
+    offlineHidden: els.offline.hidden,
+    forceHidden: els.force.hidden,
+    status: els.status.textContent,
+  };
+}
+"""
+
+
+def _work_detail(tmp_path: Path) -> dict[str, Any]:
+    if not WORK_DETAIL_JS.is_file():
+        pytest.fail("作品详情应当在可测模块 static/js/work-detail.js 里（#75）")
+    return _run_harness(WORK_DETAIL_HARNESS, WORK_DETAIL_JS, tmp_path)
+
+
+@requires_node
+def test_work_detail_shows_public_metadata_and_respects_hidden_prompts(
+    tmp_path: Path,
+) -> None:
+    """AC：详情显示作者 / 标题 / 描述 / 模型与采样参数 / 尺寸 / seed / 时间；提示词按隐藏标记。"""
+
+    rendered = _work_detail(tmp_path)
+    meta = {row["label"]: row["value"] for row in rendered["meta"]}
+
+    for field in ("作者", "模型", "尺寸", "步数", "CFG", "采样器", "调度器", "降噪", "种子"):
+        assert field in meta, field
+    for field in ("生成时间", "通过时间", "正向提示词", "负向提示词"):
+        assert field in meta, field
+    assert meta["作者"] == "小明"
+    assert meta["模型"] == "SDXL Base 1.0"
+    assert meta["尺寸"] == "1024×768"
+    assert meta["步数"] == "25"
+    assert meta["CFG"] == "6.5"
+    assert meta["采样器"] == "dpmpp_2m"
+    assert meta["调度器"] == "karras"
+    assert meta["降噪"] == "0.55"
+    assert meta["种子"] == "42"
+    assert meta["正向提示词"] == "evening library"
+    assert meta["负向提示词"] == "nsfw"
+
+    hidden = {row["label"]: row["value"] for row in rendered["hiddenMeta"]}
+    assert hidden["正向提示词"] == rendered["hiddenText"]
+    assert hidden["负向提示词"] == rendered["hiddenText"]
+    assert rendered["hiddenText"] == "作者未公开参数"
+    # 隐藏（作者选择不公开）与公开但为空是两件事：一个给说明，一个给「（无）」。
+    public_empty, withheld = rendered["prompts"][1], rendered["prompts"][2]
+    assert public_empty["withheld"] is False and public_empty["positive"] == ""
+    assert withheld["withheld"] is True
+    assert withheld["positive"] == rendered["hiddenText"]
+    # 隐藏的是提示词，不是元数据：其余字段照常显示。
+    assert hidden["模型"] == "SDXL Base 1.0"
+    assert hidden["种子"] == "42"
+
+    # 弹窗渲染（#75）：游客没有下架入口；作者只有「下架作品」；管理员多一个「强制下架」。
+    guest = rendered["renders"]["guest"]
+    assert guest["imgSrc"] == "/api/works/7/image"
+    assert guest["title"] == "晚风里的图书馆"
+    assert guest["description"] == "傍晚的阅览室。"
+    assert guest["descriptionHidden"] is False
+    assert guest["metaRows"] == 13 * 2
+    assert guest["reuseDisabled"] is False
+    assert guest["offlineHidden"] is True
+    assert guest["forceHidden"] is True
+    assert guest["status"] == ""
+
+    owner = rendered["renders"]["owner"]
+    assert owner["offlineHidden"] is False
+    assert owner["forceHidden"] is True
+
+    admin = rendered["renders"]["admin"]
+    assert admin["offlineHidden"] is True
+    assert admin["forceHidden"] is False
+
+    # AC：提示词隐藏时复用按钮置灰并提示「作者未公开参数」。
+    hidden_render = rendered["renders"]["hidden"]
+    assert hidden_render["reuseDisabled"] is True
+    assert "作者未公开参数" in hidden_render["status"]
+
+
+@requires_node
+def test_work_detail_reuse_fills_advanced_params_but_not_hidden_prompts(
+    tmp_path: Path,
+) -> None:
+    """AC：复用参数回填高级模式；隐藏提示词的作品不回填提示词，但其余参数照常回填。"""
+
+    rendered = _work_detail(tmp_path)
+    assert rendered["reuse"] == {
+        "mode": "advanced",
+        "prompt": "evening library",
+        "model": "sdxl_base",
+        "negativePrompt": "nsfw",
+        "customSize": True,
+        "customWidth": "1024",
+        "customHeight": "768",
+        "seed": "42",
+        "steps": "25",
+        "cfg": "6.5",
+        "denoise": "0.55",
+        "samplerName": "dpmpp_2m",
+        "scheduler": "karras",
+    }
+    hidden_reuse = rendered["hiddenReuse"]
+    assert hidden_reuse["prompt"] == ""
+    assert hidden_reuse["negativePrompt"] == ""
+    assert hidden_reuse["seed"] == "42"
+    assert hidden_reuse["model"] == "sdxl_base"
+    assert hidden_reuse["customWidth"] == "1024"
+
+    # `?reuse_work=` 只认正整数作品 id；`?reuse=` 是图片详情的老参数，别混用。
+    assert rendered["ids"] == [12, 12, None, None, None, None]
+    # 下架后详情按 404 处理，页面给一句可读的说明，不是空白弹窗。
+    assert "下架" in rendered["errorTexts"][0]
+    assert "登录" in rendered["errorTexts"][1]
+    assert "权限" in rendered["errorTexts"][2]
+
+
+MOUNT_WORK_DETAIL_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const module = await import(moduleUrl);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    src: '',
+    alt: '',
+    title: '',
+    hidden: false,
+    disabled: false,
+    value: '',
+    open: false,
+    listeners: {},
+    attributes: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
+    focus() {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const dialog = makeNode('dialog');
+dialog.showModal = function () { this.open = true; };
+dialog.close = function () { this.open = false; };
+
+const calls = [];
+const base = {
+  id: 7,
+  title: '晚风里的图书馆',
+  description: '',
+  author_nickname: '小明',
+  hide_prompt: false,
+  model: 'sdxl_base',
+  model_name: 'SDXL Base 1.0',
+  positive_prompt: 'evening library',
+  negative_prompt: 'nsfw',
+  steps: 25,
+  cfg: 6.5,
+  sampler: 'dpmpp_2m',
+  scheduler: 'karras',
+  denoise: 1,
+  seed: 42,
+  width: 1024,
+  height: 768,
+  source_created_at: '2026-12-10T08:55:00',
+  approved_at: '2026-12-10T09:05:00',
+  is_owner: true,
+  image_url: '/api/works/7/image',
+};
+
+let adminMode = false;
+const mounted = module.mountWorkDetailDialog(dialog, {
+  doc,
+  loadDetail: async (id) => ({ ...base, id, is_owner: id !== 8 }),
+  offline: async (id) => {
+    calls.push(['offline', id]);
+    return { ...base, id };
+  },
+  forceOffline: async (id, reason) => {
+    calls.push(['force', id, reason]);
+    return { ...base, id, is_owner: false };
+  },
+  isAdmin: () => adminMode,
+  confirmOffline: () => true,
+  onReuse: () => calls.push(['reuse']),
+  onOffline: (work) => calls.push(['offlined', work.id]),
+});
+
+await mounted.open(7);
+const owner = {
+  imgHidden: mounted.elements.img.hidden,
+  title: mounted.elements.title.textContent,
+  offlineHidden: mounted.elements.offline.hidden,
+  forceHidden: mounted.elements.force.hidden,
+  reuseDisabled: mounted.elements.reuse.disabled,
+};
+// AC：复用 → 关窗并通知页面。
+await mounted.elements.reuse.listeners.click[0]();
+
+// AC：管理员强制下架必须填理由（空理由不发请求）。
+adminMode = true;
+await mounted.open(8);
+mounted.elements.force.listeners.click[0]();
+const reasonBoxShown = mounted.elements.reasonBox.hidden === false;
+await mounted.elements.reasonConfirm.listeners.click[0]();
+const blankStatus = mounted.elements.status.textContent;
+mounted.elements.reasonInput.value = '  涉及版权  ';
+await mounted.elements.reasonConfirm.listeners.click[0]();
+const forcedStatus = mounted.elements.status.textContent;
+
+// AC：作者自行下架，确认后立即发请求并刷新页面列表。
+adminMode = false;
+await mounted.open(9);
+await mounted.elements.offline.listeners.click[0]();
+const offlineStatus = mounted.elements.status.textContent;
+
+process.stdout.write(JSON.stringify({
+  owner,
+  reasonBoxShown,
+  blankStatus,
+  forcedStatus,
+  reasonBoxHidden: mounted.elements.reasonBox.hidden,
+  offlineStatus,
+  dialogClosed: dialog.open === false,
+  calls,
+}));
+"""
+
+
+@requires_node
+def test_work_detail_mount_acts_on_offline_and_reuse(tmp_path: Path) -> None:
+    """AC：复用 / 作者下架 / 管理员强制下架都在同一个弹窗里，理由必填且真的传给 API。"""
+
+    rendered = _run_harness(MOUNT_WORK_DETAIL_HARNESS, WORK_DETAIL_JS, tmp_path)
+    owner = rendered["owner"]
+    assert owner["imgHidden"] is False
+    assert owner["title"] == "晚风里的图书馆"
+    assert owner["offlineHidden"] is False
+    assert owner["forceHidden"] is True
+    assert owner["reuseDisabled"] is False
+    # 强制下架：先展开理由输入框；空理由只给提示、不发请求；填了才发，且去掉首尾空白。
+    assert rendered["reasonBoxShown"] is True
+    assert "必须填写理由" in rendered["blankStatus"]
+    assert "已强制下架" in rendered["forcedStatus"]
+    assert rendered["reasonBoxHidden"] is True
+    assert "已下架" in rendered["offlineStatus"]
+    assert rendered["calls"] == [
+        ["reuse"],
+        ["force", 8, "涉及版权"],
+        ["offlined", 8],
+        ["offline", 9],
+        ["offlined", 9],
+    ]
 
 
 REVIEW_HARNESS = """
@@ -3399,12 +3846,30 @@ def test_gallery_page_renders_the_public_work_wall_for_guests() -> None:
     """AC：画廊页最简列表用真数据；游客打开就能看到作品墙。"""
 
     text = GALLERY_HTML.read_text(encoding="utf-8")
-    for element in ("work-wall", "work-wall-status"):
+    for element in (
+        "work-wall",
+        "work-wall-status",
+        "work-wall-pager",
+        "work-prev",
+        "work-next",
+        "work-page",
+        "work-detail-dialog",
+    ):
         assert f'id="{element}"' in text, element
     assert "/js/works.js" in text
+    assert "/js/work-detail.js" in text
     assert "listWorks" in text
     assert "renderWorkWall" in text
-    assert "workWallEmptyMessage" in text
+    assert "workWallStatusText" in text
+    assert "workWallFallbackPage" in text
+    # 详情弹窗与下架（#75）：模块挂载，页面注入 API 与二次确认文案。
+    assert "mountWorkDetailDialog" in text
+    assert "workDetail" in text
+    assert "offlineWork" in text
+    assert "adminOfflineWork" in text
+    assert "下架" in text
+    # 复用参数回主页高级模式：页面只负责跳转，不自己造表单。
+    assert "reuse_work" in text
     # 作品墙在登录判断之前加载：游客也要看到（不像投稿区那样 401 后清空）。
     assert text.index("loadWorkWall") < text.index("if (!account)")
     # 作品墙没有下载入口：页面不出现下载按钮的接线。

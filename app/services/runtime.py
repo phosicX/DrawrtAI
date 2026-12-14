@@ -82,8 +82,8 @@ class Runtime:
         )
         # v0.3 发布审批（#74）：管理员看待审、通过 / 拒绝；通过后写作品行与公开副本。
         self.publication = PublicationReview(self.db, settings.clock, self.images)
-        # v0.3 作品墙（#74）：公开列表与作品自己的图片副本（游客可读）。
-        self.works = Works(self.db, self.images)
+        # v0.3 作品墙（#74 / #75）：公开列表、详情、作品自己的图片副本；作者 / 管理员下架。
+        self.works = Works(self.db, self.images, settings.clock)
         # v0.2 账号与会话（#47）。同样在 `start()` 才起清理线程；注销时由它清图片。
         self.accounts = Accounts(
             self.db,

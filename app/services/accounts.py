@@ -352,6 +352,24 @@ class Accounts:
                 return None
             return _to_account(user)
 
+    def peek(self, token: str) -> Account | None:
+        """把 cookie 里的 token 换成账号，**不**滑动续期（公开读取端点用）。
+
+        公开面（作品详情 / 取图）游客也能读：读一次不该把别人的会话又续 7 天，
+        否则「只是看看作品墙」也会无限延长登录态。过期会话按未登录处理。
+        """
+
+        if not token:
+            return None
+        digest = token_digest(token)
+        now = self._clock.now()
+        with self._db.session_factory() as session:
+            row = session.scalar(select(UserSession).where(UserSession.token_hash == digest))
+            if row is None or row.expires_at <= now:
+                return None
+            user = session.get(AppUser, row.user_id)
+            return None if user is None else _to_account(user)
+
     def logout(self, token: str) -> None:
         """登出：删会话行。没带 token / token 已失效时什么也不做（幂等）。"""
 

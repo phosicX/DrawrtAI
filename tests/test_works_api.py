@@ -12,14 +12,17 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.db.models import Work
+from app.db.models import Submission, UserSession, Work
 from tests.fake_comfy import FakeComfyServer
 from tests.helpers import (
+    TEST_EMAIL,
     TEST_PASSWORD,
     error_code,
+    freeze_user,
     generate_task,
     make_client,
     promote_to_admin,
+    user_messages,
 )
 
 ADMIN_EMAIL = "wall-reviewer@example.com"
@@ -68,6 +71,7 @@ def _insert_work(
     title: str,
     approved_at: datetime,
     offline_at: datetime | None = None,
+    hide_prompt: bool = False,
 ) -> int:
     """直接造作品行（分页只需要列表行为；审批链路在 `tests/test_review_api.py` 验过）。"""
 
@@ -78,11 +82,11 @@ def _insert_work(
             author_nickname="tester",
             title=title,
             description=None,
-            hide_prompt=False,
+            hide_prompt=hide_prompt,
             model="Anima_base-v1.0",
             model_name="Anima_base-v1.0",
-            positive_prompt="a cat",
-            negative_prompt="lowres",
+            positive_prompt=None if hide_prompt else "a cat",
+            negative_prompt=None if hide_prompt else "lowres",
             steps=25,
             cfg=4.5,
             sampler="euler_ancestral",
@@ -235,6 +239,10 @@ def test_work_survives_author_deletion_and_shows_as_deleted(
             item = listed.json()["works"][0]
             assert item["id"] == work.id
             assert item["author_nickname"] == "已注销"
+            # 详情（#75 新增的路由）同样是快照语义，不因作者注销而 404。
+            detail = anon_client.get(f"/api/works/{work.id}")
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["work"]["author_nickname"] == "已注销"
             assert anon_client.get(f"/api/works/{work.id}/image").status_code == 200
     finally:
         admin_context.__exit__(None, None, None)
@@ -276,10 +284,67 @@ def test_public_list_paginates_twenty_per_page(client: TestClient, anon_client: 
     assert error_code(invalid) == "E_BAD_REQUEST"
 
 
+def test_public_reads_use_peek_and_do_not_extend_sessions(
+    settings: Settings, client: TestClient, anon_client: TestClient
+) -> None:
+    """公开面读取走 `Accounts.peek`：看一眼作品墙不该把别人的会话再续 7 天。"""
+
+    me = _me(client)
+    work_id = _insert_work(
+        client,
+        owner_id=int(me["id"]),
+        title="公开读取",
+        approved_at=datetime(2026, 2, 1, 12, 0, 0),
+    )
+    copy = settings.data_dir / "works" / f"{work_id}.webp"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(b"public-copy")
+
+    with client.app.state.runtime.db.session_factory() as session:
+        row = session.scalars(select(UserSession)).one()
+        before = (row.expires_at, row.last_seen_at)
+
+    # 列表没有账号依赖；详情 / 取图走 OptionalAccountDep（peek）。带 cookie 的公开读取也不能滑动。
+    assert anon_client.get("/api/works").status_code == 200
+    assert client.get("/api/works").status_code == 200
+    assert client.get(f"/api/works/{work_id}").status_code == 200
+    assert client.get(f"/api/works/{work_id}/image").status_code == 200
+
+    with client.app.state.runtime.db.session_factory() as session:
+        row = session.scalars(select(UserSession)).one()
+        assert (row.expires_at, row.last_seen_at) == before
+
+
+def test_hidden_prompt_is_withheld_even_when_the_row_still_holds_it(
+    client: TestClient, anon_client: TestClient
+) -> None:
+    """`hide_prompt` 是展示开关：历史行 / 手改数据里残留提示词时，读取侧也不漏。"""
+
+    me = _me(client)
+    work_id = _insert_work(
+        client,
+        owner_id=int(me["id"]),
+        title="历史数据",
+        approved_at=datetime(2026, 2, 1, 12, 0, 0),
+        hide_prompt=True,
+    )
+    with client.app.state.runtime.db.session_factory() as session:
+        work = session.get(Work, work_id)
+        assert work is not None
+        work.positive_prompt = "残留的正向提示词"
+        work.negative_prompt = "残留的负向提示词"
+        session.commit()
+
+    detail = anon_client.get(f"/api/works/{work_id}").json()["work"]
+    assert detail["hide_prompt"] is True
+    assert detail["positive_prompt"] is None
+    assert detail["negative_prompt"] is None
+
+
 def test_offline_or_unknown_works_are_invisible_to_everyone(
     settings: Settings, fake_comfy: FakeComfyServer, anon_client: TestClient
 ) -> None:
-    """AC：已下架 / 不存在统一 404，列表里也不出现（下架动作本身在 #75）。"""
+    """AC：已下架 / 不存在对游客与他人统一 404，列表里也不出现；属主与管理员仍可追溯。"""
 
     admin_context, admin = _admin(settings)
     try:
@@ -297,9 +362,27 @@ def test_offline_or_unknown_works_are_invisible_to_everyone(
 
             assert anon_client.get("/api/works").json()["works"] == []
             assert anon_client.get(f"/api/works/{work_id}/image").status_code == 404
+            assert anon_client.get(f"/api/works/{work_id}").status_code == 404
             unknown = anon_client.get("/api/works/999999/image")
             assert unknown.status_code == 404
             assert error_code(unknown) == "E_NOT_FOUND"
+
+            # 属主与管理员能追溯：详情带上 offline_at / offline_reason，副本仍可取。
+            trace = user.get(f"/api/works/{work_id}")
+            assert trace.status_code == 200, trace.text
+            assert trace.json()["work"]["offline_reason"] == "测试下架"
+            assert user.get(f"/api/works/{work_id}/image").status_code == 200
+            admin_view = admin.get(f"/api/works/{work_id}")
+            assert admin_view.status_code == 200, admin_view.text
+            assert admin_view.json()["work"]["is_owner"] is False
+            assert admin.get(f"/api/works/{work_id}/image").status_code == 200
+
+            # 别人（非属主、非管理员）看到的下架作品与不存在完全一样。
+            with make_client(settings, email="peeker@example.com") as peeker:
+                hidden = peeker.get(f"/api/works/{work_id}")
+                assert hidden.status_code == 404
+                assert error_code(hidden) == "E_NOT_FOUND"
+                assert peeker.get(f"/api/works/{work_id}/image").status_code == 404
     finally:
         admin_context.__exit__(None, None, None)
 
@@ -357,5 +440,250 @@ def test_startup_sweep_keeps_live_copies_and_removes_orphans(
             assert not orphan_pending.exists()
             assert not orphan_work.exists()
             assert not partial.exists()
+    finally:
+        admin_context.__exit__(None, None, None)
+
+
+# ---- #75 详情与下架 -------------------------------------------------------
+
+DETAIL_FIELDS = {
+    "id",
+    "title",
+    "description",
+    "author_nickname",
+    "hide_prompt",
+    "model",
+    "model_name",
+    "positive_prompt",
+    "negative_prompt",
+    "steps",
+    "cfg",
+    "sampler",
+    "scheduler",
+    "denoise",
+    "seed",
+    "width",
+    "height",
+    "source_created_at",
+    "approved_at",
+    "offline_at",
+    "offline_reason",
+    "is_owner",
+    "image_url",
+}
+
+
+def _me(client: TestClient) -> dict[str, object]:
+    return dict(client.get("/api/auth/me").json()["user"])
+
+
+def test_detail_shows_public_metadata_and_marks_the_owner(
+    settings: Settings, fake_comfy: FakeComfyServer, anon_client: TestClient
+) -> None:
+    """AC：详情对游客开放；字段齐全、无下载地址；属主只是多一个 `is_owner`。"""
+
+    admin_context, admin = _admin(settings)
+    try:
+        with make_client(settings) as author:
+            submission = _submit(author, fake_comfy, title="可看参数的作品")
+            approved = _approve(admin, submission["id"])
+            work_id = int(approved["work_id"])
+
+            guest = anon_client.get(f"/api/works/{work_id}")
+            assert guest.status_code == 200, guest.text
+            work = guest.json()["work"]
+            assert set(work) == DETAIL_FIELDS
+            assert work["title"] == "可看参数的作品"
+            assert work["description"] == "公开面测试"
+            assert work["author_nickname"] == "tester"
+            assert work["positive_prompt"] and work["negative_prompt"]
+            assert work["steps"] > 0 and work["width"] == 1024 and work["height"] == 1024
+            assert work["image_url"] == f"/api/works/{work_id}/image"
+            assert work["offline_at"] is None and work["offline_reason"] is None
+            assert work["is_owner"] is False
+            # 公开面仍然没有下载端点（AC：不提供下载）。
+            assert "download" not in guest.text.lower()
+            assert anon_client.get(f"/api/works/{work_id}/download").status_code == 404
+
+            owner = author.get(f"/api/works/{work_id}")
+            assert owner.status_code == 200, owner.text
+            assert owner.json()["work"]["is_owner"] is True
+            # 属主看到的字段集与游客完全一致：is_owner 只决定按钮，不加字段。
+            assert set(owner.json()["work"]) == DETAIL_FIELDS
+
+            unknown = anon_client.get("/api/works/999999")
+            assert unknown.status_code == 404
+            assert error_code(unknown) == "E_NOT_FOUND"
+    finally:
+        admin_context.__exit__(None, None, None)
+
+
+def test_detail_hides_prompts_when_the_author_hid_them(
+    client: TestClient, anon_client: TestClient
+) -> None:
+    """AC：hide_prompt=1 的作品，公开面拿不到提示词；元数据照常公开。"""
+
+    me = _me(client)
+    approved_at = datetime(2026, 2, 1, 12, 0, 0)
+    work_id = _insert_work(
+        client,
+        owner_id=int(me["id"]),
+        title="参数不公开",
+        approved_at=approved_at,
+        hide_prompt=True,
+    )
+
+    response = anon_client.get(f"/api/works/{work_id}")
+    assert response.status_code == 200, response.text
+    work = response.json()["work"]
+    assert work["hide_prompt"] is True
+    assert work["positive_prompt"] is None
+    assert work["negative_prompt"] is None
+    # 作者本人也一样：隐藏是"公开面不提供"，不是"只给属主看"。
+    owner = client.get(f"/api/works/{work_id}")
+    assert owner.json()["work"]["positive_prompt"] is None
+    # 元数据仍然在（ADR-0007 §6 的详情字段）。
+    assert work["model"] == "Anima_base-v1.0" and work["steps"] == 25
+
+
+def test_author_takes_the_work_offline_and_gets_notified(
+    settings: Settings, fake_comfy: FakeComfyServer, anon_client: TestClient
+) -> None:
+    """AC：作者可下架自己的作品，立即生效，并收到 work_review 通知。"""
+
+    admin_context, admin = _admin(settings)
+    try:
+        with make_client(settings) as author:
+            approved = _approve(admin, _submit(author, fake_comfy, title="作者自己下架")["id"])
+            work_id = int(approved["work_id"])
+
+            response = author.post(f"/api/works/{work_id}/offline")
+            assert response.status_code == 200, response.text
+            work = response.json()["work"]
+            assert work["offline_at"] is not None
+            assert work["offline_reason"] is None
+            # 立即生效：列表 / 详情 / 图片三处同时看不到。
+            assert anon_client.get(f"/api/works/{work_id}").status_code == 404
+            assert anon_client.get(f"/api/works/{work_id}/image").status_code == 404
+            listed = anon_client.get("/api/works").json()["works"]
+            assert all(item["id"] != work_id for item in listed)
+            # 已经下架：动作没有对象。
+            again = author.post(f"/api/works/{work_id}/offline")
+            assert again.status_code == 404
+            assert error_code(again) == "E_NOT_FOUND"
+            # 游客不能下架。
+            assert anon_client.post(f"/api/works/{work_id}/offline").status_code == 401
+
+            author_id = int(_me(author)["id"])
+            messages = user_messages(author, author_id)
+            notices = [m for m in messages if m.kind == "work_review"]
+            assert notices and notices[-1].work_id == work_id
+            assert "下架" in notices[-1].body
+
+            # 冻结账号不能下架（公开面的改动走管理员，ADR-0007 §4）。
+            other = _approve(admin, _submit(author, fake_comfy, title="冻结后想下架")["id"])
+            freeze_user(author, TEST_EMAIL)
+            frozen = author.post(f"/api/works/{other['work_id']}/offline")
+            assert frozen.status_code == 403
+            assert error_code(frozen) == "E_ACCOUNT_FROZEN"
+    finally:
+        admin_context.__exit__(None, None, None)
+
+
+def test_author_cannot_take_someone_elses_work_offline(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：别人的作品与不存在同一种 404（不泄露存在性，ADR-0006 §4）。"""
+
+    admin_context, admin = _admin(settings)
+    try:
+        with make_client(settings, email="stranger@example.com") as stranger:
+            approved = _approve(admin, _submit(stranger, fake_comfy, title="别人的作品")["id"])
+            work_id = int(approved["work_id"])
+            with make_client(settings) as author:
+                response = author.post(f"/api/works/{work_id}/offline")
+                assert response.status_code == 404
+                assert error_code(response) == "E_NOT_FOUND"
+                # 别人的动作没有生效：作品仍在墙上。
+                assert stranger.get(f"/api/works/{work_id}").status_code == 200
+    finally:
+        admin_context.__exit__(None, None, None)
+
+
+def test_admin_force_offline_requires_a_reason_and_records_it(
+    settings: Settings, fake_comfy: FakeComfyServer, anon_client: TestClient
+) -> None:
+    """AC：管理员强制下架理由必填（≤200）；理由写进作品行与作者通知，状态翻 offline。"""
+
+    admin_context, admin = _admin(settings)
+    try:
+        with make_client(settings) as author:
+            submission = _submit(author, fake_comfy, title="被强制下架")
+            approved = _approve(admin, submission["id"])
+            work_id = int(approved["work_id"])
+            endpoint = f"/api/admin/works/{work_id}/offline"
+
+            blank = admin.post(endpoint, json={"reason": "   "})
+            assert blank.status_code == 400
+            assert error_code(blank) == "E_BAD_REQUEST"
+            too_long = admin.post(endpoint, json={"reason": "x" * 201})
+            assert too_long.status_code == 400
+            assert error_code(too_long) == "E_BAD_REQUEST"
+            # 失败的动作什么都没改。
+            assert anon_client.get(f"/api/works/{work_id}").status_code == 200
+
+            ok = admin.post(endpoint, json={"reason": "  涉及版权  "})
+            assert ok.status_code == 200, ok.text
+            assert ok.json()["work"]["offline_reason"] == "涉及版权"
+            assert anon_client.get(f"/api/works/{work_id}").status_code == 404
+
+            with author.app.state.runtime.db.session_factory() as session:
+                work = session.get(Work, work_id)
+                assert work is not None and work.offline_at is not None
+                assert work.offline_reason == "涉及版权"
+                stored = session.get(Submission, int(submission["id"]))
+                assert stored is not None
+                assert stored.status == "offline"
+                # 下架理由只记在作品行与通知里，不覆写审批拒绝理由。
+                assert stored.reason is None
+
+            author_id = int(_me(author)["id"])
+            admin_nickname = str(_me(admin)["nickname"])
+            notices = [
+                m for m in user_messages(author, author_id) if m.kind == "work_review"
+            ]
+            assert notices and notices[-1].work_id == work_id
+            assert admin_nickname in notices[-1].body and "涉及版权" in notices[-1].body
+
+            # 非管理员不能强制下架；已下架的作品再下架是 404。
+            assert author.post(endpoint, json={"reason": "冒充管理员"}).status_code == 403
+            assert admin.post(endpoint, json={"reason": "再来一次"}).status_code == 404
+    finally:
+        admin_context.__exit__(None, None, None)
+
+
+def test_offline_releases_the_asset_for_a_new_submission(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """AC：下架把投稿翻成 offline，同一资产可以改好再投（ADR-0007 §3）。"""
+
+    admin_context, admin = _admin(settings)
+    try:
+        with make_client(settings) as author:
+            submission = _submit(author, fake_comfy, title="下架后重投")
+            approved = _approve(admin, submission["id"])
+            assert author.post(f"/api/works/{approved['work_id']}/offline").status_code == 200
+
+            again = author.post(
+                "/api/submissions",
+                json={
+                    "asset_id": submission["asset_id"],
+                    "title": "改好再投",
+                    "description": "同一资产的新投稿",
+                    "hide_prompt": False,
+                },
+            )
+            assert again.status_code == 201, again.text
+            assert again.json()["submission"]["status"] == "pending"
     finally:
         admin_context.__exit__(None, None, None)

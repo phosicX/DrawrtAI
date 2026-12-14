@@ -19,7 +19,16 @@
     <p class="muted">只展示通过发布审批的作品。游客也能浏览；这里没有下载入口。</p>
     <p id="work-wall-status" role="status" class="muted">加载中…</p>
     <div id="work-wall" class="gallery"></div>
+    <!-- 分页（#75）：顺序与筛选由后端定，页面只翻页。 -->
+    <div id="work-wall-pager" class="pager" hidden>
+      <button type="button" id="work-prev" class="btn">上一页</button>
+      <span id="work-page" class="muted"></span>
+      <button type="button" id="work-next" class="btn">下一页</button>
+    </div>
   </section>
+
+  <!-- 作品详情弹窗（#75）：内容由 work-detail.js 构造；作者下架与管理员强制下架也在这里。 -->
+  <dialog id="work-detail-dialog" class="dialog"></dialog>
 
   <!-- 投稿表单：从资产里选一张后打开；关闭后内容不保留。 -->
   <dialog id="submit-dialog" class="dialog">
@@ -58,11 +67,17 @@
 
   <script type="module">
     import {
-      currentUser, createSubmission, listAssets, listSubmissions, listWorks, logout,
-      unreadForNav, withdrawSubmission
+      adminOfflineWork, currentUser, createSubmission, listAssets, listSubmissions, listWorks,
+      logout, offlineWork, unreadForNav, withdrawSubmission, workDetail
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
-    import { renderWorkWall, workWallEmptyMessage } from '/js/works.js';
+    import {
+      renderWorkWall,
+      workPageRange,
+      workWallFallbackPage,
+      workWallStatusText
+    } from '/js/works.js';
+    import { mountWorkDetailDialog } from '/js/work-detail.js';
     import {
       DESCRIPTION_MAX, TITLE_MAX, emptyText, renderAssetChoices, renderSubmissionCards,
       submissionErrorText, submissionProblem
@@ -72,6 +87,10 @@
     const statusEl = document.getElementById('gallery-status');
     const workWallEl = document.getElementById('work-wall');
     const workWallStatusEl = document.getElementById('work-wall-status');
+    const workPagerEl = document.getElementById('work-wall-pager');
+    const workPrevEl = document.getElementById('work-prev');
+    const workNextEl = document.getElementById('work-next');
+    const workPageEl = document.getElementById('work-page');
     const submissionListEl = document.getElementById('submission-list');
     const assetListEl = document.getElementById('asset-list');
     const assetStatusEl = document.getElementById('asset-status');
@@ -88,6 +107,26 @@
     let assets = [];
     let submissions = [];
     let selectedAsset = null;
+    let workPage = 1;
+    // 作品详情弹窗（#75）：复用 / 下架都走它；页面只负责注入 API 与确认文案。
+    const workDialog = mountWorkDetailDialog(document.getElementById('work-detail-dialog'), {
+      loadDetail: workDetail,
+      offline: offlineWork,
+      forceOffline: adminOfflineWork,
+      isAdmin: function () {
+        return Boolean(account && account.role === 'admin');
+      },
+      confirmOffline: function () {
+        return window.confirm('下架后这件作品立刻从作品墙与详情里消失，确认下架？');
+      },
+      onReuse: function (work) {
+        // AC：复用参数回到主页高级模式（要求登录；未登录时主页会先弹登录框，登录后重放）。
+        location.href = '/?reuse_work=' + encodeURIComponent(work.id);
+      },
+      onOffline: function () {
+        loadWorkWall(workPage);
+      }
+    });
 
     titleEl.maxLength = TITLE_MAX;
     descriptionEl.maxLength = DESCRIPTION_MAX;
@@ -127,19 +166,48 @@
       statusEl.className = bad ? 'bad' : 'muted';
     }
 
-    async function loadWorkWall() {
+    function paintWorkPager(page) {
+      const range = workPageRange(page);
+      workPagerEl.hidden = range.pages <= 1;
+      workPageEl.textContent = '第 ' + range.page + ' / ' + range.pages + ' 页';
+      workPrevEl.disabled = !range.hasPrev;
+      workNextEl.disabled = !range.hasNext;
+      workPage = range.page;
+    }
+
+    async function loadWorkWall(page) {
+      const wanted = page || 1;
+      workWallStatusEl.className = 'muted';
+      workWallStatusEl.textContent = '加载中…';
       try {
-        const page = await listWorks(1);
-        renderWorkWall(page.works, workWallEl, document);
-        workWallStatusEl.className = 'muted';
-        workWallStatusEl.textContent = page.works.length === 0
-          ? workWallEmptyMessage()
-          : '';
+        const data = await listWorks(wanted);
+        const fallback = workWallFallbackPage(data, wanted);
+        if (fallback !== null) {
+          // 最后一页被下架掏空（或手改页码越界）：夹回边界后重取该页，别同时显示"还没有作品"与越界页码。
+          await loadWorkWall(fallback);
+          return;
+        }
+        renderWorkWall(data.works, workWallEl, {
+          onOpen: function (id) {
+            workDialog.open(id);
+          }
+        }, document);
+        paintWorkPager(data);
+        workWallStatusEl.textContent = workWallStatusText(data);
       } catch (err) {
         workWallStatusEl.textContent = err.message || '作品墙加载失败，请稍后再试。';
         workWallStatusEl.className = 'bad';
       }
     }
+
+    workPrevEl.addEventListener('click', function () {
+      if (workPage > 1) {
+        loadWorkWall(workPage - 1);
+      }
+    });
+    workNextEl.addEventListener('click', function () {
+      loadWorkWall(workPage + 1);
+    });
 
     async function load() {
       try {

@@ -401,6 +401,11 @@ body.page-space .form {
   align-self: flex-start;
 }
 
+/* 作品墙卡片（#75）：整张卡片可点开详情，图上也给出手型光标。 */
+.work-card {
+  cursor: pointer;
+}
+
 .message-list {
   list-style: none;
   padding: 0;
@@ -420,30 +425,31 @@ body.page-space .form {
   white-space: pre-wrap;
 }
 
-/* 详情弹窗（#52）：主页与用户空间共用同一份。 */
-#detail-dialog {
+/* 详情弹窗（#52）与作品详情弹窗（#75）：内容结构相同，排版靠两个模块共用的类名共享。 */
+#detail-dialog,
+#work-detail-dialog {
   max-width: min(46rem, 92vw);
 }
 
-#detail-dialog .detail-image {
+.detail-image {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-lg);
   background: var(--color-surface-muted);
 }
 
-#detail-dialog .detail-meta {
+.detail-meta {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: var(--space-1) var(--space-3);
   margin: var(--space-3) 0;
 }
 
-#detail-dialog .detail-meta dt {
+.detail-meta dt {
   color: var(--color-text-strong);
 }
 
-#detail-dialog .detail-meta dd {
+.detail-meta dd {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;

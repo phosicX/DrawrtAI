@@ -137,12 +137,14 @@
       submitGeneration,
       upscaleImage,
       unreadForNav,
-      waitForTask
+      waitForTask,
+      workDetail
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { landingPath, mountAuthPanel } from '/js/auth.js';
     import { mountDetailDialog, reuseFormValues, reuseImageId } from '/js/detail.js';
     import { hasProduct, upscaleSubmittedText } from '/js/upscale.js';
+    import { reuseWorkId, workReuseValues } from '/js/work-detail.js';
 
     const healthEl = document.getElementById('health');
     const errorsEl = document.getElementById('errors');
@@ -318,9 +320,18 @@
     modeEl.addEventListener('change', syncMode);
     customSizeEl.addEventListener('change', syncMode);
 
-    /** 「复用参数」（#52）：切高级模式，把详情里的每个参数写回表单（seed 保留原值）。 */
+    /** 「复用参数」（#52 / #75）：切高级模式，把每个参数写回表单（seed 保留原值）。 */
     function reuseDetail(detail) {
-      const values = reuseFormValues(detail);
+      applyReuseValues(reuseFormValues(detail));
+    }
+
+    /** 作品详情也走同一套回填（#75）：参数来自作品快照，隐藏提示词的作品不回填提示词。 */
+    function reuseWork(work) {
+      applyReuseValues(workReuseValues(work));
+    }
+
+    /** 把一份高级模式表单值写进控件；两个入口（图片详情 / 作品详情）只有这一份实现。 */
+    function applyReuseValues(values) {
       const missing = [];
       modeEl.value = values.mode;
       promptEl.value = values.prompt;
@@ -366,8 +377,13 @@
       });
     }
 
-    /** 从空间页带着 `?reuse=<id>` 回来：取一次详情再回填（登录后重放也走这里）。 */
+    /** 从空间页带着 `?reuse=<id>` / 作品墙带着 `?reuse_work=<id>` 回来：取一次详情再回填（登录后重放也走这里）。 */
     async function reuseFromSearch() {
+      const workId = reuseWorkId(location.search);
+      if (workId !== null) {
+        await reuseWorkFromSearch(workId);
+        return;
+      }
       const imageId = reuseImageId(location.search);
       if (imageId === null) {
         return;
@@ -397,10 +413,37 @@
       clearReuseParam();
     }
 
-    /** 回填成功或失败后都清掉地址栏的 `?reuse=`：刷新页面不该再回填一次。 */
+    /** 作品墙「复用参数」（#75）：登录门槛与图片详情一致；作品 404（已下架）给一句明确提示。 */
+    async function reuseWorkFromSearch(workId) {
+      if (!account) {
+        pendingReuse = true;
+        statusEl.textContent = '登录后可复用这件作品的参数。';
+        openAuth();
+        return;
+      }
+      try {
+        await modelsReady;
+        reuseWork(await workDetail(workId));
+      } catch (err) {
+        if (err && err.status === 401) {
+          pendingReuse = true;
+          statusEl.textContent = '登录后可复用这件作品的参数。';
+          openAuth();
+          return;
+        }
+        statusEl.textContent = err && err.status === 404
+          ? '这件作品已下架或不存在，无法复用参数。'
+          : '复用参数失败：' + (err && err.message ? err.message : err);
+      }
+      pendingReuse = false;
+      clearReuseParam();
+    }
+
+    /** 回填成功或失败后都清掉地址栏的 `?reuse=` / `?reuse_work=`：刷新页面不该再回填一次。 */
     function clearReuseParam() {
       const query = new URLSearchParams(location.search);
       query.delete('reuse');
+      query.delete('reuse_work');
       const rest = query.toString();
       history.replaceState(null, '', location.pathname + (rest ? '?' + rest : ''));
     }
@@ -695,7 +738,7 @@
       waitForTask: waitForTask
     });
 
-    // 身份就绪后再看地址栏：既恢复上次任务，也处理从空间页带回来的 ?reuse=<id>。
+    // 身份就绪后再看地址栏：既恢复上次任务，也处理从空间页 / 作品墙带回来的 ?reuse= / ?reuse_work=。
     refreshNav().then(reuseFromSearch);
 
     const rememberedTaskId = taskIdFromSearch(location.search);

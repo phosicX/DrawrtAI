@@ -14,9 +14,21 @@
 
   <main id="admin-main" class="card" hidden>
     <p class="muted">
-      这里只看得到账号状态：看不到用户的图片，也看不到任何提示词。
-      冻结必须写原因，原因会通过消息告诉用户；冻结会立刻撤销该用户的全部会话。
+      账号侧只看得到状态：冻结必须写原因，原因会通过消息告诉用户；冻结会立刻撤销该用户的全部会话。
+      投稿侧只列待审投稿的审阅副本，没有按用户浏览图库的入口。
     </p>
+
+    <section id="review-panel">
+      <h2>待审投稿</h2>
+      <p class="muted">
+        审阅面就是将来的公开面：通过后作品用这份副本上墙，源图之后被删也不影响作品。
+        拒绝必须写理由；管理员不能审批自己的投稿。
+      </p>
+      <p id="review-status" class="muted" role="status"></p>
+      <div id="review-list" class="gallery"></div>
+    </section>
+
+    <h2>用户列表</h2>
     <table aria-label="用户列表">
       <thead>
         <tr>
@@ -51,17 +63,42 @@
     </div>
   </dialog>
 
+  <dialog id="review-dialog" class="dialog">
+    <h2>审阅投稿</h2>
+    <p id="review-dialog-title" class="muted"></p>
+    <div id="review-image-slot"></div>
+    <dl id="review-meta"></dl>
+    <p id="review-detail-status" role="status"></p>
+    <label for="review-reason">拒绝理由（拒绝时必填，1–200 字）</label>
+    <textarea id="review-reason" rows="3" maxlength="200"></textarea>
+    <p id="review-error" class="bad" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="review-approve" class="btn btn--primary">通过</button>
+      <button type="button" id="review-reject" class="btn btn--danger">拒绝</button>
+      <button type="button" id="review-cancel" class="btn">取消</button>
+    </div>
+  </dialog>
+
   <script type="module">
     import {
+      approveSubmission,
       currentUser,
       freezeUser,
+      listPendingSubmissions,
       listUsers,
       logout,
+      rejectSubmission,
+      reviewSubmission,
       unreadForNav,
       unfreezeUser
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { freezeReasonProblem, renderUserRows } from '/js/admin.js';
+    import {
+      rejectReasonProblem,
+      renderReviewCards,
+      renderReviewDetail
+    } from '/js/review.js';
 
     const navEl = document.getElementById('site-nav');
     const statusEl = document.getElementById('admin-status');
@@ -70,6 +107,17 @@
     const pageEl = document.getElementById('admin-page');
     const prevEl = document.getElementById('admin-prev');
     const nextEl = document.getElementById('admin-next');
+    const reviewStatusEl = document.getElementById('review-status');
+    const reviewListEl = document.getElementById('review-list');
+    const reviewDialogEl = document.getElementById('review-dialog');
+    const reviewTitleEl = document.getElementById('review-dialog-title');
+    const reviewMetaEl = document.getElementById('review-meta');
+    const reviewDetailStatusEl = document.getElementById('review-detail-status');
+    const reviewReasonEl = document.getElementById('review-reason');
+    const reviewErrorEl = document.getElementById('review-error');
+    const reviewApproveEl = document.getElementById('review-approve');
+    const reviewRejectEl = document.getElementById('review-reject');
+    const reviewCancelEl = document.getElementById('review-cancel');
     const dialogEl = document.getElementById('freeze-dialog');
     const targetEl = document.getElementById('freeze-target');
     const reasonEl = document.getElementById('freeze-reason');
@@ -82,6 +130,12 @@
     let page = 1;
     let total = 0;
     let target = null;
+    let reviewTarget = null;
+
+    // 审阅图由模块创建：页面本身不写图片标签（审核面只有数据，没有页面级别的取图地址）。
+    const reviewImageEl = document.createElement('img');
+    reviewImageEl.className = 'review-image';
+    document.getElementById('review-image-slot').appendChild(reviewImageEl);
 
     function setStatus(text, bad) {
       statusEl.textContent = text;
@@ -123,6 +177,85 @@
         await load(page);
       } catch (err) {
         showGate(describeError(err));
+      }
+    }
+
+    async function refreshReviews() {
+      try {
+        const result = await listPendingSubmissions();
+        renderReviewCards(result.submissions, reviewListEl, {
+          onOpen: openReview
+        }, document);
+        reviewStatusEl.className = 'muted';
+        reviewStatusEl.textContent = result.submissions.length === 0
+          ? '没有待审投稿。'
+          : '';
+      } catch (err) {
+        reviewStatusEl.className = 'bad';
+        reviewStatusEl.textContent = describeError(err);
+      }
+    }
+
+    async function openReview(id) {
+      try {
+        const submission = await reviewSubmission(id);
+        reviewTarget = submission;
+        reviewTitleEl.textContent = '投稿 #' + submission.id + ' · ' + submission.title;
+        reviewReasonEl.value = '';
+        reviewErrorEl.textContent = '';
+        renderReviewDetail(submission, {
+          image: reviewImageEl,
+          meta: reviewMetaEl,
+          status: reviewDetailStatusEl
+        }, document);
+        reviewDialogEl.showModal();
+      } catch (err) {
+        setStatus(describeError(err), true);
+      }
+    }
+
+    async function approveReview() {
+      if (!reviewTarget) {
+        return;
+      }
+      reviewApproveEl.disabled = true;
+      reviewRejectEl.disabled = true;
+      reviewErrorEl.textContent = '';
+      try {
+        await approveSubmission(reviewTarget.id);
+        reviewDialogEl.close();
+        setStatus('已通过投稿 #' + reviewTarget.id + '，作品已上架到作品墙。', false);
+        await refreshReviews();
+      } catch (err) {
+        reviewErrorEl.textContent = describeError(err);
+      } finally {
+        reviewApproveEl.disabled = false;
+        reviewRejectEl.disabled = false;
+      }
+    }
+
+    async function rejectReview() {
+      if (!reviewTarget) {
+        return;
+      }
+      const problem = rejectReasonProblem(reviewReasonEl.value);
+      if (problem) {
+        reviewErrorEl.textContent = problem;
+        return;
+      }
+      reviewApproveEl.disabled = true;
+      reviewRejectEl.disabled = true;
+      reviewErrorEl.textContent = '';
+      try {
+        await rejectSubmission(reviewTarget.id, reviewReasonEl.value.trim());
+        reviewDialogEl.close();
+        setStatus('已拒绝投稿 #' + reviewTarget.id + '，作者会收到带理由的消息。', false);
+        await refreshReviews();
+      } catch (err) {
+        reviewErrorEl.textContent = describeError(err);
+      } finally {
+        reviewApproveEl.disabled = false;
+        reviewRejectEl.disabled = false;
       }
     }
 
@@ -186,6 +319,16 @@
     });
 
     freezeConfirmEl.addEventListener('click', confirmFreeze);
+    reviewApproveEl.addEventListener('click', approveReview);
+    reviewRejectEl.addEventListener('click', rejectReview);
+    reviewCancelEl.addEventListener('click', function () {
+      reviewDialogEl.close();
+      reviewTarget = null;
+    });
+    // Esc 关闭时也清掉目标：别让下一次「通过 / 拒绝」作用在上一条投稿上。
+    reviewDialogEl.addEventListener('close', function () {
+      reviewTarget = null;
+    });
 
     prevEl.addEventListener('click', function () {
       if (page > 1) {
@@ -226,6 +369,9 @@
       mainEl.hidden = false;
       setStatus('已登录：' + account.email);
       await refresh();
+      if (!mainEl.hidden) {
+        await refreshReviews();
+      }
     }
 
     init();

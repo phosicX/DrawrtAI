@@ -13,6 +13,7 @@
 `detail.js`（详情弹窗、元数据与「复用参数」，#52）
 与 `messages.js`（消息列表、未读角标，#53）、`asset.js`（资产的入口判定、文案与标记同步，#71）
 与 `upscale.js`（超分入口与两句文案，#72）、`submission.js`（投稿状态 / 配额文案 / 卡片，#73）。
+与 `works.js`（作品墙卡片与空态，#74）、`review.js`（待审队列、审阅详情与拒绝理由，#74）。
 页面里内联的同类代码只能被 grep，改坏了测试不会红。
 """
 
@@ -44,6 +45,8 @@ ASSET_JS = STATIC_DIR / "js" / "asset.js"
 FORMAT_JS = STATIC_DIR / "js" / "format.js"
 UPSCALE_JS = STATIC_DIR / "js" / "upscale.js"
 SUBMISSION_JS = STATIC_DIR / "js" / "submission.js"
+WORKS_JS = STATIC_DIR / "js" / "works.js"
+REVIEW_JS = STATIC_DIR / "js" / "review.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 SPACE_HTML = STATIC_DIR / "space.html"
 GALLERY_HTML = STATIC_DIR / "gallery.html"
@@ -3053,3 +3056,356 @@ def test_gallery_page_wires_the_submission_module_and_shared_components() -> Non
     assert 'class="btn' in text
     assert "通过审批后不能改回" in text
     assert "innerHTML" not in SUBMISSION_JS.read_text(encoding="utf-8")
+
+
+# ---- #74：作品墙（works.js）与管理员审批（review.js） ----
+
+WORKS_HARNESS = """
+const [, , moduleUrl, worksJson] = process.argv;
+const works = await import(moduleUrl);
+const items = JSON.parse(worksJson);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    src: '',
+    alt: '',
+    href: '',
+    hidden: false,
+    loading: '',
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const container = makeNode('div');
+works.renderWorkWall(items, container, doc);
+
+process.stdout.write(JSON.stringify({
+  cards: items.map(works.workCardView),
+  rendered: container.children.map((figure) => {
+    const img = figure.children.find((child) => child.tag === 'img');
+    const caption = figure.children.find((child) => child.tag === 'figcaption');
+    const meta = figure.children.find((child) => child.tag === 'p');
+    return {
+      className: figure.className,
+      src: img ? img.src : null,
+      alt: img ? img.alt : null,
+      title: caption ? caption.textContent : null,
+      meta: meta ? meta.textContent : null,
+      links: figure.children.filter((child) => child.tag === 'a').length,
+      buttons: figure.children.filter((child) => child.tag === 'button').length,
+    };
+  }),
+  empty: works.workWallEmptyMessage(),
+}));
+"""
+
+
+def _work(
+    work_id: int,
+    *,
+    title: str = "晚风里的图书馆",
+    author: str = "小明",
+    image_url: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": work_id,
+        "title": title,
+        "author_nickname": author,
+        "image_url": image_url or f"/api/works/{work_id}/image",
+        "width": 1024,
+        "height": 768,
+        "approved_at": "2026-12-10T09:05:00",
+    }
+
+
+@requires_node
+def test_work_wall_uses_the_works_own_image_url_and_has_no_download(
+    tmp_path: Path,
+) -> None:
+    """AC：作品墙用后端给的作品副本地址；公开面没有下载 / 收藏入口。"""
+
+    if not WORKS_JS.is_file():
+        pytest.fail("作品墙应当在可测模块 static/js/works.js 里（#74）")
+
+    rendered = _run_harness(
+        WORKS_HARNESS, WORKS_JS, tmp_path, json.dumps([_work(7), _work(8, author="已注销")])
+    )
+    cards = rendered["cards"]
+
+    assert cards[0]["src"] == "/api/works/7/image"
+    assert cards[0]["title"] == "晚风里的图书馆"
+    assert cards[0]["author"] == "小明"
+    assert cards[1]["author"] == "已注销"
+    # 时间按浏览器时区展示（与其它列表同一口径），标题行专门放作品名。
+    local = datetime.fromisoformat("2026-12-10T09:05:00+00:00").astimezone()
+    assert "· 小明" in cards[0]["caption"]
+    assert "1024×768" in cards[0]["caption"]
+    assert local.strftime("%Y-%m-%d %H:%M") in cards[0]["caption"]
+
+    assert rendered["rendered"][0] == {
+        "className": "card gallery-card",
+        "src": "/api/works/7/image",
+        "alt": "作品 7",
+        "title": "晚风里的图书馆",
+        "meta": local.strftime("%Y-%m-%d %H:%M") + " · 小明 · 1024×768",
+        "links": 0,
+        "buttons": 0,
+    }
+    assert "作品" in rendered["empty"]
+
+
+REVIEW_HARNESS = """
+const [, , moduleUrl, formatUrl, payloadJson] = process.argv;
+const review = await import(moduleUrl);
+const { formatTime } = await import(formatUrl);
+const payload = JSON.parse(payloadJson);
+
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    src: '',
+    alt: '',
+    hidden: false,
+    listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.length = 0;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+  };
+}
+
+const doc = { createElement: (tag) => makeNode(tag) };
+const container = makeNode('div');
+const opened = [];
+review.renderReviewCards(payload.items, container, {
+  onOpen(id) { opened.push(id); },
+}, doc);
+// 点第一张的「审阅」：模块只报告 id，取详情由页面做。
+const firstButton = container.children[0].children.find(
+  (child) => child.tag === 'button'
+);
+firstButton.listeners.click.forEach((fn) => fn());
+
+const els = { image: makeNode('img'), meta: makeNode('dl'), status: makeNode('p') };
+review.renderReviewDetail(payload.items[0], els, doc);
+const hiddenEls = { image: makeNode('img'), meta: makeNode('dl'), status: makeNode('p') };
+review.renderReviewDetail(payload.items[1], hiddenEls, doc);
+
+process.stdout.write(JSON.stringify({
+  problems: [
+    review.rejectReasonProblem(''),
+    review.rejectReasonProblem('   '),
+    review.rejectReasonProblem('x'.repeat(201)),
+    review.rejectReasonProblem('  构图不合适  '),
+  ],
+  cards: container.children.map((card) => {
+    const img = card.children.find((child) => child.tag === 'img');
+    const caption = card.children.find((child) => child.tag === 'figcaption');
+    return {
+      className: card.className,
+      src: img ? img.src : null,
+      title: caption ? caption.textContent : null,
+      texts: card.children.map((child) => child.textContent),
+      button: card.children.filter((child) => child.tag === 'button').map((b) => b.textContent),
+    };
+  }),
+  opened,
+  rows: els.meta.children.map((child) => child.textContent),
+  hiddenRows: hiddenEls.meta.children.map((child) => child.textContent),
+  status: els.status.textContent,
+  hiddenStatus: hiddenEls.status.textContent,
+  detailImage: els.image.src,
+  detailImageHidden: els.image.hidden === true,
+  hiddenImageHidden: hiddenEls.image.hidden === true,
+  time: formatTime(payload.items[0].source_created_at),
+}));
+"""
+
+
+def _review_payload() -> dict[str, Any]:
+    return {
+        "items": [
+            {
+                "id": 31,
+                "status": "pending",
+                "author_nickname": "小明",
+                "title": "晚风里的图书馆",
+                "description": "一张安静的插画",
+                "hide_prompt": False,
+                "attempt_no": 1,
+                "text_degraded": True,
+                "image_url": "/api/admin/submissions/31/image",
+                "created_at": "2026-12-12T10:00:00",
+                "reviewed_at": None,
+                "reason": None,
+                "work_id": None,
+                "model": "Anima_base-v1.0",
+                "model_name": "Anima_base-v1.0",
+                "prompt": "masterpiece, 1girl, library",
+                "negative_prompt": "worst quality",
+                "steps": 25,
+                "cfg": 4.5,
+                "sampler": "euler_ancestral",
+                "scheduler": "normal",
+                "denoise": 1.0,
+                "seed": 42,
+                "width": 1024,
+                "height": 768,
+                "source_created_at": "2026-12-12T09:00:00",
+            },
+            {
+                "id": 32,
+                "status": "pending",
+                "author_nickname": "小红",
+                "title": "隐藏参数的图",
+                "description": None,
+                "hide_prompt": True,
+                "attempt_no": 2,
+                "text_degraded": False,
+                "image_url": None,
+                "created_at": "2026-12-12T11:00:00",
+                "reviewed_at": None,
+                "reason": None,
+                "work_id": None,
+                "model": "Anima_base-v1.0",
+                "model_name": "Anima_base-v1.0",
+                "prompt": None,
+                "negative_prompt": None,
+                "steps": 25,
+                "cfg": 4.5,
+                "sampler": "euler_ancestral",
+                "scheduler": "normal",
+                "denoise": 1.0,
+                "seed": 43,
+                "width": 1024,
+                "height": 1024,
+                "source_created_at": "2026-12-12T10:30:00",
+            },
+        ]
+    }
+
+
+@requires_node
+def test_review_module_validates_reason_and_renders_the_snapshot(tmp_path: Path) -> None:
+    """AC：理由必填且 ≤200；审阅详情展示快照、降级提示与隐藏提示词。"""
+
+    if not REVIEW_JS.is_file():
+        pytest.fail("管理员审批的渲染逻辑应当在可测模块 static/js/review.js 里（#74）")
+
+    rendered = _run_harness(
+        REVIEW_HARNESS, REVIEW_JS, tmp_path, FORMAT_JS.as_uri(), json.dumps(_review_payload())
+    )
+
+    assert rendered["problems"][0] != ""
+    assert rendered["problems"][1] != ""
+    assert "200" in rendered["problems"][2]
+    assert rendered["problems"][3] == ""
+
+    card = rendered["cards"][0]
+    assert "card" in card["className"]
+    assert "gallery-card" in card["className"]
+    assert card["src"] == "/api/admin/submissions/31/image"
+    assert card["title"] == "晚风里的图书馆"
+    assert any("云端复核" in text for text in card["texts"])
+    assert card["button"] == ["审阅"]
+    assert rendered["opened"] == [31]
+
+    rows = rendered["rows"]
+    assert rows[:4] == ["作者", "小明", "标题", "晚风里的图书馆"]
+    for label in (
+        "描述",
+        "模型",
+        "尺寸",
+        "步数",
+        "CFG",
+        "采样器",
+        "调度器",
+        "降噪",
+        "种子",
+        "正向提示词",
+        "负向提示词",
+        "生成时间",
+    ):
+        assert label in rows, label
+    assert "masterpiece, 1girl, library" in rows
+    assert "worst quality" in rows
+    assert "1024×768" in rows
+    assert rendered["detailImage"] == "/api/admin/submissions/31/image"
+    assert rendered["detailImageHidden"] is False
+    assert "云端复核" in rendered["status"]
+
+    # 隐藏提示词：审批面也看不到，明确写出「作者未公开」；没有审阅图时收起图片。
+    assert rendered["hiddenRows"].count("作者未公开") == 2
+    assert rendered["hiddenImageHidden"] is True
+
+
+def test_admin_page_wires_the_pending_review_panel() -> None:
+    """AC：后台有待审列表、单条详情、审阅图、通过 / 拒绝与理由输入。"""
+
+    text = ADMIN_HTML.read_text(encoding="utf-8")
+    for element in (
+        "review-panel",
+        "review-status",
+        "review-list",
+        "review-dialog",
+        "review-image-slot",
+        "review-meta",
+        "review-reason",
+        "review-error",
+        "review-approve",
+        "review-reject",
+        "review-cancel",
+    ):
+        assert f'id="{element}"' in text, element
+    assert "/js/review.js" in text
+    for symbol in (
+        "listPendingSubmissions",
+        "reviewSubmission",
+        "approveSubmission",
+        "rejectSubmission",
+    ):
+        assert symbol in text, symbol
+    # 审阅图由模块创建，页面本身不写 <img>；拒绝理由上限 200。
+    assert 'maxlength="200"' in text
+    assert "<img" not in text.lower()
+    assert "img.src" not in text
+
+
+def test_gallery_page_renders_the_public_work_wall_for_guests() -> None:
+    """AC：画廊页最简列表用真数据；游客打开就能看到作品墙。"""
+
+    text = GALLERY_HTML.read_text(encoding="utf-8")
+    for element in ("work-wall", "work-wall-status"):
+        assert f'id="{element}"' in text, element
+    assert "/js/works.js" in text
+    assert "listWorks" in text
+    assert "renderWorkWall" in text
+    assert "workWallEmptyMessage" in text
+    # 作品墙在登录判断之前加载：游客也要看到（不像投稿区那样 401 后清空）。
+    assert text.index("loadWorkWall") < text.index("if (!account)")
+    # 作品墙没有下载入口：页面不出现下载按钮的接线。
+    assert "下载 PNG" not in text

@@ -13,10 +13,14 @@ from app.models.api import (
     ImageInfo,
     MessageInfo,
     MessageKind,
+    ReviewSubmissionInfo,
+    ReviewSubmissionSummary,
     RewrittenPromptsInfo,
     SubmissionInfo,
+    SubmissionStatus,
     TaskResponse,
     UserInfo,
+    WorkInfo,
 )
 from app.services.accounts import Account
 from app.services.admin import AdminUser
@@ -24,8 +28,10 @@ from app.services.assets import AssetItem
 from app.services.images import ImageDetail, ImageSummary
 from app.services.messages import MessageItem
 from app.services.prompt import RewrittenPrompts
+from app.services.publication import ReviewSubmission
 from app.services.queue import ImageRecord, QueuePosition, Task
 from app.services.submissions import SubmissionItem
+from app.services.works import WorkSummary
 
 #: 与 `app/db/models.py` 的 CHECK 约束同值；cast 只是告诉类型检查器"库已经校验过"。
 Role = Literal["user", "admin"]
@@ -49,6 +55,12 @@ def image_urls(image_id: int) -> tuple[str, str]:
 
     base = f"/api/images/{image_id}"
     return base, f"{base}/download"
+
+
+def review_image_url(submission_id: int) -> str:
+    """管理员审阅图地址只在这里拼一次（#74）：列表摘要与详情共用。"""
+
+    return f"/api/admin/submissions/{submission_id}/image"
 
 
 def image_info(image: ImageRecord) -> ImageInfo:
@@ -131,6 +143,71 @@ def submission_info(item: SubmissionItem) -> SubmissionInfo:
         created_at=item.created_at,
         reviewed_at=item.reviewed_at,
         reason=item.reason,
+    )
+
+
+def review_submission_info(item: ReviewSubmission) -> ReviewSubmissionInfo:
+    """管理员审阅的一条投稿 → 对外字段；审阅图 URL 只在 pending 时拼（#74）。"""
+
+    image_url = review_image_url(item.id) if item.review_image_available else None
+    return ReviewSubmissionInfo(
+        id=item.id,
+        status=cast(SubmissionStatus, item.status),
+        author_nickname=item.author_nickname,
+        title=item.title,
+        description=item.description,
+        hide_prompt=item.hide_prompt,
+        attempt_no=item.attempt_no,
+        text_degraded=item.text_degraded,
+        image_url=image_url,
+        created_at=item.created_at,
+        reviewed_at=item.reviewed_at,
+        reason=item.reason,
+        work_id=item.work_id,
+        model=item.model,
+        model_name=item.model_name,
+        prompt=item.positive_prompt,
+        negative_prompt=item.negative_prompt,
+        steps=item.steps,
+        cfg=item.cfg,
+        sampler=item.sampler,
+        scheduler=item.scheduler,
+        denoise=item.denoise,
+        seed=item.seed,
+        width=item.width,
+        height=item.height,
+        source_created_at=item.source_created_at,
+    )
+
+
+def review_submission_summary(item: ReviewSubmission) -> ReviewSubmissionSummary:
+    """待审队列的一行：不含提示词与元数据快照，管理员点开才取详情（#74）。"""
+
+    return ReviewSubmissionSummary(
+        id=item.id,
+        status=cast(SubmissionStatus, item.status),
+        author_nickname=item.author_nickname,
+        title=item.title,
+        attempt_no=item.attempt_no,
+        text_degraded=item.text_degraded,
+        image_url=(
+            review_image_url(item.id) if item.review_image_available else None
+        ),
+        created_at=item.created_at,
+    )
+
+
+def work_info(item: WorkSummary) -> WorkInfo:
+    """作品墙的一条作品 → 对外字段；图片地址只指向作品自己的公开副本。"""
+
+    return WorkInfo(
+        id=item.id,
+        title=item.title,
+        author_nickname=item.author_nickname,
+        image_url=f"/api/works/{item.id}/image",
+        width=item.width,
+        height=item.height,
+        approved_at=item.approved_at,
     )
 
 

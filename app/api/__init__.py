@@ -16,8 +16,10 @@ from app.api import (
     messages,
     models,
     queues,
+    review,
     submissions,
     tasks,
+    works,
 )
 
 router = APIRouter(prefix="/api")
@@ -33,4 +35,6 @@ router.include_router(tasks.router, tags=["tasks"])
 router.include_router(images.router, tags=["images"])
 router.include_router(assets.router, tags=["assets"])
 router.include_router(submissions.router, tags=["submissions"])
+router.include_router(works.router, tags=["works"])
+router.include_router(review.router, tags=["admin"])
 router.include_router(queues.router, tags=["queue"])

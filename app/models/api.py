@@ -635,6 +635,111 @@ class SubmissionListResponse(BaseModel):
     submissions: list[SubmissionInfo]
 
 
+class ReviewSubmissionSummary(BaseModel):
+    """待审列表的一行：只放队列卡片要用的字段，**不含提示词与元数据快照**。
+
+    管理员点开某一条才取详情（`GET /api/admin/submissions/{id}`）；列表不承载提示词。
+    """
+
+    id: int
+    status: SubmissionStatus
+    author_nickname: str
+    title: str
+    attempt_no: int
+    text_degraded: bool
+    image_url: str | None = Field(
+        default=None, description="审阅图 URL；只有 pending 有值"
+    )
+    created_at: datetime
+
+
+class ReviewSubmissionInfo(BaseModel):
+    """管理员审阅一条投稿：审阅副本 + 标题描述 + **投稿时的**元数据快照（#74）。
+
+    提示词只在作者没有隐藏时才有值；隐藏时库里就是 NULL（ADR-0007 §3），这里不会补出来。
+    `image_url` 只在 `pending` 时给出——通过 / 拒绝之后副本已经移走或删除（ADR-0007 §5）。
+    """
+
+    id: int
+    status: SubmissionStatus
+    author_nickname: str = Field(description="作者昵称（快照自投稿人；管理员不能审自己的）")
+    title: str
+    description: str | None = None
+    hide_prompt: bool
+    attempt_no: int
+    text_degraded: bool = Field(
+        description="投稿时云端复核不可用；审批页必须显示这条提示（ADR-0007 §3）"
+    )
+    image_url: str | None = Field(
+        default=None, description="审阅图 URL；只有 pending 有值"
+    )
+    created_at: datetime
+    reviewed_at: datetime | None = None
+    reason: str | None = Field(default=None, description="拒绝理由；通过时为空")
+    work_id: int | None = Field(default=None, description="通过后生成的作品 id")
+    model: str
+    model_name: str
+    prompt: str | None = Field(default=None, description="正向提示词；隐藏时为空")
+    negative_prompt: str | None = Field(default=None, description="负向提示词；隐藏时为空")
+    steps: int
+    cfg: float
+    sampler: str
+    scheduler: str
+    denoise: float
+    seed: int
+    width: int
+    height: int
+    source_created_at: datetime = Field(description="源图的生成时间")
+
+
+class ReviewSubmissionResponse(BaseModel):
+    submission: ReviewSubmissionInfo
+
+
+class ReviewSubmissionListResponse(BaseModel):
+    """待审队列：最早提交的在前；`total` 是当前待审条数。"""
+
+    submissions: list[ReviewSubmissionSummary]
+    total: int
+
+
+class RejectSubmissionRequest(BaseModel):
+    """拒绝必须带理由；去首尾空白后 1–200 字（上限由服务层判，原始值上限 1000）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="拒绝理由，去掉首尾空白后 1–200 字",
+    )
+
+
+class WorkInfo(BaseModel):
+    """作品墙的一条作品（#74 的最简公开面）：列表只给墙要用的字段。
+
+    作品是**快照**：作者、标题、公开副本都不回头引用源图；公开面**没有下载地址**
+    （`image_url` 只指向作品自己的副本，ADR-0007 §6）。
+    """
+
+    id: int
+    title: str
+    author_nickname: str = Field(description="作者昵称快照；作者注销后为「已注销」")
+    image_url: str = Field(description="作品公开副本（WEBP）；没有下载端点")
+    width: int
+    height: int
+    approved_at: datetime
+
+
+class WorkListResponse(BaseModel):
+    """公开作品列表：通过时间倒序、每页 20 条。"""
+
+    works: list[WorkInfo]
+    total: int = Field(description="全部可见作品数（与分页无关）")
+    page: int
+    page_size: int
+
+
 class ModelTypeInfo(BaseModel):
     """一个模型家族：共享分辨率白名单，内部若干模型。"""
 

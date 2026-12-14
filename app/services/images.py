@@ -222,6 +222,87 @@ class ImageStore:
         with self._lock:
             self.review_copy_path(submission_id).unlink(missing_ok=True)
 
+    # ---- 作品公开副本（审批通过，ADR-0007 §5 / §6）--------------------------
+    def work_image_path(self, work_id: int) -> Path:
+        """作品公开副本：由审阅副本 move 过来，字节完全相同（不缩放、不重编码）。"""
+
+        return self._data_works_dir() / f"{work_id}.webp"
+
+    def move_review_copy_to_work(self, submission_id: int, work_id: int) -> Path:
+        """把审阅副本 move 到作品路径：审批面看到的就是公开面（ADR-0007 §5）。
+
+        源文件不在时抛 `ImageGone`：没有公开图的作品不能凭空造出来（路由映射 410）。
+        """
+
+        source = self.review_copy_path(submission_id)
+        destination = self.work_image_path(work_id)
+        with self._lock:
+            if not source.is_file():
+                raise ImageGone(source.name)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.replace(destination)
+        return destination
+
+    def restore_work_image(self, work_id: int, submission_id: int) -> None:
+        """审批事务回滚时把作品副本挪回待审目录（best-effort，失败留给启动清点）。"""
+
+        with self._lock:
+            source = self.work_image_path(work_id)
+            if not source.is_file():
+                return
+            destination = self.review_copy_path(submission_id)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.replace(destination)
+
+    def read_work_image(self, work_id: int) -> bytes:
+        """公开副本字节；文件不在时抛 `ImageGone`（作品行在、副本没了）。"""
+
+        with self._lock:
+            path = self.work_image_path(work_id)
+            if not path.is_file():
+                raise ImageGone(path.name)
+            return path.read_bytes()
+
+    def remove_orphan_works(
+        self,
+        pending_ids: Container[int],
+        work_ids: Container[int],
+    ) -> int:
+        """启动清点：删 `var/works/` 下不在库的副本与 `.part` 残片（#74）。
+
+        - `works/pending/<id>.webp` 只认**仍待审**的投稿；撤回 / 被拒 / 已通过的行不该再留文件；
+        - `works/<id>.webp` 只认仍存在的作品（下架不删副本，所以不按状态过滤）；
+        - `.part` 残片一律删。只删文件，不删目录。
+        """
+
+        removed = 0
+        with self._lock:
+            works_dir = self._data_works_dir()
+            directories = (
+                (works_dir / "pending", pending_ids),
+                (works_dir, work_ids),
+            )
+            for directory, known in directories:
+                if not directory.is_dir():
+                    continue
+                for path in directory.iterdir():
+                    if not path.is_file():
+                        continue
+                    owned = path.stem.isdigit() and int(path.stem) in known
+                    if owned and path.suffix == ".webp":
+                        continue
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.warning(
+                            "work orphan sweep failed path=%s error=%s",
+                            path.name,
+                            type(exc).__name__,
+                        )
+                        continue
+                    removed += 1
+        return removed
+
     def _data_works_dir(self) -> Path:
         # `_images_dir` 的父目录就是 data_dir；单独存一份字段要改构造函数的所有调用点。
         return self._images_dir.parent / "works"

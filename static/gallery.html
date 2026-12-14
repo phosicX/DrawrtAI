@@ -13,6 +13,14 @@
   <p class="muted">只投资产里的自产图。待审最多 5 张、已上架最多 20 张；被拒后改标题或描述再投，同一张图被拒 3 次后锁定。</p>
   <p id="gallery-status" role="status" class="muted">加载中…</p>
 
+  <!-- 作品墙（#74）：公开面，游客也能看；图片指向作品自己的副本，没有下载入口。 -->
+  <section>
+    <h2>作品墙</h2>
+    <p class="muted">只展示通过发布审批的作品。游客也能浏览；这里没有下载入口。</p>
+    <p id="work-wall-status" role="status" class="muted">加载中…</p>
+    <div id="work-wall" class="gallery"></div>
+  </section>
+
   <!-- 投稿表单：从资产里选一张后打开；关闭后内容不保留。 -->
   <dialog id="submit-dialog" class="dialog">
     <h2>投稿</h2>
@@ -50,10 +58,11 @@
 
   <script type="module">
     import {
-      currentUser, createSubmission, listAssets, listSubmissions, logout,
+      currentUser, createSubmission, listAssets, listSubmissions, listWorks, logout,
       unreadForNav, withdrawSubmission
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
+    import { renderWorkWall, workWallEmptyMessage } from '/js/works.js';
     import {
       DESCRIPTION_MAX, TITLE_MAX, emptyText, renderAssetChoices, renderSubmissionCards,
       submissionErrorText, submissionProblem
@@ -61,6 +70,8 @@
 
     const navEl = document.getElementById('site-nav');
     const statusEl = document.getElementById('gallery-status');
+    const workWallEl = document.getElementById('work-wall');
+    const workWallStatusEl = document.getElementById('work-wall-status');
     const submissionListEl = document.getElementById('submission-list');
     const assetListEl = document.getElementById('asset-list');
     const assetStatusEl = document.getElementById('asset-status');
@@ -114,6 +125,20 @@
     function setStatus(text, bad) {
       statusEl.textContent = text;
       statusEl.className = bad ? 'bad' : 'muted';
+    }
+
+    async function loadWorkWall() {
+      try {
+        const page = await listWorks(1);
+        renderWorkWall(page.works, workWallEl, document);
+        workWallStatusEl.className = 'muted';
+        workWallStatusEl.textContent = page.works.length === 0
+          ? workWallEmptyMessage()
+          : '';
+      } catch (err) {
+        workWallStatusEl.textContent = err.message || '作品墙加载失败，请稍后再试。';
+        workWallStatusEl.className = 'bad';
+      }
     }
 
     async function load() {
@@ -220,6 +245,8 @@
     });
 
     (async function start() {
+      // 作品墙是公开面：先加载，游客也看得到（不能等登录判断）。
+      await loadWorkWall();
       try {
         account = await currentUser();
       } catch (err) {

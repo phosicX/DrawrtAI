@@ -83,9 +83,21 @@ def review_reason_problem(reason: str) -> str | None:
     return None
 
 
+def _reviewer_nickname(session: Session, admin_id: int) -> str:
+    """审批人昵称快照（#86）：管理员之后注销，作品与消息仍要能回答「谁批的」。"""
+
+    admin = session.get(AppUser, admin_id)
+    return admin.nickname if admin is not None else "已注销用户"
+
+
+def _audit_moment(value: datetime) -> str:
+    """消息正文里的时间：库里一律 naive UTC，正文写明 UTC，免得读者按本地时间理解。"""
+
+    return value.strftime("%Y-%m-%d %H:%M")
+
+
 class PublicationReview:
     """`submission` 的管理员侧：待审队列、审阅图、通过 / 拒绝。"""
-
     def __init__(self, db: Database, clock: Clock, store: ImageStore) -> None:
         self._db = db
         self._clock = clock
@@ -140,6 +152,7 @@ class PublicationReview:
             author = session.get(AppUser, row.owner_id)
             if author is None:  # 外键级联保证 pending 的投稿一定有作者；防御一下。
                 raise SubmissionNotFound(str(submission_id))
+            reviewer = _reviewer_nickname(session, admin_id)
 
             work = Work(
                 submission_id=row.id,
@@ -163,6 +176,7 @@ class PublicationReview:
                 source_created_at=row.source_created_at,
                 image_path="",
                 approved_at=now,
+                reviewed_by_nickname=reviewer,
             )
             session.add(work)
             session.flush()  # 先拿 work.id：作品路径要用它
@@ -183,7 +197,10 @@ class PublicationReview:
                 Message(
                     user_id=row.owner_id,
                     kind="work_review",
-                    body=f"你的投稿「{row.title}」已通过审批，作品已上架到作品墙。",
+                    body=(
+                        f"你的投稿「{row.title}」已通过审批（审批人：{reviewer}，"
+                        f"{_audit_moment(now)} UTC），作品已上架到作品墙。"
+                    ),
                     submission_id=row.id,
                     work_id=work.id,
                     created_at=now,
@@ -227,6 +244,7 @@ class PublicationReview:
 
         with self._db.session_factory() as session:
             row = self._pending_for_review(session, submission_id, admin_id)
+            reviewer = _reviewer_nickname(session, admin_id)
             row.status = "rejected"
             row.reviewed_by = admin_id
             row.reviewed_at = now
@@ -235,7 +253,10 @@ class PublicationReview:
                 Message(
                     user_id=row.owner_id,
                     kind="work_review",
-                    body=f"你的投稿「{row.title}」未通过审批：{clean_reason}",
+                    body=(
+                        f"你的投稿「{row.title}」未通过审批（审批人：{reviewer}，"
+                        f"{_audit_moment(now)} UTC）：{clean_reason}"
+                    ),
                     submission_id=row.id,
                     work_id=None,
                     created_at=now,

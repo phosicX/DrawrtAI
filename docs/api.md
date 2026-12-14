@@ -629,6 +629,8 @@ v0.1 的 `/api/tasks/{task_id}/images/{i}` 与 `.../download` 两条路由**已�
 消息有三种：`frozen` / `unfrozen`，由管理员冻结 / 解冻**自动**产生（§3.10）；`work_review`
 （v0.3），由投稿审批的通过 / 拒绝 / 下架自动产生。没有人工群发、也没有用户创建入口；
 **不提供删除或清空**——账号存续期间永久保留，注销时随用户行级联删除（§3.9）。
+`work_review` 的正文自带**审批人昵称 + UTC 时间 +（拒绝时）理由**（#86）：被拒的投稿没有作品行，
+源图删掉之后，这条消息就是它唯一能回答「谁、何时、为什么」的地方。
 
 三个端点都要求登录。**被冻结的账号仍可读、可标已读**（ADR-0006 §6 的"只读"包含消息）：
 读消息不是写内容，否则用户永远看不到自己被冻结的原因。游客 → `401 E_AUTH_REQUIRED`。
@@ -915,10 +917,13 @@ ComfyUI 侧留下的东西：
   没有改写入口；后台不提供"已审记录回看"，`image_url` 只在 `pending` 时非空。
 - `hide_prompt=true` 的投稿，`prompt` / `negative_prompt` 在库里就是 NULL，审批响应不会补出来。
 - **通过**：生成 `work` 行（作者昵称、标题、描述、隐藏标记、元数据全部取自投稿快照）、把审阅副本
-  **move** 到 `var/works/<work_id>.webp`（字节不变）、写审计（`reviewed_by` / `reviewed_at`）、
-  发一条 `work_review` 消息（带 `submission_id` / `work_id`）。源图之后被删、过期、作者注销都不
-  影响作品。审阅副本已不在 → `410 E_IMAGE_GONE`，投稿保持 `pending`。
-- **拒绝**：`reason` 去首尾空白后 1–200 字；写审计与一条 `work_review` 消息（`work_id` 为空），
+  **move** 到 `var/works/<work_id>.webp`（字节不变）、写审计（`reviewed_by` / `reviewed_at`，
+  另在作品行留一份**审批人昵称快照** `reviewed_by_nickname`——源图删除或审批人注销后，
+  作品仍能回答「谁批的」）、发一条 `work_review` 消息（带 `submission_id` / `work_id`，
+  正文含审批人昵称与 UTC 时间）。源图之后被删、过期、作者注销都不影响作品。
+  审阅副本已不在 → `410 E_IMAGE_GONE`，投稿保持 `pending`。
+- **拒绝**：`reason` 去首尾空白后 1–200 字；写审计与一条 `work_review` 消息（`work_id` 为空，
+  正文含审批人昵称、UTC 时间与理由——被拒的投稿没有作品行，这条消息是它唯一的留痕），
   删除审阅副本，不产生作品。
 - **状态机**：只有 `pending` 能通过 / 拒绝；审过之后再调用 → `400 E_BAD_REQUEST`，审计字段
   不会被覆盖。管理员不能审批自己的投稿 → `403 E_FORBIDDEN`（管理员账号本身也不能投稿）。

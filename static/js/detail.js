@@ -235,7 +235,7 @@ export function mountDetailDialog(dialog, options) {
       const detail = await options.loadDetail(id);
       current = detail;
       renderDetail(detail, els, doc);
-      // 没有注入 addAsset 的页面（例如主页结果弹窗）不显示「加入资产」。
+      // 没有注入 addAsset 的页面（例如文生图页结果弹窗）不显示「加入资产」。
       if (!options.addAsset) {
         els.asset.hidden = true;
       }

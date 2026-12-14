@@ -106,7 +106,8 @@
       renderNav(navEl, {
         user: account,
         unread: unread,
-        onLogin: function () { location.href = '/'; },
+        // 登录框只在文生图页（#76）；带 `?login=1` 过去会自动弹出来。
+        onLogin: function () { location.href = '/index.html?login=1'; },
         onLogout: async function () {
           await logout();
           location.href = '/';
@@ -203,14 +204,14 @@
     };
 
     // 详情弹窗（#52）：历史 / 收藏 / 资产共用同一个；收藏开关仍复用 api.setFavorite。
-    // 复用参数要回主页的高级模式，所以空间页只带着图片 id 跳过去，不自己造一份表单。
+    // 复用参数要回文生图页的高级模式，所以空间页只带着图片 id 跳过去，不自己造一份表单。
     // 「加入资产」也在这个弹窗里（#71），成功之后三格一起改标记。
     const detailPanel = mountDetailDialog(document.getElementById('detail-dialog'), {
       loadDetail: imageDetail,
       setFavorite: setFavorite,
       addAsset: addAsset,
       onReuse: function (detail) {
-        window.location.href = '/?reuse=' + encodeURIComponent(detail.id);
+        window.location.href = '/index.html?reuse=' + encodeURIComponent(detail.id);
       },
       onFavoriteChanged: function (updated) { applyFavorite(updated); },
       onAssetChanged: function (updated) {
@@ -469,7 +470,7 @@
       }
       await refreshNav();
       if (!account) {
-        statusEl.textContent = '还没有登录：请回主页登录后再来。';
+        statusEl.textContent = '还没有登录：请到文生图页登录后再来。';
         statusEl.className = 'bad';
       } else {
         fill(account);

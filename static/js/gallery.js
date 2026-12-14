@@ -57,7 +57,7 @@ export function emptyMessage(scope, signedIn) {
   if (scope === 'favorites') {
     return '还没有收藏：在历史里点「收藏」。';
   }
-  return '还没有图片：回主页生成一张吧。';
+  return '还没有图片：去文生图页生成一张吧。';
 }
 
 /**

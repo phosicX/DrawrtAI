@@ -344,14 +344,57 @@ def test_health_uses_the_same_fake_service(client: TestClient) -> None:
     assert health["comfy"]["reachable"] is True
 
 
-def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
-    """#2 / #14：页面把渲染交给 `/js/results.js`，自己绝不拼取图地址。
+def test_home_page_is_the_site_entry_shell(client: TestClient) -> None:
+    """#76：`/` 是入口壳——两个主入口 + 简介；文生图表单仍在 `/index.html`。"""
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert '<header id="site-nav"></header>' in home.text
+    assert 'href="/index.html"' in home.text
+    assert 'href="/gallery.html"' in home.text
+    assert "开始创作" in home.text
+    assert "进入画廊" in home.text
+    # 首页不再是文生图表单：表单与结果区不在这里，行为不搬家。
+    assert 'id="generate-form"' not in home.text
+    assert 'id="prompt"' not in home.text
+    assert 'id="results"' not in home.text
+
+    generate = client.get("/index.html")
+    assert generate.status_code == 200
+    assert 'id="generate-form"' in generate.text
+    assert 'id="results"' in generate.text
+
+
+@pytest.mark.parametrize("query", ["task=abc123", "reuse=7", "reuse_work=3", "task=abc&reuse=7"])
+def test_legacy_generate_deep_links_redirect_to_the_generate_page(
+    client: TestClient, query: str
+) -> None:
+    """#76：拆页前分享的 `/?task=` 等深链接仍能回到文生图页，而不是被首页吞掉。"""
+
+    response = client.get("/?" + query, follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"] == "/index.html?" + query
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/index.html", "/gallery.html", "/space.html", "/admin.html"]
+)
+def test_every_nav_target_is_served(client: TestClient, path: str) -> None:
+    """#76 AC：五项导航没有死链，深链接与刷新都能直接打开对应页面。"""
+
+    response = client.get(path)
+    assert response.status_code == 200, path
+    assert response.headers["content-type"].startswith("text/html"), path
+
+
+def test_generate_page_wires_the_result_renderer(client: TestClient) -> None:
+    """#2 / #14：文生图页把渲染交给 `/js/results.js`，自己绝不拼取图地址。
 
     真正「渲染出来的 src 对不对」由 `tests/test_static_js.py` 用 node 执行那个模块来断言
     （#20：只 grep 源码的用例改坏了也不会红）。
     """
 
-    page = client.get("/")
+    page = client.get("/index.html")
     assert page.status_code == 200
     assert 'id="prompt"' in page.text
     assert 'id="model"' in page.text  # #3：模型选择器由 /api/models 填充
@@ -383,10 +426,10 @@ def test_landing_page_wires_the_result_renderer(client: TestClient) -> None:
     assert "renderImages" in script.text
 
 
-def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> None:
+def test_generate_page_lets_the_user_pick_a_batch_size(client: TestClient) -> None:
     """#9：图数 1–4 由页面选择并进请求体；默认 1，不在页面里循环提交四次。"""
 
-    page = client.get("/")
+    page = client.get("/index.html")
     assert page.status_code == 200
     assert 'id="count"' in page.text
     assert 'name="count"' in page.text
@@ -416,10 +459,10 @@ def test_landing_page_lets_the_user_pick_a_batch_size(client: TestClient) -> Non
     assert "grid-template-columns" in results_rule
 
 
-def test_landing_page_shows_queue_position_and_estimate(client: TestClient) -> None:
+def test_generate_page_shows_queue_position_and_estimate(client: TestClient) -> None:
     """#8：排队文案由 `/js/queue.js` 生成，页面不自己拼「前方 N 个任务」。"""
 
-    page = client.get("/")
+    page = client.get("/index.html")
     assert page.status_code == 200
     assert "/js/queue.js" in page.text
     calls = [

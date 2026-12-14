@@ -3,18 +3,19 @@
 // 分成两步是为了可测：`navItems` 是纯函数（node 里直接断言），`renderNav` 才碰 DOM；
 // DOM 用传入的 `doc`（默认全局 document）创建，全部 textContent，不拼 innerHTML。
 //
-// #70 的两条约定：
-// 1. 本版固定顺序：首页、文生图、画廊、用户空间；画廊页由 #73 建出来（/gallery.html）。
-// 2. 「后台」第五项留给 #76 的导航收口：ADR-0006 §6 与 docs/api.md 都规定导航条
-//    不出现管理入口，所以本票不把它放进 SITE_NAV；#76 再连同「仅管理员可见」一起加。
+// #76 收口后的约定：
+// 1. 五项固定顺序：首页、文生图、画廊、用户空间、后台。所有页面只从这里取。
+// 2. 「后台」只对管理员出现（`adminOnly`）：普通用户与游客的导航里没有这一项。
+// 3. 首页是 `/`（static/home.html），文生图表单仍在 `/index.html`——两者不再共用一页。
 
 /** 本版站点导航的唯一配置；页面只从这里取，不在各页另抄一份。 */
 export const SITE_NAV = [
   { key: 'home', label: '首页', href: '/' },
-  // 首页与文生图暂时共用 index.html，直到 #76 拆出首页壳。
   { key: 'generate', label: '文生图', href: '/index.html' },
   { key: 'gallery', label: '画廊', href: '/gallery.html' },
-  { key: 'space', label: '用户空间', href: '/space.html' }
+  { key: 'space', label: '用户空间', href: '/space.html' },
+  // 后台入口不是按页面隐藏，而是按身份过滤：只由 navItems 决定画不画。
+  { key: 'admin', label: '后台', href: '/admin.html', adminOnly: true }
 ];
 
 /** 未读角标的文字：0 条不显示；超过 99 显示 99+（页面只负责把它放进 `span.nav-badge`）。 */
@@ -27,15 +28,15 @@ export function unreadBadge(unread) {
 }
 
 /**
- * 返回导航项：站点四项在前，账号区在后。
+ * 返回导航项：站点项在前（管理员多一项「后台」），账号区在后。
  * 账号区：游客是「登录 / 注册」；登录后是昵称、（冻结提示）、登出。
  * 未读角标只挂在「用户空间」这一项上（#53）。
  */
 export function navItems(user, unread) {
-  const items = SITE_NAV.map(function (item) {
-    if (item.placeholder) {
-      return { kind: 'placeholder', key: item.key, label: item.label, hint: item.placeholder };
-    }
+  const isAdmin = Boolean(user && user.role === 'admin');
+  const items = SITE_NAV.filter(function (item) {
+    return !item.adminOnly || isAdmin;
+  }).map(function (item) {
     return { kind: 'link', key: item.key, label: item.label, href: item.href };
   });
   const space = items.find(function (item) { return item.key === 'space'; });
@@ -74,13 +75,6 @@ export function renderNav(container, options, doc) {
         link.appendChild(badge);
       }
       container.appendChild(link);
-    } else if (item.kind === 'placeholder') {
-      // 占位入口不可点：span 没有 href，不会导航，也就不会 404。
-      const placeholder = documentRef.createElement('span');
-      placeholder.className = 'nav-disabled';
-      placeholder.textContent = item.label + '（' + item.hint + '）';
-      placeholder.title = item.label + item.hint + '，敬请期待';
-      container.appendChild(placeholder);
     } else if (item.kind === 'button') {
       const button = documentRef.createElement('button');
       button.type = 'button';

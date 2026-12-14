@@ -120,8 +120,8 @@
         return window.confirm('下架后这件作品立刻从作品墙与详情里消失，确认下架？');
       },
       onReuse: function (work) {
-        // AC：复用参数回到主页高级模式（要求登录；未登录时主页会先弹登录框，登录后重放）。
-        location.href = '/?reuse_work=' + encodeURIComponent(work.id);
+        // AC：复用参数回到文生图页高级模式（要求登录；未登录时那一页会先弹登录框，登录后重放）。
+        location.href = '/index.html?reuse_work=' + encodeURIComponent(work.id);
       },
       onOffline: function () {
         loadWorkWall(workPage);
@@ -135,7 +135,8 @@
       renderNav(navEl, {
         user: account,
         unread: unread,
-        onLogin: function () { location.href = '/'; },
+        // 登录框只在文生图页（#76）；带 `?login=1` 过去会自动弹出来。
+        onLogin: function () { location.href = '/index.html?login=1'; },
         onLogout: async function () {
           await logout();
           location.href = '/';

@@ -70,14 +70,14 @@ v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 
 .\.venv\Scripts\python.exe scripts\create_admin.py   # 交互输入邮箱与密码（不回显）
 ```
 
-已有邮箱会被拒绝，不会把普通用户静默提权。管理员在主页登录后直接进入 `/admin.html`：
+已有邮箱会被拒绝，不会把普通用户静默提权。管理员在文生图页登录后直接进入 `/admin.html`：
 能看用户列表、按原因冻结/解冻；**看不到**用户的图片与提示词。
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
-- 页面：<http://127.0.0.1:8000/>
+- 页面：首页 <http://127.0.0.1:8000/>、文生图 <http://127.0.0.1:8000/index.html>
 - 健康检查：`GET /api/health`（ComfyUI 不可达时**仍然 200**，只在 `comfy.reachable` 里如实报告）
 - 交互式契约：<http://127.0.0.1:8000/docs>，仓库内的可读版本是 [`docs/api.md`](docs/api.md)
 
@@ -160,8 +160,9 @@ app/
                      messages（冻结 / 解冻通知与未读，v0.2）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
-static/              无构建链前端：index.html（主页，提交 → 轮询 → 看图）、space.html（用户页，v0.2）、
-                     gallery.html（画廊 / 投稿，v0.3）、admin.html（管理页，v0.2）+ theme.css（#70 样式层）
+static/              无构建链前端：home.html（首页入口壳，`/`）、index.html（文生图，提交 → 轮询 → 看图）、
+                     space.html（用户页，v0.2）、gallery.html（画廊 / 投稿，v0.3）、
+                     admin.html（管理页，v0.2）+ theme.css（#70 样式层）
                      + CENSORED 占位图（FastAPI 挂载在 /）
 tests/
   fake_comfy.py      假 ComfyUI 服务（六种剧本）

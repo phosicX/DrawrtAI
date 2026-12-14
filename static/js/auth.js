@@ -67,7 +67,7 @@ export function nicknameProblem(nickname) {
 /**
  * 登录后该去哪个页面：管理员进管理页（#51），普通用户留在当前页（返回 null）。
  *
- * 放在这里而不是主页内联，是为了让 node 测试能直接断言这条分流。
+ * 放在这里而不是文生图页内联，是为了让 node 测试能直接断言这条分流。
  */
 export function landingPath(user) {
   return user && user.role === 'admin' ? '/admin.html' : null;
@@ -77,7 +77,7 @@ export function landingPath(user) {
  * 把页面里的 `<dialog id="auth-dialog">` 接上：登录/注册两个表单、错误行、取消按钮。
  *
  * 面板只管"弹出来、验一次、成功回调"；提交被拦下后怎么重放，由调用方在
- * `onLoggedIn` 里决定（主页会重放刚才那次生成提交）。
+ * `onLoggedIn` 里决定（文生图页会重放刚才那次生成提交）。
  */
 export function mountAuthPanel({ dialog, onLoggedIn, onCancel }) {
   const errorEl = document.getElementById('auth-error');

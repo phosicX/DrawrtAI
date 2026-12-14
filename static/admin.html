@@ -149,7 +149,7 @@
 
     function describeError(err) {
       if (err && err.status === 401) {
-        return '登录已过期，请回主页重新登录。';
+        return '登录已过期，请到文生图页重新登录。';
       }
       if (err && err.status === 403) {
         return err.message || '没有权限（需要管理员账号，且未被冻结）。';
@@ -351,11 +351,12 @@
       renderNav(navEl, {
         user: account,
         unread: unread,
-        onLogin: function () { window.location.href = '/'; },
+        // 登录框只在文生图页（#76）；带 `?login=1` 过去会自动弹出来。
+        onLogin: function () { window.location.href = '/index.html?login=1'; },
         onLogout: doLogout
       });
       if (!account) {
-        showGate('请先回主页登录管理员账号。');
+        showGate('请先到文生图页登录管理员账号。');
         return;
       }
       if (account.role !== 'admin') {

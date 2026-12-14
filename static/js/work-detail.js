@@ -250,7 +250,7 @@ export function buildWorkDetailContent(dialog, doc = globalThis.document) {
  *
  * `options.loadDetail(id)` / `options.offline(id)` / `options.forceOffline(id, reason)` 由页面
  * 注入（api.js 的函数）；`options.confirmOffline(work)` 做二次确认（页面用 `window.confirm`）；
- * `options.onReuse(work)` 在关窗之后调用，页面负责跳到主页高级模式；
+ * `options.onReuse(work)` 在关窗之后调用，页面负责跳到文生图页高级模式；
  * `options.onOffline(work)` 供页面刷新自己的列表。
  */
 export function mountWorkDetailDialog(dialog, options) {

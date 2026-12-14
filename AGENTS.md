@@ -283,8 +283,9 @@ app/
                    text_gate / warmup / works / workflow
   models/          pydantic schema
   db/              引擎 / 会话 / SQLAlchemy 模型（v0.2，ADR-0006）
-static/            无构建链前端：index.html（主页）+ space.html（用户页）+ gallery.html（画廊 / 投稿）
-                   + admin.html + js/*.js + theme.css（#70 样式层，见 docs/frontend-style.md）
+static/            无构建链前端：home.html（首页入口壳，`/`）+ index.html（文生图）+ space.html（用户页）
+                   + gallery.html（画廊 / 投稿）+ admin.html + js/*.js
+                   + theme.css（#70 样式层，见 docs/frontend-style.md）
                    （由 FastAPI 挂载在 /）
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /

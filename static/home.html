@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrawrtAI</title>
+  <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
+  <link rel="stylesheet" href="/theme.css">
+</head>
+<body class="page-home">
+  <header id="site-nav"></header>
+  <main>
+    <h1>DrawrtAI</h1>
+    <p class="muted">
+      本机 ComfyUI 出图 + 云端 LLM 改写与审核。写一句提示词就能生成图片；
+      想先看看别人做了什么，直接进画廊。
+    </p>
+
+    <!-- 首页只做落地区：两个入口 + 简介。表单与结果区仍在 /index.html（#76）。 -->
+    <section class="home-entries" aria-label="站点入口">
+      <a class="card home-entry" href="/index.html">
+        <h2>开始创作</h2>
+        <p>提交一次生成（1–4 张），排队、出图、下载与复用参数都在文生图页。</p>
+      </a>
+      <a class="card home-entry" href="/gallery.html">
+        <h2>进入画廊</h2>
+        <p>浏览已经上架的作品；登录后可以从资产投稿，或复用作者公开的参数。</p>
+      </a>
+    </section>
+  </main>
+
+  <script type="module">
+    import { currentUser, logout, unreadForNav } from '/js/api.js';
+    import { renderNav } from '/js/nav.js';
+
+    const navEl = document.getElementById('site-nav');
+    let account = null;
+    let unread = 0;
+
+    function renderBar() {
+      renderNav(navEl, {
+        user: account,
+        unread: unread,
+        onLogin: function () {
+          // 登录框在文生图页（/index.html）；`?login=1` 让那一页直接把框弹出来。
+          location.href = '/index.html?login=1';
+        },
+        onLogout: async function () {
+          try {
+            await logout();
+          } catch (err) {
+            // 登出失败也按已登出处理：cookie 的删除由服务端负责。
+          }
+          account = null;
+          unread = 0;
+          renderBar();
+        }
+      });
+    }
+
+    async function start() {
+      try {
+        account = await currentUser();
+      } catch (err) {
+        account = null;
+      }
+      unread = await unreadForNav(account);
+      renderBar();
+    }
+
+    start();
+  </script>
+</body>
+</html>

@@ -123,6 +123,7 @@ export function renderGallery(images, container, actions, doc = globalThis.docum
 
     const notice = doc.createElement('p');
     notice.textContent = '图片已过期或不可用';
+    notice.className = 'bad';
     notice.hidden = true;
     let download = null;
     let favorite = null;

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -1768,6 +1769,9 @@ def test_space_page_renders_history_and_favorites_through_the_gallery_module() -
     # 复审 blocker 1：加载中禁用「加载更多」，补跑按调用方意图而不是硬编码重拉第一页。
     assert "state.moreEl.disabled = state.loading" in text
     assert "loadGallery(state, resetNext)" in text
+    # #77 交叉审 blocker 1：错误提示必须切到 `.bad`，不能三个分区一个颜色。
+    assert "setStatusLine(state.statusEl, state.error, 'bad')" in text
+    assert re.search(r"setStatusLine\(\s*messagesStatusEl,[^)]*'bad'", text, re.S)
     # 与文生图页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
     assert "img.src" not in text
     assert "/images/" not in text
@@ -2032,7 +2036,11 @@ function makeNode(tag) {
     href: '',
     target: '',
     type: '',
+    attributes: {},
     listeners: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -2164,6 +2172,7 @@ const opened = {
   assetText: panel.elements.asset.textContent,
   assetHidden: panel.elements.asset.hidden === true,
   status: panel.elements.status.textContent,
+  statusRole: panel.elements.status.attributes.role,
   reuseDisabled: panel.elements.reuse.disabled === true,
 };
 
@@ -2223,6 +2232,8 @@ await errorPanel.open(9);
 const failed = {
   dialogOpen: errorDialog.open === true,
   status: errorPanel.elements.status.textContent,
+  statusClass: errorPanel.elements.status.className,
+  statusRole: errorPanel.elements.status.attributes.role,
   reuseDisabled: errorPanel.elements.reuse.disabled === true,
   favoriteHidden: errorPanel.elements.favorite.hidden === true,
   assetHidden: errorPanel.elements.asset.hidden === true,
@@ -2413,6 +2424,8 @@ def test_detail_modal_favorite_toggle_reuses_the_gallery_switch(tmp_path: Path) 
         "assetText": "加入资产",
         "assetHidden": False,
         "status": "",
+        # 正常提示是 status；失败提示切到 alert（#77 交叉审 blocker 2）。
+        "statusRole": "status",
         "reuseDisabled": False,
     }
     # 点一下 → 同一个 toggleFavorite 判定（false → true），由页面注入的 setFavorite 落库。
@@ -2446,6 +2459,9 @@ def test_detail_load_failure_hides_the_actions_that_would_410(tmp_path: Path) ->
     assert failed == {
         "dialogOpen": True,
         "status": "这张图已过期，无法查看详情。",
+        # #77：失败提示走同一套语气（.bad），状态位带 role，读屏与样式都不各写一套。
+        "statusClass": "bad",
+        "statusRole": "alert",
         "reuseDisabled": True,
         "favoriteHidden": True,
         "assetHidden": True,
@@ -3376,7 +3392,11 @@ function makeNode(tag) {
     hidden: false,
     disabled: false,
     value: '',
+    attributes: {},
     listeners: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -3629,6 +3649,8 @@ mounted.elements.force.listeners.click[0]();
 const reasonBoxShown = mounted.elements.reasonBox.hidden === false;
 await mounted.elements.reasonConfirm.listeners.click[0]();
 const blankStatus = mounted.elements.status.textContent;
+const blankStatusClass = mounted.elements.status.className;
+const blankStatusRole = mounted.elements.status.attributes.role;
 mounted.elements.reasonInput.value = '  涉及版权  ';
 await mounted.elements.reasonConfirm.listeners.click[0]();
 const forcedStatus = mounted.elements.status.textContent;
@@ -3643,9 +3665,13 @@ process.stdout.write(JSON.stringify({
   owner,
   reasonBoxShown,
   blankStatus,
+  blankStatusClass,
+  blankStatusRole,
   forcedStatus,
   reasonBoxHidden: mounted.elements.reasonBox.hidden,
   offlineStatus,
+  offlineStatusClass: mounted.elements.status.className,
+  statusRole: mounted.elements.status.attributes.role,
   dialogClosed: dialog.open === false,
   calls,
 }));
@@ -3666,9 +3692,14 @@ def test_work_detail_mount_acts_on_offline_and_reuse(tmp_path: Path) -> None:
     # 强制下架：先展开理由输入框；空理由只给提示、不发请求；填了才发，且去掉首尾空白。
     assert rendered["reasonBoxShown"] is True
     assert "必须填写理由" in rendered["blankStatus"]
+    # #77：校验失败是错误语气；成功下架回到普通提示；状态位带 role。
+    assert rendered["blankStatusClass"] == "bad"
+    assert rendered["blankStatusRole"] == "alert"
     assert "已强制下架" in rendered["forcedStatus"]
     assert rendered["reasonBoxHidden"] is True
     assert "已下架" in rendered["offlineStatus"]
+    assert rendered["offlineStatusClass"] == "ok"
+    assert rendered["statusRole"] == "status"
     assert rendered["calls"] == [
         ["reuse"],
         ["force", 8, "涉及版权"],
@@ -3936,3 +3967,268 @@ def test_gallery_page_renders_the_public_work_wall_for_guests() -> None:
     assert text.index("loadWorkWall") < text.index("if (!account)")
     # 作品墙没有下载入口：页面不出现下载按钮的接线。
     assert "下载 PNG" not in text
+
+
+# ---- #77：全站视觉统一（变量 + 组件 + 状态反馈） ----
+
+CSS_TOKEN = re.compile(r"--([a-z0-9-]+):\s*([^;]+);")
+HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+RGB_COLOUR = re.compile(r"\brgba?\(")
+CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+
+
+def _theme_tokens() -> dict[str, str]:
+    """解析 `theme.css` 的 `:root`，返回 `{token: value}`（#77 的唯一视觉来源）。"""
+
+    css = THEME_CSS.read_text(encoding="utf-8")
+    root = css.split(":root", 1)[1].split("}", 1)[0]
+    return {match.group(1): match.group(2).strip() for match in CSS_TOKEN.finditer(root)}
+
+
+def _relative_luminance(colour: str) -> float:
+    raw = colour.strip().lstrip("#")
+    assert len(raw) == 6, f"对比度只按 6 位十六进制算，实际是 {colour!r}"
+    channels = [int(raw[index : index + 2], 16) / 255 for index in (0, 2, 4)]
+
+    def linearise(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.03928 else ((channel + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linearise(channel) for channel in channels)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(foreground: str, background: str) -> float:
+    """WCAG 2.x 相对亮度对比度；测试期望值来自标准公式，不是复述页面里的数字。"""
+
+    first, second = _relative_luminance(foreground), _relative_luminance(background)
+    lighter, darker = max(first, second), min(first, second)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _css_rules() -> list[tuple[str, str]]:
+    """把 `theme.css` 解析成 `[(selector, declarations)]`；只取最内层规则，注释先剥掉。"""
+
+    css = CSS_COMMENT.sub("", THEME_CSS.read_text(encoding="utf-8"))
+    return [
+        (selector.strip(), declarations)
+        for selector, declarations in CSS_RULE.findall(css)
+        if not selector.strip().startswith("@")
+    ]
+
+
+def _css_rule(selector: str) -> str:
+    """一条规则的声明块；选择器必须完全相等（多选择器规则用 `_css_rules` 查）。"""
+
+    for candidate, declarations in _css_rules():
+        if candidate == selector:
+            return declarations
+    pytest.fail(f"theme.css 缺少规则：{selector}")
+
+
+def test_theme_tokens_cover_the_shared_visual_scale() -> None:
+    """AC：间距 / 字号 / 色彩 / 圆角 / 状态反馈都由同一套变量收口（#77）。"""
+
+    tokens = _theme_tokens()
+
+    for token in (
+        # 页面与面板
+        "color-bg",
+        "color-surface",
+        "color-surface-soft",
+        "color-surface-muted",
+        # 文字与状态
+        "color-text",
+        "color-text-strong",
+        "color-text-muted",
+        "color-ok",
+        "color-danger",
+        "color-accent",
+        "color-accent-strong",
+        "color-on-accent",
+        "color-focus",
+        "color-danger-strong",
+        # 边框 / 阴影 / 圆角
+        "color-border",
+        "color-border-soft",
+        "color-scrim",
+        "shadow-sm",
+        "shadow-md",
+        "radius-sm",
+        "radius-md",
+        "radius-lg",
+        "radius-pill",
+        # 间距与字号
+        "space-1",
+        "space-6",
+        "space-page",
+        "font-size-xs",
+        "font-size-xl",
+        "font-size-hero",
+        "font-size-code",
+        "line-height",
+        "line-height-tight",
+        "control-padding-y",
+        "control-padding-x",
+        "chip-padding-y",
+        "chip-padding-x",
+        "nav-padding-y",
+        "nav-padding-x",
+    ):
+        assert token in tokens, f"theme.css 缺少变量 --{token}"
+
+
+def test_rules_get_colour_from_tokens_instead_of_hard_coded_values() -> None:
+    """AC：只调视觉先改变量；规则里不再散落十六进制 / rgb 颜色（#77）。"""
+
+    css = THEME_CSS.read_text(encoding="utf-8")
+    # `:root` 之外的部分才是规则：颜色必须走 var()，否则改一次主题就要全文件搜。
+    rules = css.split(":root", 1)[1].split("}", 1)[1]
+
+    assert HEX_COLOUR.search(rules) is None, HEX_COLOUR.findall(rules)
+    assert RGB_COLOUR.search(rules) is None, RGB_COLOUR.findall(rules)
+
+
+def test_text_and_state_colours_meet_wcag_aa() -> None:
+    """AC：正文对比度足够；次要文字、状态色、主按钮上的文字都过 AA（4.5:1）。"""
+
+    tokens = _theme_tokens()
+
+    for foreground, background in (
+        ("color-text", "color-surface"),
+        ("color-text", "color-bg"),
+        ("color-text-strong", "color-surface"),
+        ("color-text-muted", "color-surface"),
+        ("color-text-muted", "color-bg"),
+        ("color-accent", "color-surface"),
+        ("color-ok", "color-surface"),
+        ("color-danger", "color-surface"),
+        ("color-on-accent", "color-accent"),
+        ("color-on-accent", "color-accent-strong"),
+        ("color-on-accent", "color-danger"),
+        ("color-on-accent", "color-danger-strong"),
+    ):
+        ratio = _contrast(tokens[foreground], tokens[background])
+        assert ratio >= 4.5, f"--{foreground} 在 --{background} 上只有 {ratio:.2f}:1"
+
+
+def test_every_page_declares_one_scope_class() -> None:
+    """AC：五个页面共用一套变量与组件；页面私有的局部规则挂在各自的 `page-*` 上。"""
+
+    expected = {
+        HOME_HTML: "page-home",
+        INDEX_HTML: "page-generate",
+        GALLERY_HTML: "page-gallery",
+        SPACE_HTML: "page-space",
+        ADMIN_HTML: "page-admin",
+    }
+    for page, scope in expected.items():
+        body = re.search(r"<body class=\"([^\"]*)\"", page.read_text(encoding="utf-8"))
+        assert body is not None, page.name
+        assert scope in body.group(1).split(), page.name
+
+
+def test_status_and_error_lines_share_one_accessible_state_contract() -> None:
+    """AC：空态 / 加载态 / 错误提示用同一套出口：状态行 `role=status`，错误行 `role=alert`。
+
+    断言按 id 的语义分两档，而不是「有一个 role 就算过」——错误行必须是 alert，
+    否则读屏不会打断当前朗读，空态 / 加载态又会用 alert 抢话。
+    """
+
+    pattern = re.compile(r"<[^>]*\bid=\"([A-Za-z-]*(?:status|error|msg))\"[^>]*>")
+    pages_with_a_state_line = 0
+    for page in sorted(STATIC_DIR.glob("*.html")):
+        text = page.read_text(encoding="utf-8")
+        matches = pattern.findall(text)
+        if not matches:
+            # 首页是静态入口壳，没有需要回写的状态行；其余页面各有一组。
+            continue
+        pages_with_a_state_line += 1
+        for tag in pattern.finditer(text):
+            element = tag.group(0)
+            element_id = tag.group(1)
+            if element_id.endswith("error"):
+                assert 'role="alert"' in element, (page.name, element)
+            else:
+                assert 'role="status"' in element, (page.name, element)
+    assert pages_with_a_state_line >= 4
+
+    css = THEME_CSS.read_text(encoding="utf-8")
+    for selector in ('[role="status"]', '[role="alert"]', "[role=\"status\"]:empty"):
+        assert selector in css, selector
+
+
+def test_keyboard_focus_is_visible_on_every_interactive_control() -> None:
+    """AC：键盘焦点可见，且不靠浏览器默认（每类控件都落到同一条焦点规则上）。"""
+
+    required = (
+        "a:focus-visible",
+        ".btn:focus-visible",
+        "input:focus-visible",
+        "select:focus-visible",
+        "textarea:focus-visible",
+        '[role="tab"]:focus-visible',
+    )
+    focus_rules = [
+        (selector, declarations)
+        for selector, declarations in _css_rules()
+        if ":focus-visible" in selector
+    ]
+    joined = "\n".join(selector for selector, _ in focus_rules)
+    for selector in required:
+        assert selector in joined, selector
+    # 焦点环本身来自变量，颜色不许写死在规则里（任何一条焦点规则兑现即可）。
+    assert any("var(--color-focus)" in declarations for _, declarations in focus_rules)
+
+
+def test_disabled_controls_share_one_visual_state() -> None:
+    """AC：禁用态一致——按钮与输入控件都走同一条 `:disabled` 视觉。"""
+
+    button = _css_rule(".btn:disabled")
+    assert "cursor: not-allowed" in button
+    assert "opacity" in button
+
+    # 输入控件的禁用态是另一条规则，但必须给出同一句「不可用」的视觉。
+    disabled_inputs = [
+        declarations
+        for selector, declarations in _css_rules()
+        if ":disabled" in selector and ".form" in selector
+    ]
+    assert disabled_inputs
+    assert any(
+        "cursor: not-allowed" in declarations and "background" in declarations
+        for declarations in disabled_inputs
+    )
+
+
+def test_shared_tone_classes_cover_empty_loading_and_error_states() -> None:
+    """AC：空态 / 加载态 / 错误提示不再各画一套——四个色调类就是全文的反馈语言。"""
+
+    for selector in (".muted", ".bad", ".ok", ".status"):
+        _css_rule(selector)
+    # 角色选择器负责状态行的字号 / 间距与空行折叠，四条语气负责颜色。
+    def role_rule(selector: str) -> str:
+        for candidate, declarations in _css_rules():
+            if selector in candidate:
+                return declarations
+        pytest.fail(f"theme.css 缺少规则：{selector}")
+
+    assert "font-size" in role_rule('[role="status"]')
+    assert "display: none" in role_rule('[role="status"]:empty')
+    # 每个页面至少用到「次要 / 空态」这一个语气；错误与成功另两个在全站共用。
+    for page in sorted(STATIC_DIR.glob("*.html")):
+        text = page.read_text(encoding="utf-8")
+        assert "muted" in text, page.name
+    assert any(
+        "bad" in page.read_text(encoding="utf-8")
+        for page in STATIC_DIR.glob("*.html")
+    )
+
+
+def test_cards_buttons_and_dialogs_share_one_surface_treatment() -> None:
+    """#70 把盒模型留给 #77：卡片补边框 / 内边距，对话框补阴影，按钮补圆角。"""
+
+    card = _css_rule(".card")
+    assert "border" in card and "padding" in card
+    assert "box-shadow" in _css_rule(".dialog")
+    assert "border-radius" in _css_rule(".btn")

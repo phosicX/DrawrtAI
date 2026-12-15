@@ -10,7 +10,7 @@
 <body class="page-space">
   <header id="site-nav"></header>
   <h1>用户空间</h1>
-  <p id="space-status" class="muted">加载中…</p>
+  <p id="space-status" class="muted" role="status">加载中…</p>
 
   <!-- 图片详情弹窗（#52）：历史 / 收藏共用同一个；内容由 detail.js 构造。 -->
   <dialog id="detail-dialog" class="dialog"></dialog>
@@ -25,20 +25,20 @@
 
   <section id="panel-history">
     <h2>生成历史</h2>
-    <p id="history-status" class="muted">加载中…</p>
+    <p id="history-status" class="muted" role="status">加载中…</p>
     <div id="history-gallery" class="gallery"></div>
     <button type="button" id="history-more" class="btn" hidden>加载更多</button>
   </section>
   <section id="panel-favorites" hidden>
     <h2>收藏</h2>
-    <p id="favorites-status" class="muted">加载中…</p>
+    <p id="favorites-status" class="muted" role="status">加载中…</p>
     <div id="favorites-gallery" class="gallery"></div>
     <button type="button" id="favorites-more" class="btn" hidden>加载更多</button>
   </section>
   <section id="panel-assets" hidden>
     <h2>资产</h2>
     <p class="muted">资产永久保留、不受保留期约束；移出只摘标记，图仍在历史里（并重新受保留期约束）。</p>
-    <p id="assets-status" class="muted">加载中…</p>
+    <p id="assets-status" class="muted" role="status">加载中…</p>
     <div id="assets-gallery" class="gallery"></div>
   </section>
   <section id="panel-messages" hidden>
@@ -132,10 +132,10 @@
         }
       }
       if (!account) {
-        messagesStatusEl.textContent = '登录后才能查看消息。';
+        setStatusLine(messagesStatusEl, '登录后才能查看消息。', 'muted');
         return;
       }
-      messagesStatusEl.textContent = '加载中…';
+      setStatusLine(messagesStatusEl, '加载中…', 'muted');
       try {
         const data = await listMessages();
         renderMessageList(messageListEl, data.messages, document);
@@ -149,9 +149,11 @@
           unread = 0;
         }
         renderBar();
-        messagesStatusEl.textContent = '';
+        setStatusLine(messagesStatusEl, '', 'muted');
       } catch (err) {
-        messagesStatusEl.textContent = err.message || '消息加载失败，请稍后重试。';
+        setStatusLine(
+          messagesStatusEl, err.message || '消息加载失败，请稍后重试。', 'bad'
+        );
       }
     }
 
@@ -245,6 +247,15 @@
       return actions;
     }
 
+    /**
+     * 状态行的唯一出口（#77）：加载 / 空态 / 进行中走 `.muted`，动作成功走 `.ok`，
+     * 失败与不可用走 `.bad`；三个分区与消息面板共用，不再各写一段 className。
+     */
+    function setStatusLine(element, text, tone) {
+      element.textContent = text;
+      element.className = tone;
+    }
+
     function paint(state) {
       renderGallery(state.images, state.el, galleryActions(state));
       const hasImages = state.images.length > 0;
@@ -255,18 +266,18 @@
         state.moreEl.disabled = state.loading;
       }
       if (state.error) {
-        state.statusEl.textContent = state.error;
+        setStatusLine(state.statusEl, state.error, 'bad');
       } else if (state.loading) {
-        state.statusEl.textContent = '加载中…';
+        setStatusLine(state.statusEl, '加载中…', 'muted');
       } else if (!hasImages) {
-        state.statusEl.textContent = state.scope === 'assets'
+        setStatusLine(state.statusEl, state.scope === 'assets'
           ? assetEmptyMessage(account !== null)
-          : emptyMessage(state.scope, account !== null);
+          : emptyMessage(state.scope, account !== null), 'muted');
       } else if (state.notice) {
         // 超分这类动作的结果：列表刷新完也留着，直到下一次动作改写它。
-        state.statusEl.textContent = state.notice;
+        setStatusLine(state.statusEl, state.notice, 'muted');
       } else {
-        state.statusEl.textContent = '';
+        setStatusLine(state.statusEl, '', 'muted');
       }
     }
 

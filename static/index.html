@@ -7,10 +7,10 @@
   <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
   <link rel="stylesheet" href="/theme.css">
 </head>
-<body>
+<body class="page-generate">
   <header id="site-nav"></header>
   <h1>DrawrtAI 文生图</h1>
-<p>提交一次生成 → 轮询任务 → 看图。普通模式走 LLM 改写（#7），高级模式直接填采样参数（#5）；一次可出 1–4 张，网格逐张展示（#9）。生成需要登录（#47）：没登录时提交会先弹登录框，登录后继续提交。首页是 <a href="/">站点入口</a>（#76）。</p>
+<p class="muted page-lede">提交一次生成 → 轮询任务 → 看图。普通模式走 LLM 改写（#7），高级模式直接填采样参数（#5）；一次可出 1–4 张，网格逐张展示（#9）。生成需要登录（#47）：没登录时提交会先弹登录框，登录后继续提交。首页是 <a href="/">站点入口</a>（#76）。</p>
 
   <h2>生成 <code>POST /api/generate</code></h2>
   <form id="generate-form" class="form form--wide">

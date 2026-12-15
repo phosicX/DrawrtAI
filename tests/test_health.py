@@ -21,7 +21,7 @@ def test_health_reports_reachable_fake_comfy(client) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
-    assert payload["version"] == "0.2.0"
+    assert payload["version"] == "0.3.0"
     assert payload["comfy"]["configured"] is True
     assert payload["comfy"]["reachable"] is True
 

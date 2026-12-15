@@ -2,6 +2,43 @@
 
 本项目的所有重要变更都记在这里。版本号跟 GitHub 上的 tag 走；每一条都对应主分支里已合并的 PR。
 
+## [v0.3.0] — 2026-12-15
+
+从「有自己的空间」到「公共的画廊」：资产、超分、投稿与人工审批、作品墙、首页壳与全站样式。
+ADR：[`docs/adr/0007-gallery-submission-review.md`](docs/adr/0007-gallery-submission-review.md)、
+[`docs/adr/0008-upscale.md`](docs/adr/0008-upscale.md)。
+
+### 新增
+
+- **契约与术语**（#68）：ADR-0007（画廊 / 投稿 / 人工发布审批）、ADR-0008（超分）、GLOSSARY 的 v0.3 术语、
+  `docs/v0.3-plan.md`。
+- **数据与码表地基**（#69）：三张新表 `asset` / `submission` / `work`；`image` 加 `parent_image_id` 与 `kind`；
+  `message` 加 `work_review` 类型与 `submission_id` / `work_id` 外键；迁移 `001`；错误码 13 → 15。
+- **样式与导航底座**（#70）：`theme.css` 设计令牌与组件样式、四页共用导航、`docs/frontend-style.md`。
+- **资产**（#71）：加入 / 移出 / 列表，幂等，配额 `ASSET_MAX`；入资产的图豁免保留期、移出后重新受约束。
+- **超分**（#72）：4× 放大，产物是新图（`kind=upscale`、`parent_image_id`），同源幂等、产物不可再超分；
+  走同一个串行队列与 worker。
+- **投稿**（#73）：从资产选图投稿，标题 / 描述过 L1 文本闸，待审列表、撤回、被拒 3 次锁定。
+- **审批与最简公开列表**（#74）：管理员待审队列、通过 / 拒绝（理由必填）、作品快照与公开副本。
+- **公开面完整化**（#75）：作品详情弹窗与复用参数、作者自下架与管理员强制下架、分页。
+- **首页壳与导航收口**（#76）：`home.html` 入口壳、全局导航。
+- **全站美化**（#77）：四个页面的视觉统一与状态反馈（加载 / 空态 / 错误反馈）。
+
+### 变更
+
+- 改表流程：v0.3 起是「新增 `db/migrations/NNN-*.sql` + 重生成 `db/schema.sql` 生成段」，
+  迁移由运维以 root 执行（ADR-0006 §1）——本版本共 4 个迁移：`001` 三表、`002` 投稿文本降级标记、
+  `003` 作品审批人快照、`004` 作品下架人快照。
+- 错误码 13 → 15：新增 `E_ASSET_FULL`、`E_SUBMIT_LIMIT`。
+- 配置新增：`ASSET_MAX`（200）、`SUBMIT_PENDING_MAX`（5）、`SUBMIT_APPROVED_MAX`（20）、
+  `SUBMIT_ATTEMPT_MAX`（10）、`SUBMIT_HISTORY_MAX`（20）。
+
+### 审核与审计（review follow-up）
+
+- **#84**：投稿列表无界——撤回也计入重投次数，`withdrawn` 历史按 `SUBMIT_HISTORY_MAX` 物理清理。
+- **#86**：审批留痕与作品同寿命——`work.reviewed_by_nickname`；`work_review` 消息正文写全「谁、何时、为什么」。
+- **#90**：强制下架的「谁」与作品同寿命——`work.offline_by_nickname`（迁移 `004`）。
+
 ## [v0.2.0] — 2026-12-11
 
 从「匿名出图」到「有自己的空间」：账号、归属、历史、收藏、消息、管理员。

@@ -1,7 +1,10 @@
-# 前端样式与导航（#70）
+# 前端样式与导航（#70 / #77）
 
 本文件是样式层与全局导航的**最小用法说明**：后面几张功能票直接照这里抄，不要再各写一份
 `<style>`，也不要引入构建链或第三方 UI 框架。
+
+#77 已经做过一次全站视觉统一：变量、页面作用域、四类组件与状态反馈都收口在这一层；
+功能票只加类名，不再各补一套边框 / 间距 / 颜色。
 
 ## 1. 唯一来源
 
@@ -15,10 +18,14 @@
 - 现状：五个页面各有一个 HTML——首页是 `home.html`（由 FastAPI 在 `/` 返回，见 `app/main.py`），
   文生图表单是 `index.html`（#76 拆开），画廊是 `gallery.html`（#73），用户空间是 `space.html`，
   后台是 `admin.html`。新增页面时同样只 link 这一份。
-- `static/theme.css` 里按顺序分四段：变量 → 基础元素 → 四类组件 → 各页面局部规则。
+- `static/theme.css` 里按顺序分六段：变量 → 基础元素 → 四类组件 → 状态与提示
+  → 全局导航 → 各页面局部规则。
   新增页面把自己的局部规则放到最后一节，不要复制别页的规则。
-- 基础元素与各页局部规则不是第五类组件，而是为了满足「样式来源只有一处」才放进同一文件；
-  #77 若要把组件层单独拆出去，直接在这个文件里分节整理即可。
+- 页面私有规则一律挂在 `<body class="page-*">` 上：现有五个作用域是 `page-home`、
+  `page-generate`、`page-gallery`、`page-space`、`page-admin`。新页面先给自己一个
+  `page-*`，再写局部规则，避免选择器跨页打架。
+- 页面开头那段说明文字用 `.page-lede`：统一行宽（62ch），别让一句话横跨整个版心。
+- 基础元素与各页局部规则不是第五类组件，而是为了满足「样式来源只有一处」才放进同一文件。
 
 ## 2. 变量
 
@@ -28,17 +35,28 @@
 |---|---|
 | `--color-text` / `--color-text-strong` / `--color-text-muted` | 正文 / 强调文字 / 次要文字 |
 | `--color-ok` / `--color-danger` | 成功 / 错误与危险操作 |
-| `--color-surface` / `--color-surface-soft` / `--color-surface-muted` | 面板、只读区、代码与占位底色 |
+| `--color-bg` | 页面底色（暖纸色；卡片是它上面的白面） |
+| `--color-surface` / `--color-surface-soft` / `--color-surface-muted` | 卡片、只读区、代码与占位底色 |
 | `--color-border` / `--color-border-soft` | 控件边框 / 分隔线 |
-| `--color-accent` / `--color-on-accent` | 主按钮与选中态 / 其上的文字 |
+| `--color-accent` / `--color-accent-strong` / `--color-on-accent` | 主按钮与选中态 / 它的 hover / 其上的文字 |
+| `--color-danger-strong` | 危险按钮的 hover |
 | `--color-focus` | 键盘焦点环 |
+| `--color-scrim` | 对话框遮罩 |
+| `--shadow-sm` / `--shadow-md` | 卡片 / 弹窗阴影 |
 | `--space-1` … `--space-6` / `--space-page` | 间距刻度（`.25rem` → `2rem`）与页面外边距 |
 | `--radius-sm` / `--radius-md` / `--radius-lg` / `--radius-pill` | 小圆角 / 控件 / 卡片 / 胶囊（角标） |
-| `--font-family` / `--font-size-xs` … `--font-size-xl` / `--line-height` | 字体、字号刻度、行高 |
+| `--control-padding-y` / `--control-padding-x` / `--control-padding-x-compact` | 按钮与输入框的内边距 |
+| `--chip-padding-y` / `--chip-padding-x` / `--badge-min-width` / `--badge-padding-x` | 状态胶囊与未读角标 |
+| `--nav-padding-y` / `--nav-padding-x` | 导航项与标签页 |
+| `--code-padding-y` / `--code-padding-x` | 行内代码 |
+| `--border-width` / `--focus-ring-width` / `--focus-ring-offset` / `--focus-ring-offset-compact` | 描边与焦点环 |
+| `--font-family` / `--font-mono` / `--font-size-xs` … `--font-size-hero` / `--font-size-code` | 字体与字号刻度 |
+| `--line-height` / `--line-height-tight` / `--line-height-snug` / `--line-height-code` | 正文 / 标题 / 图注 / 代码的行高 |
+| `--page-max` / `--page-max-wide` | 版心（后台更宽） |
 
-> #70 只做变量归一：后台表格的 `.95rem`、用户空间卡片图注的 `.8rem` 统一到
-> `--font-size-sm`（`.85rem`）；`.dialog` 补了边框 / 内边距 / 遮罩。若后续要求逐像素还原，
-> 把这几处改回原值即可。
+#77 定了对比度底线：正文、次要文字、状态色、主按钮上的文字都必须过 WCAG AA（4.5:1），
+`tests/test_static_js.py` 直接按变量算对比度，不靠肉眼。规则里不写死颜色 / 间距 / 圆角 /
+字号——要换主题只改 `:root`。
 
 ## 3. 四类组件
 
@@ -62,10 +80,10 @@
 <figure class="card gallery-card">…</figure>
 ```
 
-- `.card` 只提供底色与圆角这一层语义。**边框、内边距与阴影留给 #77 的美化票**——#70 的
-  约束是「只换变量、不改布局」，所以这里不改变现有容器的盒模型。
-- 页面局部规则可以给**自己的**容器补盒模型（例如首页 `.home-entry` 的 `padding` / `border`）；
-  `.card` 本身仍不提供这些，别把页面级样式写进组件层。
+- `.card` 提供底色、圆角、边框、内边距与轻阴影（#77 补齐 #70 留白的那一层）。页面**不再**
+  给自己的容器补边框 / 内边距；需要更紧的卡片（例如结果区 `.result-card`）只覆盖 `padding`。
+- 卡片里的动作按钮自动换行：`.gallery-card` 是 `flex-wrap` 容器，图 / 说明各占整行，
+  按钮按 `flex: 0 0 auto` 排成几行。新卡片沿用 `.gallery-card`，不要另写网格。
 - 历史 / 收藏的卡片同时在 `gallery.js` 里带 `gallery-card`，作品墙（#73 起）沿用 `.gallery` 网格；
   画廊页的投稿卡与资产卡还分别带 `submission-card` / `asset-card`，局部规则同在 `theme.css` 最后一节。
 
@@ -84,6 +102,7 @@
 - 成组的字段（例如高级参数面板）用 `.field-group`（`<fieldset class="field-group">`），
   它负责边框与内边距，字段仍用原生 `label` / `input`。
 - 对话框里的表单用 `.dialog .form` 的间距，不需要再写 `margin`。
+- 禁用态一律用原生 `disabled`：按钮与输入控件各有统一视觉，不要自己写 `opacity` / 颜色。
 
 ### 对话框 `.dialog`
 
@@ -101,7 +120,27 @@
   详情弹窗沿用原有的 `.detail-actions`，两者共用同一条规则。
 - 弹窗内容一律 `createElement` / `textContent` 构造，不拼 `innerHTML`。
 
-## 4. 全局导航（`static/js/nav.js`）
+## 4. 状态与提示
+
+空态、加载态、成功与错误只有一套语气，别为某一页另起名字：
+
+| 类 / 属性 | 用途 |
+|---|---|
+| `.muted` | 加载中、空态、次要说明 |
+| `.ok` / `.bad` | 成功 / 错误与危险提示 |
+| `.status` + `.status--pending|approved|rejected|withdrawn|offline` | 投稿状态胶囊 |
+| `role="status"` / `role="alert"` | 会被 JS 回写的状态行 / 错误行 |
+
+- 页面上每个会被回写的提示位都带 `role="status"` 或 `role="alert"`：静态页面写在 HTML 里，
+  弹窗里由 `detail.js` / `work-detail.js` 建 `p` 时设置；读屏能播报，样式也只在
+  `[role="status"]` / `[role="alert"]` 上收口（字号、间距、空行折叠）。
+- 语气按结果选，不按位置选：失败 / 不可用一律 `.bad`，进行中与成功提示走 `.muted`；
+  不要让某个容器里的提示「天然是红的」。
+- 空字符串的状态行自动 `display: none`，不留一条空白间距。
+- 键盘焦点统一 `:focus-visible`（按钮 / 链接 / 输入 / 标签页），不要 `outline: none`
+  或只给 hover 样式。
+
+## 5. 全局导航（`static/js/nav.js`）
 
 五项入口的顺序固定在 `SITE_NAV` 里，所有页面共用：
 
@@ -138,9 +177,10 @@ renderNav(document.getElementById('site-nav'), {
 - 后台由 #76 新增：`SITE_NAV` 加 `{ key: 'admin', label: '后台', href: '/admin.html', adminOnly: true }`，
   由 `navItems` 按管理员身份过滤。导航的 `href` 必须是真实存在的静态文件或 `/`。
 
-## 5. 改动的边界
+## 6. 改动的边界
 
-- 本层只做「变量 + 四类组件 + 导航」；视觉统一放 #77，且只调样式与类名，不改 DOM 契约与模块接口。
+- 本层只做「变量 + 四类组件 + 状态语气 + 导航」；#77 的视觉统一只调样式与类名，
+  不改 DOM 契约与模块接口。
 - 不引入构建链、node 依赖、第三方 UI 框架；CSS 是手写的静态文件，由 FastAPI 从 `static/` 直接挂载。
 - 红线不变：页面不构造 `img.src`、不出现图片端点、不拼 `innerHTML`；这些由
   `tests/test_static_js.py` 守住。
@@ -150,5 +190,6 @@ renderNav(document.getElementById('site-nav'), {
   .\.venv\Scripts\python.exe -m pytest tests/test_static_js.py
   ```
 
-  它会检查：每个 `static/*.html` 都 link 了 `/theme.css`、没有内联 `<style>`、五项导航与画廊链接、
-  JS 生成的卡片/按钮挂了组件类。
+  它会检查：每个 `static/*.html` 都 link 了 `/theme.css`、没有内联 `<style>` / `style="…"`、
+  五项导航与画廊链接、JS 生成的卡片/按钮挂了组件类；#77 起还会检查页面作用域类、
+  状态行的 `role`、对比度（AA）、焦点可见性、禁用态与 `.card` 的盒模型。

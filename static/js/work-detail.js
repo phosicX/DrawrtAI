@@ -14,6 +14,15 @@
 
 import { formatTime } from './format.js';
 
+/**
+ * 弹窗状态行的唯一出口（#77）：提示走 `.muted`，失败与不可用走 `.bad`。
+ * 状态位带 `role="status"`，空文案由 theme.css 收起，不留空白间距。
+ */
+function showStatus(els, text, bad) {
+  els.status.textContent = text;
+  els.status.className = bad ? 'bad' : 'muted';
+}
+
 /** 作者隐藏提示词时，详情里显示的唯一文案（不给"空字符串"，用户得知道是没公开）。 */
 export function hiddenPromptText() {
   return '作者未公开参数';
@@ -143,7 +152,7 @@ export function renderWorkDetail(work, els, options) {
   els.force.disabled = false;
   els.reasonBox.hidden = true;
   els.reasonInput.value = '';
-  els.status.textContent = work.hide_prompt === true ? '作者未公开参数，无法复用。' : '';
+  showStatus(els, work.hide_prompt === true ? '作者未公开参数，无法复用。' : '', false);
 }
 
 /** 弹窗骨架：页面只放一个空的 `<dialog id="work-detail-dialog">`，内容与行为都归本模块。 */
@@ -155,6 +164,7 @@ export function buildWorkDetailContent(dialog, doc = globalThis.document) {
 
   const status = doc.createElement('p');
   status.className = 'muted';
+  status.setAttribute('role', 'status');
 
   const img = doc.createElement('img');
   img.className = 'detail-image';
@@ -290,19 +300,19 @@ export function mountWorkDetailDialog(dialog, options) {
     els.force.hidden = true;
     els.reasonBox.hidden = true;
     els.reasonInput.value = '';
-    els.status.textContent = '';
+    showStatus(els, '', false);
   }
 
   async function open(id) {
     reset();
-    els.status.textContent = '加载中…';
+    showStatus(els, '加载中…', false);
     openDialog();
     try {
       current = await options.loadDetail(id);
       renderWorkDetail(current, els, { doc: doc, isAdmin: options.isAdmin });
     } catch (err) {
       current = null;
-      els.status.textContent = workDetailErrorText(err);
+      showStatus(els, workDetailErrorText(err), true);
     }
   }
 
@@ -317,7 +327,7 @@ export function mountWorkDetailDialog(dialog, options) {
     els.reuse.hidden = true;
     els.offline.hidden = true;
     els.force.hidden = true;
-    els.status.textContent = '作品图片已不可用。';
+    showStatus(els, '作品图片已不可用。', true);
   });
 
   els.reuse.addEventListener('click', function () {
@@ -345,12 +355,12 @@ export function mountWorkDetailDialog(dialog, options) {
     els.offline.disabled = true;
     try {
       const updated = await options.offline(work.id);
-      els.status.textContent = '已下架：作品墙与详情都不再显示它。';
+      showStatus(els, '已下架：作品墙与详情都不再显示它。', false);
       if (options.onOffline) {
         options.onOffline(updated);
       }
     } catch (err) {
-      els.status.textContent = workDetailErrorText(err);
+      showStatus(els, workDetailErrorText(err), true);
     } finally {
       offlineBusy = false;
       els.offline.disabled = false;
@@ -373,11 +383,11 @@ export function mountWorkDetailDialog(dialog, options) {
     }
     const reason = String(els.reasonInput.value || '').trim();
     if (!reason) {
-      els.status.textContent = '强制下架必须填写理由。';
+      showStatus(els, '强制下架必须填写理由。', true);
       return;
     }
     if (reason.length > 200) {
-      els.status.textContent = '下架理由不能超过 200 个字符。';
+      showStatus(els, '下架理由不能超过 200 个字符。', true);
       return;
     }
     const work = current;
@@ -386,12 +396,12 @@ export function mountWorkDetailDialog(dialog, options) {
     try {
       const updated = await options.forceOffline(work.id, reason);
       els.reasonBox.hidden = true;
-      els.status.textContent = '已强制下架：理由会写进作者的消息。';
+      showStatus(els, '已强制下架：理由会写进作者的消息。', false);
       if (options.onOffline) {
         options.onOffline(updated);
       }
     } catch (err) {
-      els.status.textContent = workDetailErrorText(err);
+      showStatus(els, workDetailErrorText(err), true);
     } finally {
       offlineBusy = false;
       els.reasonConfirm.disabled = false;

@@ -63,6 +63,7 @@ export function renderImages(
     // 与其留个坏链接，不如换成一句明确的话，并把同样取不到的下载入口一起收起（#4）。
     const notice = doc.createElement('p');
     notice.textContent = '图片已过期或不可用，请重新生成';
+    notice.className = 'bad';
     notice.hidden = true;
     let link = null;
     let detail = null;

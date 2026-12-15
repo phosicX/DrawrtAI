@@ -10,7 +10,7 @@
 <body class="page-space">
   <header id="site-nav"></header>
   <h1>用户空间</h1>
-  <p id="space-status" class="muted">加载中…</p>
+  <p id="space-status" class="muted" role="status">加载中…</p>
 
   <!-- 图片详情弹窗（#52）：历史 / 收藏共用同一个；内容由 detail.js 构造。 -->
   <dialog id="detail-dialog" class="dialog"></dialog>
@@ -25,20 +25,20 @@
 
   <section id="panel-history">
     <h2>生成历史</h2>
-    <p id="history-status" class="muted">加载中…</p>
+    <p id="history-status" class="muted" role="status">加载中…</p>
     <div id="history-gallery" class="gallery"></div>
     <button type="button" id="history-more" class="btn" hidden>加载更多</button>
   </section>
   <section id="panel-favorites" hidden>
     <h2>收藏</h2>
-    <p id="favorites-status" class="muted">加载中…</p>
+    <p id="favorites-status" class="muted" role="status">加载中…</p>
     <div id="favorites-gallery" class="gallery"></div>
     <button type="button" id="favorites-more" class="btn" hidden>加载更多</button>
   </section>
   <section id="panel-assets" hidden>
     <h2>资产</h2>
     <p class="muted">资产永久保留、不受保留期约束；移出只摘标记，图仍在历史里（并重新受保留期约束）。</p>
-    <p id="assets-status" class="muted">加载中…</p>
+    <p id="assets-status" class="muted" role="status">加载中…</p>
     <div id="assets-gallery" class="gallery"></div>
   </section>
   <section id="panel-messages" hidden>

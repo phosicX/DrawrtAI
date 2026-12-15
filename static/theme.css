@@ -318,14 +318,12 @@ textarea:focus-visible {
   box-shadow: var(--shadow-sm);
 }
 
-a.card,
-.work-card {
+a.card {
   transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
 }
 
 a.card:hover,
-a.card:focus-visible,
-.work-card:hover {
+a.card:focus-visible {
   border-color: var(--color-border);
   box-shadow: var(--shadow-md);
   transform: translateY(-1px);
@@ -795,9 +793,16 @@ figure img.detail-trigger:hover,
   font-size: var(--font-size-sm);
 }
 
-/* 作品墙卡片（#75）：整张卡片可点开详情。 */
-.work-card {
+/* 作品墙卡片（#75）：整张卡片可点开详情（只在画廊页出现）。 */
+body.page-gallery .work-card {
   cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+
+body.page-gallery .work-card:hover {
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
 }
 
 body.page-space .form {
@@ -806,7 +811,7 @@ body.page-space .form {
 
 /* ---- 页面：用户空间 ---- */
 
-.message-list {
+body.page-space .message-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -816,16 +821,16 @@ body.page-space .form {
   overflow: hidden;
 }
 
-.message-list li {
+body.page-space .message-list li {
   padding: var(--space-3) var(--space-4);
   border-bottom: var(--border-width) solid var(--color-border-soft);
 }
 
-.message-list li:last-child {
+body.page-space .message-list li:last-child {
   border-bottom: none;
 }
 
-.message-head {
+body.page-space .message-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -835,7 +840,7 @@ body.page-space .form {
   font-weight: 600;
 }
 
-.message-body {
+body.page-space .message-body {
   margin: var(--space-1) 0 0;
   white-space: pre-wrap;
 }
@@ -848,7 +853,7 @@ body.page-space .form {
 }
 
 .detail-image,
-#review-dialog .review-image {
+body.page-admin #review-dialog .review-image {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-md);
@@ -856,7 +861,7 @@ body.page-space .form {
 }
 
 .detail-meta,
-#review-meta {
+body.page-admin #review-meta {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: var(--space-1) var(--space-3);
@@ -865,12 +870,12 @@ body.page-space .form {
 }
 
 .detail-meta dt,
-#review-meta dt {
+body.page-admin #review-meta dt {
   color: var(--color-text-muted);
 }
 
 .detail-meta dd,
-#review-meta dd {
+body.page-admin #review-meta dd {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
@@ -935,7 +940,7 @@ body.page-admin td {
   vertical-align: top;
 }
 
-#review-dialog {
+body.page-admin #review-dialog {
   max-width: min(46rem, 92vw);
 }
 

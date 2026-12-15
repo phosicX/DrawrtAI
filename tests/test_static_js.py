@@ -1769,6 +1769,9 @@ def test_space_page_renders_history_and_favorites_through_the_gallery_module() -
     # 复审 blocker 1：加载中禁用「加载更多」，补跑按调用方意图而不是硬编码重拉第一页。
     assert "state.moreEl.disabled = state.loading" in text
     assert "loadGallery(state, resetNext)" in text
+    # #77 交叉审 blocker 1：错误提示必须切到 `.bad`，不能三个分区一个颜色。
+    assert "setStatusLine(state.statusEl, state.error, 'bad')" in text
+    assert re.search(r"setStatusLine\(\s*messagesStatusEl,[^)]*'bad'", text, re.S)
     # 与文生图页同一条红线：不构造 img.src，也不引用图片端点（红线的断言只在模块里出现）。
     assert "img.src" not in text
     assert "/images/" not in text
@@ -2169,6 +2172,7 @@ const opened = {
   assetText: panel.elements.asset.textContent,
   assetHidden: panel.elements.asset.hidden === true,
   status: panel.elements.status.textContent,
+  statusRole: panel.elements.status.attributes.role,
   reuseDisabled: panel.elements.reuse.disabled === true,
 };
 
@@ -2420,6 +2424,8 @@ def test_detail_modal_favorite_toggle_reuses_the_gallery_switch(tmp_path: Path) 
         "assetText": "加入资产",
         "assetHidden": False,
         "status": "",
+        # 正常提示是 status；失败提示切到 alert（#77 交叉审 blocker 2）。
+        "statusRole": "status",
         "reuseDisabled": False,
     }
     # 点一下 → 同一个 toggleFavorite 判定（false → true），由页面注入的 setFavorite 落库。
@@ -2455,7 +2461,7 @@ def test_detail_load_failure_hides_the_actions_that_would_410(tmp_path: Path) ->
         "status": "这张图已过期，无法查看详情。",
         # #77：失败提示走同一套语气（.bad），状态位带 role，读屏与样式都不各写一套。
         "statusClass": "bad",
-        "statusRole": "status",
+        "statusRole": "alert",
         "reuseDisabled": True,
         "favoriteHidden": True,
         "assetHidden": True,
@@ -3386,7 +3392,11 @@ function makeNode(tag) {
     hidden: false,
     disabled: false,
     value: '',
+    attributes: {},
     listeners: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -3640,6 +3650,7 @@ const reasonBoxShown = mounted.elements.reasonBox.hidden === false;
 await mounted.elements.reasonConfirm.listeners.click[0]();
 const blankStatus = mounted.elements.status.textContent;
 const blankStatusClass = mounted.elements.status.className;
+const blankStatusRole = mounted.elements.status.attributes.role;
 mounted.elements.reasonInput.value = '  涉及版权  ';
 await mounted.elements.reasonConfirm.listeners.click[0]();
 const forcedStatus = mounted.elements.status.textContent;
@@ -3655,6 +3666,7 @@ process.stdout.write(JSON.stringify({
   reasonBoxShown,
   blankStatus,
   blankStatusClass,
+  blankStatusRole,
   forcedStatus,
   reasonBoxHidden: mounted.elements.reasonBox.hidden,
   offlineStatus,
@@ -3682,10 +3694,11 @@ def test_work_detail_mount_acts_on_offline_and_reuse(tmp_path: Path) -> None:
     assert "必须填写理由" in rendered["blankStatus"]
     # #77：校验失败是错误语气；成功下架回到普通提示；状态位带 role。
     assert rendered["blankStatusClass"] == "bad"
+    assert rendered["blankStatusRole"] == "alert"
     assert "已强制下架" in rendered["forcedStatus"]
     assert rendered["reasonBoxHidden"] is True
     assert "已下架" in rendered["offlineStatus"]
-    assert rendered["offlineStatusClass"] == "muted"
+    assert rendered["offlineStatusClass"] == "ok"
     assert rendered["statusRole"] == "status"
     assert rendered["calls"] == [
         ["reuse"],
@@ -4116,7 +4129,11 @@ def test_every_page_declares_one_scope_class() -> None:
 
 
 def test_status_and_error_lines_share_one_accessible_state_contract() -> None:
-    """AC：空态 / 加载态 / 错误提示用同一套出口：状态行 `role=status`，错误行 `role=alert`。"""
+    """AC：空态 / 加载态 / 错误提示用同一套出口：状态行 `role=status`，错误行 `role=alert`。
+
+    断言按 id 的语义分两档，而不是「有一个 role 就算过」——错误行必须是 alert，
+    否则读屏不会打断当前朗读，空态 / 加载态又会用 alert 抢话。
+    """
 
     pattern = re.compile(r"<[^>]*\bid=\"([A-Za-z-]*(?:status|error|msg))\"[^>]*>")
     pages_with_a_state_line = 0
@@ -4129,7 +4146,11 @@ def test_status_and_error_lines_share_one_accessible_state_contract() -> None:
         pages_with_a_state_line += 1
         for tag in pattern.finditer(text):
             element = tag.group(0)
-            assert 'role="status"' in element or 'role="alert"' in element, (page.name, element)
+            element_id = tag.group(1)
+            if element_id.endswith("error"):
+                assert 'role="alert"' in element, (page.name, element)
+            else:
+                assert 'role="status"' in element, (page.name, element)
     assert pages_with_a_state_line >= 4
 
     css = THEME_CSS.read_text(encoding="utf-8")

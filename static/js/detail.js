@@ -25,12 +25,15 @@ import {
 const EMPTY = '（无）';
 
 /**
- * 弹窗状态行的唯一出口（#77）：进行中 / 成功提示走 `.muted`，失败与不可用走 `.bad`。
- * 状态位自身带 `role="status"`，空文案时由 theme.css 收起，不留一条空白间距。
+ * 弹窗状态行的唯一出口（#77）：进行中 / 提示走 `.muted`，动作成功走 `.ok`，
+ * 失败与不可用走 `.bad`；失败时状态位改成 `role="alert"`，其余时候是 `role="status"`。
+ * 空文案由 theme.css 收起，不留一条空白间距。
  */
-function showStatus(els, text, bad) {
+function showStatus(els, text, tone) {
+  // 先定 role 再换文案：live region 要在内容变化之前就已经在页面上。
+  els.status.setAttribute('role', tone === 'bad' ? 'alert' : 'status');
+  els.status.className = tone;
   els.status.textContent = text;
-  els.status.className = bad ? 'bad' : 'muted';
 }
 
 /** 详情弹窗的元数据行（固定顺序）。负向词只展示后端给的那份，不含服务端强制词。 */
@@ -234,12 +237,12 @@ export function mountDetailDialog(dialog, options) {
     els.upscale.hidden = true;
     els.upscale.disabled = false;
     els.reuse.disabled = true;
-    showStatus(els, '', false);
+    showStatus(els, '', 'muted');
   }
 
   async function open(id) {
     reset();
-    showStatus(els, '加载中…', false);
+    showStatus(els, '加载中…', 'muted');
     openDialog();
     try {
       const detail = await options.loadDetail(id);
@@ -250,11 +253,11 @@ export function mountDetailDialog(dialog, options) {
         els.asset.hidden = true;
       }
       els.reuse.disabled = false;
-      showStatus(els, '', false);
+      showStatus(els, '', 'muted');
     } catch (err) {
       showStatus(els, err && err.status === 410
         ? '这张图已过期，无法查看详情。'
-        : '详情加载失败，请稍后再试。', true);
+        : '详情加载失败，请稍后再试。', 'bad');
     }
   }
 
@@ -266,7 +269,7 @@ export function mountDetailDialog(dialog, options) {
       return;
     }
     els.img.hidden = true;
-    showStatus(els, '图片已不可用（可能已过期）。', true);
+    showStatus(els, '图片已不可用（可能已过期）。', 'bad');
   });
 
   els.favorite.addEventListener('click', async function () {
@@ -288,7 +291,7 @@ export function mountDetailDialog(dialog, options) {
     } catch (err) {
       showStatus(els, err && err.status === 410
         ? '这张图已过期，无法收藏。'
-        : '收藏失败，请稍后再试。', true);
+        : '收藏失败，请稍后再试。', 'bad');
     } finally {
       favoriteBusy = false;
       els.favorite.disabled = false;
@@ -310,7 +313,7 @@ export function mountDetailDialog(dialog, options) {
         options.onAssetChanged(updated);
       }
     } catch (err) {
-      showStatus(els, assetErrorText(err), true);
+      showStatus(els, assetErrorText(err), 'bad');
     } finally {
       assetBusy = false;
       els.asset.disabled = detail.in_asset === true;
@@ -328,20 +331,20 @@ export function mountDetailDialog(dialog, options) {
       return;
     }
     if (!options.upscale || !options.waitForTask) {
-      showStatus(els, '当前页面没有接超分（#72）。', true);
+      showStatus(els, '当前页面没有接超分（#72）。', 'bad');
       return;
     }
     upscaleBusy = true;
     els.upscale.disabled = true;
     try {
       const result = await options.upscale(detail.id);
-      showStatus(els, upscaleSubmittedText(result), false);
+      showStatus(els, upscaleSubmittedText(result), 'muted');
       if (hasProduct(result)) {
         await open(result.image_id);
         return;
       }
       const task = await options.waitForTask(result.task_id);
-      showStatus(els, upscaleDoneText(task), false);
+      showStatus(els, upscaleDoneText(task), task && task.status === 'completed' ? 'ok' : 'bad');
       const product = task && task.images ? task.images[0] : null;
       if (product && product.id !== null && product.id !== undefined) {
         await open(product.id);
@@ -349,7 +352,7 @@ export function mountDetailDialog(dialog, options) {
     } catch (err) {
       showStatus(els, err && err.status === 410
         ? '源图已过期，无法超分。'
-        : (err && err.status === 429 ? '队列已满，请稍后再试。' : '超分失败，请稍后再试。'), true);
+        : (err && err.status === 429 ? '队列已满，请稍后再试。' : '超分失败，请稍后再试。'), 'bad');
     } finally {
       upscaleBusy = false;
       els.upscale.disabled = false;

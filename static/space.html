@@ -132,10 +132,10 @@
         }
       }
       if (!account) {
-        messagesStatusEl.textContent = '登录后才能查看消息。';
+        setStatusLine(messagesStatusEl, '登录后才能查看消息。', 'muted');
         return;
       }
-      messagesStatusEl.textContent = '加载中…';
+      setStatusLine(messagesStatusEl, '加载中…', 'muted');
       try {
         const data = await listMessages();
         renderMessageList(messageListEl, data.messages, document);
@@ -149,9 +149,11 @@
           unread = 0;
         }
         renderBar();
-        messagesStatusEl.textContent = '';
+        setStatusLine(messagesStatusEl, '', 'muted');
       } catch (err) {
-        messagesStatusEl.textContent = err.message || '消息加载失败，请稍后重试。';
+        setStatusLine(
+          messagesStatusEl, err.message || '消息加载失败，请稍后重试。', 'bad'
+        );
       }
     }
 
@@ -245,6 +247,15 @@
       return actions;
     }
 
+    /**
+     * 状态行的唯一出口（#77）：加载 / 空态 / 进行中走 `.muted`，动作成功走 `.ok`，
+     * 失败与不可用走 `.bad`；三个分区与消息面板共用，不再各写一段 className。
+     */
+    function setStatusLine(element, text, tone) {
+      element.textContent = text;
+      element.className = tone;
+    }
+
     function paint(state) {
       renderGallery(state.images, state.el, galleryActions(state));
       const hasImages = state.images.length > 0;
@@ -255,18 +266,18 @@
         state.moreEl.disabled = state.loading;
       }
       if (state.error) {
-        state.statusEl.textContent = state.error;
+        setStatusLine(state.statusEl, state.error, 'bad');
       } else if (state.loading) {
-        state.statusEl.textContent = '加载中…';
+        setStatusLine(state.statusEl, '加载中…', 'muted');
       } else if (!hasImages) {
-        state.statusEl.textContent = state.scope === 'assets'
+        setStatusLine(state.statusEl, state.scope === 'assets'
           ? assetEmptyMessage(account !== null)
-          : emptyMessage(state.scope, account !== null);
+          : emptyMessage(state.scope, account !== null), 'muted');
       } else if (state.notice) {
         // 超分这类动作的结果：列表刷新完也留着，直到下一次动作改写它。
-        state.statusEl.textContent = state.notice;
+        setStatusLine(state.statusEl, state.notice, 'muted');
       } else {
-        state.statusEl.textContent = '';
+        setStatusLine(state.statusEl, '', 'muted');
       }
     }
 

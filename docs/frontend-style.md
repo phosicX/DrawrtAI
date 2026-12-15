@@ -129,12 +129,13 @@
 | `.muted` | 加载中、空态、次要说明 |
 | `.ok` / `.bad` | 成功 / 错误与危险提示 |
 | `.status` + `.status--pending|approved|rejected|withdrawn|offline` | 投稿状态胶囊 |
-| `role="status"` / `role="alert"` | 会被 JS 回写的状态行 / 错误行 |
+| `role="status"` / `role="alert"` | 会被 JS 回写的状态行 / 错误行（失败时切到 alert） |
 
 - 页面上每个会被回写的提示位都带 `role="status"` 或 `role="alert"`：静态页面写在 HTML 里，
   弹窗里由 `detail.js` / `work-detail.js` 建 `p` 时设置；读屏能播报，样式也只在
   `[role="status"]` / `[role="alert"]` 上收口（字号、间距、空行折叠）。
-- 语气按结果选，不按位置选：失败 / 不可用一律 `.bad`，进行中与成功提示走 `.muted`；
+- 语气按结果选，不按位置选：进行中 / 空态 / 提示走 `.muted`，动作成功走 `.ok`，
+  失败与不可用一律 `.bad`（同一个提示位失败时把 `role` 切到 `alert`，恢复后切回 `status`）；
   不要让某个容器里的提示「天然是红的」。
 - 空字符串的状态行自动 `display: none`，不留一条空白间距。
 - 键盘焦点统一 `:focus-visible`（按钮 / 链接 / 输入 / 标签页），不要 `outline: none`

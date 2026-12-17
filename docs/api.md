@@ -6,7 +6,7 @@
 > 改契约的顺序：先改本文件 → 再改 `app/models/api.py` 与 `app/core/errors.py` → 最后改实现与测试。
 > `tests/test_errors.py` 会守住「本文件的错误码表 == 代码里的枚举」。
 
-- 版本：v0.3.0（§1–§5 全量：§5.1 资产 / §5.2 投稿 / §5.3 作品墙（公开）/ §5.4 审批（管理员）/ §5.5 超分）
+- 版本：v0.3.1（§1–§5 全量：§5.1 资产 / §5.2 投稿 / §5.3 作品墙（公开）/ §5.4 审批（管理员）/ §5.5 超分）
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
@@ -103,7 +103,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 ```json
 {
   "status": "ok",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "comfy": {"configured": true, "reachable": true, "detail": null},
   "moderation": {
     "builtin_entries": 11,

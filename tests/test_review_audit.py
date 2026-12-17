@@ -45,7 +45,8 @@ def _submit_one(client: TestClient, fake_comfy: FakeComfyServer) -> tuple[dict, 
     response = client.post(
         "/api/submissions",
         json={
-            "asset_id": asset.json()["asset"]["id"],
+            # #96：投稿认 asset 行主键（卡片 `asset_id`），不是图片 id。
+            "asset_id": asset.json()["asset"]["asset_id"],
             "title": "审计留痕测试",
             "description": "谁批的",
             "hide_prompt": False,

@@ -742,9 +742,10 @@ ComfyUI 侧留下的东西：
 {
   "assets": [
     {
-      "id": 128,
-      "url": "/api/images/128",
-      "download_url": "/api/images/128/download",
+      "id": 302,
+      "asset_id": 128,
+      "url": "/api/images/302",
+      "download_url": "/api/images/302/download",
       "created_at": "2026-12-10T09:05:00",
       "favorited": false,
       "in_asset": true,
@@ -757,8 +758,13 @@ ComfyUI 侧留下的东西：
 }
 ```
 
-- 卡片字段与 §3.6.3 同源（`url` / `download_url` 由 id 拼，不另拼一套），`in_asset` 恒为 `true`；
-  `added_at` 是**本次**加入资产的时间（移出后重新加入会刷新它，列表顺序也跟着变）。
+- **卡片上同时有两套编号，不能混用**（#96）：`id` 是图片 id（`image` 表主键），取图 / 下载 /
+  收藏 / 删除 / **移出资产**都用它；`asset_id` 是 asset 行主键（`asset` 表主键），**只有投稿**用它
+  （§5.2 请求体的 `asset_id`）。两者在真库里**不相等**——把卡片 `id` 当 `asset_id` 投稿会得到
+  `404 E_NOT_FOUND`（不是 500，也不会投成另一张图）。
+- 其余卡片字段与 §3.6.3 同源（`url` / `download_url` 由图片 id 拼，不另拼一套），
+  `in_asset` 恒为 `true`；`added_at` 是**本次**加入资产的时间（移出后重新加入会刷新它，
+  列表顺序也跟着变）。
 - `PUT` 返回 `200 {"asset": <同上>}`；`DELETE` 返回 `204`，无响应体。
 - **幂等**：对已在资产里的图再 `PUT` 成功，不新增行、不刷新 `added_at`；对已移出的图再 `DELETE`
   也是 `204`（`asset` 行还在，只是标记已摘）。
@@ -795,6 +801,9 @@ ComfyUI 侧留下的东西：
 }
 ```
 
+- `asset_id` 取自 `GET /api/assets` 卡片的 **`asset_id`**（asset 表主键），**不是**卡片的 `id`
+  （图片 id，§5.1）。`submission.asset_id` 的外键指向 `asset.id`，与 `image_id` 是两套编号；
+  传图片 id 回 `404 E_NOT_FOUND`（#96）。
 - `title` 必填、去空白后 1–40 字；`description` 选填、≤300 字；`hide_prompt=true` 时**正负提示词
   快照写 NULL**（不是"存着不返回"，ADR-0007 §3）。
 - 服务端在投稿时把生成元数据（模型 / 正负提示词 / steps / cfg / sampler / scheduler / denoise /

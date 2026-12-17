@@ -12,6 +12,9 @@ export const PASSWORD_MAX_CHARS = 64;
 export const PASSWORD_MAX_BYTES = 72;
 export const NICKNAME_MAX_CHARS = 50;
 
+//: 注销账号的确认词：与后端同口径（去首尾空白后**严格相等**，`app/services/accounts.py`）。
+export const DELETE_CONFIRMATION = '删除';
+
 function utf8Length(text) {
   if (typeof TextEncoder === 'function') {
     return new TextEncoder().encode(text).length;
@@ -60,6 +63,23 @@ export function nicknameProblem(nickname) {
   }
   if (value.length > NICKNAME_MAX_CHARS) {
     return '昵称最多 ' + NICKNAME_MAX_CHARS + ' 个字符';
+  }
+  return '';
+}
+
+/**
+ * 注销账号的确认词校验（#96）：与后端同一口径——去掉首尾空白后必须**严格等于**「删除」。
+ *
+ * 这里只是先拦一次，真正的裁判仍是后端（`400 E_BAD_REQUEST`）；空值与写错的提示分开，
+ * 让用户知道是自己没写，而不是密码或网络出了问题。
+ */
+export function deleteConfirmationProblem(confirmation) {
+  const value = (confirmation || '').trim();
+  if (!value) {
+    return '请输入确认词「' + DELETE_CONFIRMATION + '」';
+  }
+  if (value !== DELETE_CONFIRMATION) {
+    return '确认词必须是「' + DELETE_CONFIRMATION + '」';
   }
   return '';
 }

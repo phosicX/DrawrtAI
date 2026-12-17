@@ -41,14 +41,15 @@ class _UnavailableReviewer:
 
 
 def _asset(client: TestClient, fake_comfy: FakeComfyServer, count: int = 1) -> list[int]:
-    """生成 `count` 张图并全部加入资产，返回资产 id 列表。"""
+    """生成 `count` 张图并全部加入资产，返回**资产 id** 列表（asset 行主键，投稿用）。"""
 
     task = generate_task(client, fake_comfy, count=count)
     asset_ids: list[int] = []
     for image in task["images"]:
         response = client.put(f"/api/assets/{image['id']}")
         assert response.status_code == 200, response.text
-        asset_ids.append(int(response.json()["asset"]["id"]))
+        # #96：卡片的 `id` 是图片 id，`asset_id` 才是 asset 行主键；投稿只认后者。
+        asset_ids.append(int(response.json()["asset"]["asset_id"]))
     return asset_ids
 
 
@@ -158,24 +159,66 @@ def test_submission_requires_a_live_owned_asset(
 
     with make_client(settings) as client:
         task = generate_task(client, fake_comfy)
-        image_id = int(task["images"][0]["id"])
+        image = task["images"][0]
+        image_id = int(image["id"])
 
         # 没入资产：不能投。
         not_asset = _submit(client, image_id)
         assert not_asset.status_code == 404
         assert error_code(not_asset) == "E_NOT_FOUND"
 
-        asset_id = _asset(client, fake_comfy)[0]
+        added = client.put(f"/api/assets/{image_id}")
+        assert added.status_code == 200, added.text
+        asset_id = int(added.json()["asset"]["asset_id"])
         # 别人看不到、也不能投我的资产。
         with make_client(settings, email="other@example.com", password=TEST_PASSWORD) as other:
             assert other.get("/api/submissions").json()["submissions"] == []
             assert _submit(other, asset_id).status_code == 404
 
-        # 移出资产后同样不能投。
-        removed = client.delete(f"/api/assets/{asset_id}")
+        # 移出资产后同样不能投。移出端点认的是图片 id，不是资产 id（#96）。
+        removed = client.delete(f"/api/assets/{image_id}")
         assert removed.status_code == 204
         assert _submit(client, asset_id).status_code == 404
         assert _rows(client) == []
+
+
+def test_submission_uses_the_asset_row_id_not_the_image_id(
+    settings: Settings, fake_comfy: FakeComfyServer
+) -> None:
+    """#96 回归：两张图只加第二张时，asset 行主键与图片 id 不相等。
+
+    用户手里只有 `GET /api/assets` 的卡片：投稿必须用卡片的 `asset_id`（asset 行主键）；
+    把卡片的 `id`（图片 id）当 `asset_id` 传 → `404 E_NOT_FOUND`。真库上两套编号不相等，
+    曾经的测试 helper 把响应里的 `id` 当资产 id 用（旧库恰好相等），所以整片投稿 404。
+    """
+
+    with make_client(settings) as client:
+        task = generate_task(client, fake_comfy, count=2)
+        second = task["images"][1]
+
+        added = client.put(f"/api/assets/{second['id']}")
+        assert added.status_code == 200, added.text
+        card = added.json()["asset"]
+        assert card["id"] == second["id"]
+        # 这是本用例的全部意义：两套编号真的不相等（相等的话下面的 404 断言会失效）。
+        assert card["asset_id"] != card["id"]
+
+        # 列表与加入结果给的是同一个 asset_id。
+        listed = client.get("/api/assets").json()["assets"]
+        assert [item["asset_id"] for item in listed] == [card["asset_id"]]
+
+        # 卡片 `id` 当 asset_id：404（没有这张资产），不是 500、也不是投成另一张图。
+        wrong = _submit(client, int(card["id"]))
+        assert wrong.status_code == 404, wrong.text
+        assert error_code(wrong) == "E_NOT_FOUND"
+        assert _rows(client) == []
+
+        # 卡片 `asset_id`：201，响应里的两套编号各自对得上。
+        response = _submit(client, int(card["asset_id"]))
+        assert response.status_code == 201, response.text
+        submission = response.json()["submission"]
+        assert submission["asset_id"] == card["asset_id"]
+        assert submission["image_id"] == card["id"]
 
 
 def test_l1_blocked_title_creates_no_row_and_no_copy(

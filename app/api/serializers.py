@@ -106,11 +106,15 @@ def image_card_info(image: ImageSummary) -> ImageCardInfo:
 
 
 def asset_info(item: AssetItem) -> AssetInfo:
-    """资产列表 / 加入结果的一项：卡片字段与 §3.6.3 同源，另加 `added_at`（#71）。"""
+    """资产列表 / 加入结果的一项：卡片字段与 §3.6.3 同源，另加 `added_at`（#71）
+    与 `asset_id`（#96，asset 行主键）。
+    """
 
     url, download_url = image_urls(item.image.id)
     return AssetInfo(
         id=item.image.id,
+        # #96：两套编号都要给——`id` 是图片 id，`asset_id` 是 asset 行主键（投稿用它）。
+        asset_id=item.asset_id,
         url=url,
         download_url=download_url,
         created_at=item.image.created_at,

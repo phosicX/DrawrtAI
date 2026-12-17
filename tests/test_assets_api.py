@@ -78,6 +78,9 @@ def test_add_list_and_remove_round_trip(
 
         added = _add(client, image["id"])
         assert added["id"] == image["id"]
+        # #96：卡片要同时给两套编号——`id` 是图片 id（取图 / 收藏 / 删除 / 移出用），
+        # `asset_id` 是 asset 行主键（投稿用）。真库里两者不相等，用例按库里的行核对。
+        assert added["asset_id"] == _asset_rows(client)[0]["id"]
         assert added["url"] == image["url"]
         assert added["download_url"] == image["download_url"]
         assert added["in_asset"] is True

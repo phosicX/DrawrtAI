@@ -232,14 +232,15 @@
       }
     }
 
-    function openDialog(assetId) {
-      selectedAsset = assets.find(function (asset) { return asset.id === assetId; }) || null;
+    function openDialog(imageId) {
+      selectedAsset = assets.find(function (asset) { return asset.id === imageId; }) || null;
       if (!selectedAsset) {
         return;
       }
       form.reset();
       submitMsgEl.textContent = '';
-      targetEl.textContent = '正在为资产 #' + assetId + ' 投稿。';
+      // 卡片上两套编号（#96）：`id` 是图片 id，`asset_id` 是 asset 行主键（投稿只用后者）。
+      targetEl.textContent = '正在为资产 #' + selectedAsset.asset_id + ' 投稿。';
       paint();
       dialog.showModal();
     }
@@ -260,7 +261,8 @@
       submitMsgEl.className = 'muted';
       try {
         const created = await createSubmission({
-          asset_id: selectedAsset.id,
+          // #96：投稿认 asset 行主键，不是卡片的 `id`（图片 id）；两者在真库里不相等。
+          asset_id: selectedAsset.asset_id,
           title: titleEl.value.trim(),
           description: descriptionEl.value.trim() || null,
           hide_prompt: hidePromptEl.checked

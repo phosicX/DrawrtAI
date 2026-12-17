@@ -23,7 +23,27 @@ STATIC_DIR = REPO_ROOT / "static"
 # `/?task=` / `/?reuse=` / `/?reuse_work=` 是首页拆分前文生图页的深链接形状（#35 / #52 / #75），
 # 拆分后统一跳回 `/index.html`，已分享的地址不失效。
 LEGACY_GENERATE_QUERY = ("task", "reuse", "reuse_work")
+#: 静态前端统一的缓存口径（#96）：每次都回源校验，不在浏览器里压着旧文件。
+REVALIDATE = "no-cache"
 logger = logging.getLogger("drawrtai")
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """静态前端带 `Cache-Control: no-cache`（#96）。
+
+    `no-cache` 不是"不缓存"：文件没变时仍走 304，能省的流量照省。它只保证浏览器**用之前**
+    回源校验一次——发版后不会出现"`space.html` 是新的、`/js/api.js` 还是旧的"，那种半旧
+    模块图会让整页脚本因为缺少具名导出而白屏（`does not provide an export named ...`）。
+
+    静态文件是部署时一次性换掉的（没有构建链、文件名不带指纹），所以只在发版那一刻需要重新
+    校验；`/api/*` 不走这里，动态响应不受影响。
+    """
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        # 404 由父类抛异常走错误处理；这里只给真正交付的响应加头（含 304）。
+        response.headers["Cache-Control"] = REVALIDATE
+        return response
 
 
 def create_app(
@@ -99,9 +119,14 @@ def create_app(
             if any(key in request.query_params for key in LEGACY_GENERATE_QUERY):
                 query = "?" + request.url.query if request.url.query else ""
                 return RedirectResponse("/index.html" + query, status_code=307)
-            return FileResponse(STATIC_DIR / "home.html", media_type="text/html")
+            # 首页由路由直接给文件（不是静态挂载），缓存口径与其它页面保持一致（#96）。
+            return FileResponse(
+                STATIC_DIR / "home.html",
+                media_type="text/html",
+                headers={"Cache-Control": REVALIDATE},
+            )
 
-        app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+        app.mount("/", NoCacheStaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app
 
 

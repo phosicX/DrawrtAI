@@ -109,6 +109,21 @@ export async function changePassword(currentPassword, newPassword) {
   }
 }
 
+/**
+ * 注销账号（#49 / #96）：硬删除，需要当前密码 + 确认词「删除」（去首尾空白后严格相等）。
+ * 成功是 204、后端同时清 cookie；冻结账号也能调。失败按 `err.code` 分支
+ * （`E_LOGIN_FAILED` = 密码不对，`E_BAD_REQUEST` = 确认词不对）。
+ */
+export async function deleteAccount(password, confirmation) {
+  const result = await requestJson('/api/account/delete', jsonBody({
+    password: password,
+    confirmation: confirmation
+  }));
+  if (!result.ok) {
+    throw parseError(result.status, result.data);
+  }
+}
+
 // ---- 历史与收藏（#50）：图片 id 是唯一的取图 / 收藏 / 删除凭据 ----
 
 /** 一页历史 / 收藏（最新在前）。`before` 是上一页的 next_cursor；返回 `{images, next_cursor}`。 */

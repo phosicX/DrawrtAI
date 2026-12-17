@@ -875,6 +875,51 @@ def test_auth_js_uses_the_same_password_rules_as_the_backend(tmp_path: Path) -> 
     assert [item != "" for item in rendered["nickname"]] == [True, True, True]
 
 
+DELETE_ACCOUNT_HARNESS = """
+const [, , apiUrl, authUrl] = process.argv;
+const api = await import(apiUrl);
+const auth = await import(authUrl);
+process.stdout.write(JSON.stringify({
+  hasDeleteAccount: typeof api.deleteAccount === 'function',
+  word: auth.DELETE_CONFIRMATION,
+  problems: [
+    auth.deleteConfirmationProblem(''),
+    auth.deleteConfirmationProblem('   '),
+    auth.deleteConfirmationProblem('删'),
+    auth.deleteConfirmationProblem('删除账号'),
+    auth.deleteConfirmationProblem('删除'),
+    auth.deleteConfirmationProblem('  删除  '),
+  ],
+}));
+"""
+
+
+@requires_node
+def test_delete_account_is_exported_and_requires_the_confirmation_word(
+    tmp_path: Path,
+) -> None:
+    """#96：`api.js` 真的导出 `deleteAccount`（页面曾报"没有这个导出"），确认词与后端同口径。
+
+    导入这一步在 node 里真跑一遍：ESM 的具名导出不存在时，`space.html` 整页脚本都会挂掉，
+    grep 源码抓不到这种错误。
+    """
+
+    if not API_JS.is_file() or not AUTH_JS.is_file():
+        pytest.fail("注销的 HTTP 封装与确认词校验应当在 static/js/api.js 与 auth.js 里（#96）")
+
+    rendered = _run_harness(DELETE_ACCOUNT_HARNESS, API_JS, tmp_path, AUTH_JS.as_uri())
+
+    assert rendered["hasDeleteAccount"] is True
+    assert rendered["word"] == "删除"
+    empty, blank, partial, extra, exact, padded = rendered["problems"]
+    # 空值与写错各给一句话（都是非空），不与密码错误混在一起。
+    assert empty != "" and blank != ""
+    assert partial != "" and extra != ""
+    # 与后端一致：去掉首尾空白后严格等于「删除」才放行。
+    assert exact == ""
+    assert padded == ""
+
+
 NAV_HARNESS = """
 const [, , moduleUrl] = process.argv;
 const { navItems } = await import(moduleUrl);
@@ -1131,15 +1176,39 @@ def test_api_js_exposes_the_stable_error_code(tmp_path: Path) -> None:
     }
 
 
-def test_space_page_has_the_five_tabs_and_no_delete_account_button() -> None:
-    """#47 的落点（2）+ #71 的资产页签：用户空间先搭骨架，**不做注销**。"""
+def test_space_page_has_the_five_tabs_and_the_delete_account_entry() -> None:
+    """#47 的落点（2）+ #71 的资产页签 + #96 的注销入口：用户空间五格齐、账号面板完整。
+
+    #47 当时故意不放注销按钮（留给生命周期票），#49 只落了 API；#96 补上 UI 入口。
+    """
 
     assert SPACE_HTML.is_file(), "用户空间页面 static/space.html 应当在 #47 建出来"
     text = SPACE_HTML.read_text(encoding="utf-8")
     for tab in ("history", "favorites", "assets", "messages", "account"):
         assert f'id="tab-{tab}"' in text
         assert f'id="panel-{tab}"' in text
-    assert "注销" not in text
+    # #96：注销入口 = 当前密码 + 确认词 + 危险按钮（`btn--danger`），走 api.js 的 deleteAccount。
+    for element in (
+        'id="delete-account-form"',
+        'id="delete-password"',
+        'id="delete-confirmation"',
+        'id="delete-account-confirm"',
+        'id="delete-account-msg"',
+    ):
+        assert element in text, element
+    assert "btn btn--danger" in text
+    assert "deleteAccount" in text
+    assert "deleteConfirmationProblem" in text
+    # 提交前必须二次确认，且确认文案说的是"注销"而不是顺手复用删除图片的那一句。
+    assert "window.confirm('注销后账号、图片与消息都会一起消失" in text
+    assert "不影响注销" in text
+    # 冻结账号也能注销（ADR-0006 §6）：入口不按状态禁用——表单里不许出现 disabled，
+    # 提交处理也不许按 account.status / frozen 提前 return（那会让冻结用户永远删不掉账号）。
+    form = text.split('id="delete-account-form"', 1)[1].split("</form>", 1)[0]
+    assert "disabled" not in form
+    handler = text.split("// 注销（#96）", 1)[1].split("refresh();", 1)[0]
+    assert "account.status" not in handler
+    assert "frozen" not in handler
     # 与文生图页同一条红线：页面不构造 img.src，也不引用图片端点（#47 不碰图片归属）。
     assert "img.src" not in text
     assert "/images/" not in text

@@ -64,18 +64,30 @@
     </form>
     <p id="account-msg" role="status"></p>
     <p class="muted">冻结账号只能查看：改昵称、改密码、生成都会被拒绝（消息里会说明原因）。</p>
+    <!-- 注销（#49 的 API / #96 的入口）：硬删除，当前密码 + 确认词；冻结账号也能注销，所以不做禁用。 -->
+    <h3>注销账号</h3>
+    <p class="muted">注销是<strong>硬删除</strong>：账号、你的图片与文件、消息都会一起消失，不能恢复；之后同一邮箱可以重新注册。</p>
+    <p class="muted">已通过审批的作品会保留在作品墙，作者显示「已注销」。冻结只拦写操作，不影响注销。</p>
+    <form id="delete-account-form" class="form">
+      <label for="delete-password">当前密码</label>
+      <input id="delete-password" name="delete-password" type="password" autocomplete="current-password" required>
+      <label for="delete-confirmation">确认词（原样输入「删除」）</label>
+      <input id="delete-confirmation" name="delete-confirmation" type="text" maxlength="16" autocomplete="off" required>
+      <button type="submit" id="delete-account-confirm" class="btn btn--danger">注销账号</button>
+    </form>
+    <p id="delete-account-msg" role="status"></p>
   </section>
 
   <script type="module">
     import {
       currentUser, changeNickname, changePassword, imageDetail, listImages, listMessages,
       addAsset, listAssets, removeAsset,
-      logout, markMessagesRead, setFavorite, deleteImage, unreadForNav,
+      deleteAccount, logout, markMessagesRead, setFavorite, deleteImage, unreadForNav,
       upscaleImage, waitForTask
     } from '/js/api.js';
     import { renderNav } from '/js/nav.js';
     import { renderMessageList } from '/js/messages.js';
-    import { nicknameProblem, passwordProblem } from '/js/auth.js';
+    import { deleteConfirmationProblem, nicknameProblem, passwordProblem } from '/js/auth.js';
     import {
       renderGallery, emptyMessage, deleteConfirmText, mergePendingReset
     } from '/js/gallery.js';
@@ -93,6 +105,10 @@
     const nicknameInputEl = document.getElementById('nickname-input');
     const currentPasswordEl = document.getElementById('current-password');
     const newPasswordEl = document.getElementById('new-password');
+    const deletePasswordEl = document.getElementById('delete-password');
+    const deleteConfirmationEl = document.getElementById('delete-confirmation');
+    const deleteConfirmButton = document.getElementById('delete-account-confirm');
+    const deleteMsgEl = document.getElementById('delete-account-msg');
     const msgEl = document.getElementById('account-msg');
     const messageListEl = document.getElementById('message-list');
     const messagesStatusEl = document.getElementById('messages-status');
@@ -250,10 +266,14 @@
     /**
      * 状态行的唯一出口（#77）：加载 / 空态 / 进行中走 `.muted`，动作成功走 `.ok`，
      * 失败与不可用走 `.bad`；三个分区与消息面板共用，不再各写一段 className。
+     *
+     * 失败时把 `role` 切到 `alert`、其余切回 `status`（docs/frontend-style.md §4）：
+     * 先定 role 再换文案，live region 要在内容变化之前就位（与 `detail.js` 同一口径）。
      */
     function setStatusLine(element, text, tone) {
-      element.textContent = text;
+      element.setAttribute('role', tone === 'bad' ? 'alert' : 'status');
       element.className = tone;
+      element.textContent = text;
     }
 
     function paint(state) {
@@ -469,8 +489,7 @@
     }
 
     function showMsg(text, bad) {
-      msgEl.textContent = text;
-      msgEl.className = bad ? 'bad' : 'ok';
+      setStatusLine(msgEl, text, bad ? 'bad' : 'ok');
     }
 
     async function refresh() {
@@ -522,6 +541,31 @@
         showMsg('密码已更新；其它设备上的登录已退出。', false);
       } catch (err) {
         showMsg(err.message || ('改密码失败：' + err), true);
+      }
+    });
+
+    // 注销（#96）：确认词先本地拦一次，再二次确认才发请求；成功即回首页游客态。
+    document.getElementById('delete-account-form').addEventListener('submit', async function (event) {
+      event.preventDefault();
+      // 自己的状态行：删除失败的原因不能跑到上面改密码那一段去，用户会看不到。
+      setStatusLine(deleteMsgEl, '', 'muted');
+      const problem = deleteConfirmationProblem(deleteConfirmationEl.value);
+      if (problem) {
+        setStatusLine(deleteMsgEl, problem, 'bad');
+        return;
+      }
+      // 二次确认：这一步不可撤销，别让按住回车的人误删自己的账号。
+      if (!window.confirm('注销后账号、图片与消息都会一起消失，不能恢复。确认注销？')) {
+        return;
+      }
+      deleteConfirmButton.disabled = true;
+      try {
+        await deleteAccount(deletePasswordEl.value, deleteConfirmationEl.value.trim());
+        // 后端返回 204 并清掉 cookie：回首页（整页重载）就是游客态；同邮箱可以重新注册。
+        location.href = '/';
+      } catch (err) {
+        deleteConfirmButton.disabled = false;
+        setStatusLine(deleteMsgEl, err.message || '注销失败，请稍后再试。', 'bad');
       }
     });
 

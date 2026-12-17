@@ -45,8 +45,13 @@ class AssetFull(Exception):
 
 @dataclass(frozen=True, slots=True)
 class AssetItem:
-    """资产列表的一项：卡片字段 + **本次**加入资产的时间。"""
+    """资产列表的一项：卡片字段 + **本次**加入资产的时间 + asset 行主键。
 
+    `asset_id` 是 `asset` 表主键，与 `image.id`（图片 id）是两套编号：卡片上的 `id` 仍是图片 id，
+    投稿（`submission.asset_id` 的外键）才用 `asset_id`（#96）。
+    """
+
+    asset_id: int
     image: ImageSummary
     added_at: datetime
 
@@ -82,7 +87,7 @@ class AssetLibrary:
                 .order_by(AssetRow.created_at.desc(), AssetRow.id.desc())
             ).all()
         return [
-            AssetItem(image=summary_of(image_row, in_asset=True), added_at=asset_row.created_at)
+            _item(asset_row, summary_of(image_row, in_asset=True))
             for asset_row, image_row in rows
         ]
 
@@ -125,7 +130,7 @@ class AssetLibrary:
                 # 图片在两步之间被并发硬删：外键挡住了这一行，结论是"没有这张图"（404），不是 500。
                 raise AssetNotFound(str(image_id)) from None
             logger.info("asset added user=%d image=%d", owner_id, image_id)
-            return AssetItem(image=card, added_at=row.created_at)
+            return _item(row, card)
 
     def _active_item(self, image_id: int, owner_id: int) -> AssetItem | None:
         """已在资产里的一项；没有（或已移出）返回 `None`。"""
@@ -142,7 +147,7 @@ class AssetLibrary:
         image = session.get(ImageRow, row.image_id)
         if image is None or image.owner_id != row.owner_id:
             raise AssetNotFound(str(row.image_id))
-        return AssetItem(image=summary_of(image, in_asset=True), added_at=row.created_at)
+        return _item(row, summary_of(image, in_asset=True))
 
     def remove(self, image_id: int, owner_id: int) -> None:
         """移出资产 = 只摘标记（`removed_at`），不删图、不删收藏、不重置 `created_at`。
@@ -185,3 +190,12 @@ class AssetLibrary:
         )
         if (active or 0) >= self._max_assets:
             raise AssetFull(str(owner_id))
+
+
+def _item(asset_row: AssetRow, image: ImageSummary) -> AssetItem:
+    """asset 标记行 + 卡片 → 列表项。
+
+    两套编号（`asset_id` 与图片 `id`）只在这里拼一次：加字段不用改列表、加入、重加入三处。
+    """
+
+    return AssetItem(asset_id=asset_row.id, image=image, added_at=asset_row.created_at)

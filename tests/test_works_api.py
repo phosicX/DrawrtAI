@@ -43,7 +43,8 @@ def _submit(client: TestClient, fake_comfy: FakeComfyServer, *, title: str) -> d
     response = client.post(
         "/api/submissions",
         json={
-            "asset_id": added.json()["asset"]["id"],
+            # #96：投稿认 asset 行主键（卡片 `asset_id`），不是图片 id。
+            "asset_id": added.json()["asset"]["asset_id"],
             "title": title,
             "description": "公开面测试",
             "hide_prompt": False,

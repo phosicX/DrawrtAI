@@ -155,11 +155,20 @@ class ImageListResponse(BaseModel):
 
 
 class AssetInfo(ImageCardInfo):
-    """资产列表的一项（§5.1）：卡片字段 + 本次加入资产的时间。
+    """资产列表的一项（§5.1）：卡片字段 + 本次加入资产的时间 + asset 行主键。
 
     `in_asset` 恒为 `true`；`added_at` 是**本次**加入的时间（移出后重新加入会刷新它）。
+
+    卡片上同时有两套编号，**不能混用**（#96）：
+
+    - `id` 是图片 id（`image` 表主键）：取图 / 下载 / 收藏 / 删除 / 移出资产都用它；
+    - `asset_id` 是资产标记 id（`asset` 表主键）：**只有投稿**用它（§5.2 请求体的 `asset_id`）。
+      两者在真库里不相等，`PUT /api/assets/{image_id}` 返回的卡片也一样带这两个字段。
     """
 
+    asset_id: int = Field(
+        description="资产 id（`asset` 表主键）；投稿（§5.2）的请求体用它，**不是** `id`"
+    )
     added_at: datetime = Field(description="本次加入资产的时间（naive UTC）")
 
 
@@ -568,11 +577,21 @@ class CreateSubmissionRequest(BaseModel):
 
     只有当前在资产里的图才能投（移出的资产不算），这是 ADR-0007 §1 的入口定义。
     标题 / 描述会过 L1 文本闸；`hide_prompt` 表示通过后作品行**不存**正负提示词。
+
+    **两套编号别混**（#96）：`asset_id` 取自 `GET /api/assets` 卡片的 `asset_id`（`asset` 表主键），
+    不是卡片的 `id`（图片 id，取图 / 收藏 / 删除 / 移出资产用它）。真库里两者不相等，
+    传 `id` 会得到 `404 E_NOT_FOUND`。
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    asset_id: int = Field(gt=0, description="资产 id（来自 GET /api/assets），不是图片 id")
+    asset_id: int = Field(
+        gt=0,
+        description=(
+            "资产 id：`GET /api/assets` 卡片里的 `asset_id`（`asset` 表主键），"
+            "不是 `id`（图片 id）"
+        ),
+    )
     title: str = Field(
         min_length=1, max_length=40, description="作品标题，1–40 字；首尾空白会被去掉"
     )

@@ -3151,6 +3151,10 @@ def test_gallery_page_wires_the_submission_module_and_shared_components() -> Non
     assert 'class="btn' in text
     assert "通过审批后不能改回" in text
     assert "innerHTML" not in SUBMISSION_JS.read_text(encoding="utf-8")
+    # #96：投稿请求体传的是 asset 行主键（卡片 `asset_id`），不是卡片的 `id`（图片 id）。
+    assert "asset_id: selectedAsset.asset_id" in text
+    assert "asset_id: selectedAsset.id" not in text
+    assert "'正在为资产 #' + selectedAsset.asset_id" in text
 
 
 # ---- #74：作品墙（works.js）与管理员审批（review.js） ----

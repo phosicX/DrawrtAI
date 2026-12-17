@@ -35,7 +35,8 @@ def _asset(client: TestClient, fake_comfy: FakeComfyServer, count: int = 1) -> l
     for image in task["images"]:
         response = client.put(f"/api/assets/{image['id']}")
         assert response.status_code == 200, response.text
-        asset_ids.append(int(response.json()["asset"]["id"]))
+        # #96：`asset_id` 是 asset 行主键（投稿用），`id` 是图片 id。
+        asset_ids.append(int(response.json()["asset"]["asset_id"]))
     return asset_ids
 
 

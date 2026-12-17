@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "drawrtai"
-version = "0.3.0"
-description = "DrawrtAI v0.3 — FastAPI backend + MySQL accounts + gallery + one serial ComfyUI worker"
+version = "0.3.1"
+description = "DrawrtAI v0.3.1 — FastAPI backend + MySQL accounts + gallery + one serial ComfyUI worker"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

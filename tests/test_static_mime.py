@@ -1,13 +1,15 @@
-"""静态 JS 模块的 MIME 契约（#26）。
+"""静态资源的响应头契约：JS 模块的 MIME（#26）与静态前端的缓存口径（#96）。
 
 为什么单开一个文件：`.js` 的 content-type 由 `Starlette.FileResponse` 调 `mimetypes.guess_type()`
 决定，而 Python **在 Windows 上读注册表**——同一份文件在 Linux/CI 上是 `text/javascript`，
 在某些 Windows 机器上是 `application/javascript`。两者都是合法的 JS MIME（RFC 9239 + 历史遗留），
 所以这不是服务端 bug，而是"测试写死了其中一个值"的可移植性问题。
 
-这里守住两条：
+这里守住三条：
 1. 两种合法值都认——但**只认这两种**，放宽成"任意 content-type"等于放走 `text/plain`；
-2. 用猴子补丁把注册表那一半模拟出来。不模拟的话，这个失败在 Linux/CI 上永远看不见。
+2. 用猴子补丁把注册表那一半模拟出来。不模拟的话，这个失败在 Linux/CI 上永远看不见；
+3. 静态前端（页面 / 模块 / 样式）一律 `Cache-Control: no-cache`（#96）：部署后浏览器不会再
+   拿旧的 `/js/api.js` 配新的 `space.html`——那种半旧模块图会让整页脚本因缺少具名导出而白屏。
 """
 
 from __future__ import annotations
@@ -70,3 +72,31 @@ def test_js_mime_check_accepts_only_the_two_legal_types() -> None:
     for bad in ("text/plain", "application/octet-stream", ""):
         with pytest.raises(AssertionError):
             assert_javascript_content_type(bad)
+
+
+CACHE_REVALIDATED_PATHS = (
+    "/js/api.js",
+    "/js/auth.js",  # 页面 import 的具名导出就在这类模块里
+    "/index.html",
+    "/space.html",
+    "/theme.css",
+    "/",
+)
+
+
+@pytest.mark.parametrize("path", CACHE_REVALIDATED_PATHS)
+def test_static_frontend_revalidates_so_a_deploy_is_never_half_old(
+    client: TestClient, path: str
+) -> None:
+    """#96：静态前端一律 `Cache-Control: no-cache`，发版后不会再出现"HTML 新、JS 旧"。
+
+    现场是 `space.html` 报 `does not provide an export named 'deleteAccount'`：页面是新的、
+    `/js/api.js` 是浏览器缓存的旧版。`no-cache` **不是"不缓存"**——文件没变时仍走 304，
+    可省的流量照省；只是每次用之前回源校验一次，模块图（HTML → JS）不会跨版本混用。
+    """
+
+    response = client.get(path)
+
+    assert response.status_code == 200, path
+    cache_control = response.headers.get("cache-control", "")
+    assert "no-cache" in cache_control, f"{path}: {cache_control!r}"

@@ -33,7 +33,7 @@ class ErrorCode(StrEnum):
     E_FORBIDDEN = "E_FORBIDDEN"
     E_NOT_FOUND = "E_NOT_FOUND"
     E_EMAIL_TAKEN = "E_EMAIL_TAKEN"
-    # ---- v0.3 资产与投稿配额（#69，docs/v0.3-plan.md §3）----
+    # ---- v0.3 资产与投稿配额（#69，docs/plans/v0.3-plan.md §3）----
     E_ASSET_FULL = "E_ASSET_FULL"
     E_SUBMIT_LIMIT = "E_SUBMIT_LIMIT"
 

@@ -178,9 +178,10 @@ class AssetLibrary:
     def _require_room(self, session: Session, owner_id: int) -> None:
         """只数**活跃**资产：移出的不占名额，所以"移出一张再加"永远能成（AC）。
 
-        已知取舍（与 `docs/v0.3-plan.md` §2 的投稿唯一性同一类）：`count()` 与 `insert` 之间没有
-        行锁，单机低并发下两个 PUT 可能同时从 `ASSET_MAX - 1` 通过。v0.3 不做计数约束兜底——
-        多出来的那一张是可解释的、可移出的，比给建表脚本加一个两种方言写法不同的触发器便宜。
+        已知取舍（与 `docs/plans/v0.3-plan.md` §2 的投稿唯一性同一类）：`count()` 与
+        `insert` 之间没有行锁，单机低并发下两个 PUT 可能同时从 `ASSET_MAX - 1` 通过。
+        v0.3 不做计数约束兜底——多出来的那一张是可解释的、可移出的，比给建表脚本加一个
+        两种方言写法不同的触发器便宜。
         """
 
         active = session.scalar(

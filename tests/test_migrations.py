@@ -123,7 +123,7 @@ def _later_column_patches() -> dict[str, set[str]]:
 def test_migrations_are_ordered_and_have_the_planned_first_file() -> None:
     paths = _migration_paths()
     assert paths, "db/migrations/ 下没有任何迁移"
-    # 计划里固定了 001 的文件名（docs/v0.3-plan.md §2），别在实现时改名。
+    # 计划里固定了 001 的文件名（docs/plans/v0.3-plan.md §2），别在实现时改名。
     assert paths[0].name == "001-v0.3-gallery.sql"
     assert [path.name for path in paths] == sorted(path.name for path in paths)
 

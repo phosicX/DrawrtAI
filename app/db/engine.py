@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.db.models import Base
 
-#: 启动校验的"表在"清单；七张表缺一不可（ADR-0006 §1 + docs/v0.3-plan.md §2）。
+#: 启动校验的"表在"清单；七张表缺一不可（ADR-0006 §1 + docs/plans/v0.3-plan.md §2）。
 #: 顺序与 `scripts/gen_schema.py` 的生成顺序一致：被引用的表在前。
 REQUIRED_TABLES: tuple[str, ...] = (
     "app_user",

@@ -234,7 +234,7 @@ v0.1 的产品形态是"无账号、无会话、拿到任务号就能取图"（A
 4. **§7 的消息类型扩一个** `work_review`（通过 / 拒绝 / 下架），并给 `message` 表加 `submission_id` /
    `work_id` 两列（nullable、`ON DELETE SET NULL`）；"只有 frozen / unfrozen 两类"这句话作废。
 5. **§2 的码表 13 → 15**（#69）：新增 `E_ASSET_FULL`（资产配额）与 `E_SUBMIT_LIMIT`（待审 / 已通过
-   投稿上限、被拒 3 次锁定），其余 13 码不变；口径见 `docs/v0.3-plan.md` §3。落点是
+   投稿上限、被拒 3 次锁定），其余 13 码不变；口径见 `docs/plans/v0.3-plan.md` §3。落点是
    `app/core/errors.py`、`docs/api.md` §1 码表与 `tests/test_errors.py` 三处同改，由 #69 落地。
 
 ADR-0007 / ADR-0008 的描述与这五条一致；本条修订的作用是不让这份 ADR 与新 ADR 自相矛盾。

@@ -31,14 +31,14 @@ EXPECTED_HTTP_STATUS: dict[str, int] = {
     "E_FORBIDDEN": 403,
     "E_NOT_FOUND": 404,
     "E_EMAIL_TAKEN": 409,
-    # v0.3（#69，docs/v0.3-plan.md §3）：资产配额与投稿配额
+    # v0.3（#69，docs/plans/v0.3-plan.md §3）：资产配额与投稿配额
     "E_ASSET_FULL": 409,
     "E_SUBMIT_LIMIT": 409,
 }
 
 
 def test_exactly_the_fifteen_codes_exist() -> None:
-    """v0.3：v0.2 十三码 + `E_ASSET_FULL` / `E_SUBMIT_LIMIT`（docs/v0.3-plan.md §3）。"""
+    """v0.3：v0.2 十三码 + `E_ASSET_FULL` / `E_SUBMIT_LIMIT`（docs/plans/v0.3-plan.md §3）。"""
 
     assert sorted(code.value for code in ErrorCode) == sorted(EXPECTED_HTTP_STATUS)
     assert len(ERROR_SPECS) == 15

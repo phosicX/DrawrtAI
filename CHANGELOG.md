@@ -26,7 +26,7 @@ ADR：[`docs/adr/0007-gallery-submission-review.md`](docs/adr/0007-gallery-submi
 ### 新增
 
 - **契约与术语**（#68）：ADR-0007（画廊 / 投稿 / 人工发布审批）、ADR-0008（超分）、GLOSSARY 的 v0.3 术语、
-  `docs/v0.3-plan.md`。
+  `docs/plans/v0.3-plan.md`。
 - **数据与码表地基**（#69）：三张新表 `asset` / `submission` / `work`；`image` 加 `parent_image_id` 与 `kind`；
   `message` 加 `work_review` 类型与 `submission_id` / `work_id` 外键；迁移 `001`；错误码 13 → 15。
 - **样式与导航底座**（#70）：`theme.css` 设计令牌与组件样式、四页共用导航、`docs/frontend-style.md`。

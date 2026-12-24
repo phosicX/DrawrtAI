@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 模型（ADR-0006 §1 / docs/v0.3-plan.md §2）：v0.3 的七张表。
+"""SQLAlchemy 2.0 模型（ADR-0006 §1 / docs/plans/v0.3-plan.md §2）：v0.3 的七张表。
 
 单一来源：`db/schema.sql` 的**生成段**由 `scripts/gen_schema.py` 从本模块生成，CI 断言两者逐字一致
 （`tests/test_db.py`）。运行时应用**永不建表 / 改表**——应用账号只有 DML 权限，缺表就拒绝启动

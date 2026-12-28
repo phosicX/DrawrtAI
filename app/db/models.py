@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 模型（ADR-0006 §1 / docs/plans/v0.3-plan.md §2）：v0.3 的七张表。
+"""SQLAlchemy 2.0 模型（ADR-0006 §1 / docs/plans/v0.3-plan.md §2、v0.4-plan.md §2）：当前九张表。
 
 单一来源：`db/schema.sql` 的**生成段**由 `scripts/gen_schema.py` 从本模块生成，CI 断言两者逐字一致
 （`tests/test_db.py`）。运行时应用**永不建表 / 改表**——应用账号只有 DML 权限，缺表就拒绝启动
@@ -7,6 +7,7 @@
 v0.3（#69）在此加了三张表与两处改列：`asset` / `submission` / `work`；`image.parent_image_id` /
 `image.kind`（超分产物，ADR-0008）；`message.submission_id` / `message.work_id` 与 `work_review`
 消息类型（ADR-0006 §7）。已装 v0.2 的库靠 `db/migrations/001-v0.3-gallery.sql` 升级。
+v0.4（#105）再加 `lexicon_tag` / `lexicon_meta` 两张词库表，迁移是 `005-lexicon.sql`。
 
 时间：库里所有 `DATETIME(6)` 都是 UTC 的 naive datetime，应用通过 `app.core.clock.Clock` 取值。
 MySQL 用 `DATETIME(6)`，SQLite 测试库用 `DATETIME`；MySQL 的
@@ -24,6 +25,7 @@ from typing import Any
 
 from sqlalchemy import (
     CHAR,
+    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -494,6 +496,115 @@ class Message(Base):
         BigIntUnsigned,
         nullable=True,
         comment="审批通过 / 下架后关联的作品；被拒绝的投稿没有作品，为空",
+    )
+
+
+class LexiconTag(Base):
+    """词库词条（#105）：运行时真源；管理员可新增、编辑、软删（ADR-0009 §2 决定 9–11）。
+
+    `id` 是 `en` 派生的稳定 slug，编辑 `en` 不改 id；`en` 在 MySQL 的 utf8mb4_0900_ai_ci
+    排序规则下大小写不敏感唯一。`deleted_at` 非空表示软删，
+    读接口只返回 `deleted_at` 为空的启用词条。
+    `*_by` 指向管理员账号并 `ON DELETE SET NULL`，昵称快照列让账号注销后仍能追溯是谁做的。
+    """
+
+    __tablename__ = "lexicon_tag"
+    __table_args__ = (
+        UniqueConstraint("en", name="uk_lexicon_tag_en"),
+        Index("ix_lexicon_tag_category_deleted", "category", "deleted_at"),
+        CheckConstraint(
+            "category IN ('style', 'artist', 'composition', 'camera', 'lighting', "
+            "'base', 'body', 'pose', 'expression', 'hair', 'face', 'clothing', "
+            "'accessory', 'environment', 'weather', 'props', 'negative', 'extra', 'text')",
+            name="ck_lexicon_tag_category",
+        ),
+        ForeignKeyConstraint(
+            ["created_by"],
+            ["app_user.id"],
+            name="fk_lexicon_tag_created_by",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["updated_by"],
+            ["app_user.id"],
+            name="fk_lexicon_tag_updated_by",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["deleted_by"],
+            ["app_user.id"],
+            name="fk_lexicon_tag_deleted_by",
+            ondelete="SET NULL",
+        ),
+        {"mysql_engine": _MYSQL_ENGINE},
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(255),
+        primary_key=True,
+        comment="en 派生的稳定 slug；冲突加后缀，编辑 en 不改 id",
+    )
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    en: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+        comment="英文写法；MySQL utf8mb4_0900_ai_ci 保证大小写不敏感唯一",
+    )
+    zh: Mapped[str] = mapped_column(String(200), nullable=False)
+    aliases_zh: Mapped[list[str] | None] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="中文检索别名 JSON 数组；只参与检索，不作为可选词条",
+    )
+    created_by: Mapped[int | None] = mapped_column(BigIntUnsigned, nullable=True)
+    created_by_nickname: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        comment="创建者昵称快照；seed 导入记 'seed'",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        Timestamp,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(6)"),
+    )
+    updated_by: Mapped[int | None] = mapped_column(BigIntUnsigned, nullable=True)
+    updated_by_nickname: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        comment="最后修改者昵称快照（软删也算一次修改）",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        Timestamp,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"),
+        onupdate=func.current_timestamp(),
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(Timestamp, nullable=True)
+    deleted_by: Mapped[int | None] = mapped_column(BigIntUnsigned, nullable=True)
+    deleted_by_nickname: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
+
+class LexiconMeta(Base):
+    """词库版本（#105）：单行 `id=1`，管理员每次写入与非空 seed 导入各递增一次。"""
+
+    __tablename__ = "lexicon_meta"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_lexicon_meta_singleton"),
+        {"mysql_engine": _MYSQL_ENGINE},
+    )
+
+    id: Mapped[int] = mapped_column(SmallIntUnsigned, primary_key=True, autoincrement=False)
+    version: Mapped[int] = mapped_column(
+        BigIntUnsigned,
+        nullable=False,
+        server_default=text("0"),
+        comment="每次成功写入（增 / 改 / 软删 / 非空 seed 导入）递增",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        Timestamp,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(6)"),
+        onupdate=func.current_timestamp(),
     )
 
 

@@ -1,4 +1,4 @@
-"""v0.3 迁移脚本（#69 / #73）：结构覆盖、可重复执行、只改结构。
+"""v0.3 / v0.4 迁移脚本（#69 / #73 / #105）：结构覆盖、可重复执行、只改结构。
 
 CI 只有 SQLite（ADR-0006 §1 的取舍），跑不了 MySQL 方言的 DDL；真机执行记录写在票据里。
 所以这里是对 `db/migrations/*.sql` 这些**交付物**的静态契约断言，而不是行为测试：
@@ -120,6 +120,32 @@ def _later_column_patches() -> dict[str, set[str]]:
     return patches
 
 
+def _column_patches_after(owner: Path) -> dict[str, set[str]]:
+    """只取 `owner` 之后追加的补列（005 建表后没有补列，因此结果为空）。"""
+
+    patches: dict[str, set[str]] = {}
+    later = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in _migration_paths()
+        if path.name > owner.name
+    ).replace("''", "'")
+    for table, column in re.findall(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", later):
+        patches.setdefault(table, set()).add(column)
+    return patches
+
+
+def _owner_migration_for_table(table: str) -> Path:
+    """每张新表恰好由一个迁移文件创建；005 的表不能拿去和 001 比。"""
+
+    matches = [
+        path
+        for path in _migration_paths()
+        if f"CREATE TABLE IF NOT EXISTS {table} (" in path.read_text(encoding="utf-8")
+    ]
+    assert len(matches) == 1, f"{table} 的 CREATE TABLE 应在且仅在一个迁移里：{matches}"
+    return matches[0]
+
+
 def test_migrations_are_ordered_and_have_the_planned_first_file() -> None:
     paths = _migration_paths()
     assert paths, "db/migrations/ 下没有任何迁移"
@@ -129,7 +155,7 @@ def test_migrations_are_ordered_and_have_the_planned_first_file() -> None:
 
 
 def test_migration_covers_every_new_table_and_column() -> None:
-    """AC：已装 v0.2 的库能补齐三张新表与 `image` / `message` 的新列。"""
+    """AC：已装 v0.2 的库能补齐所有新增表与 `image` / `message` 的新列。"""
 
     sql = _migration_sql()
 
@@ -175,11 +201,10 @@ def test_later_migrations_add_only_columns_that_exist_in_the_model() -> None:
 
 
 def test_new_tables_match_the_fresh_install_script() -> None:
-    """AC：新装脚本与迁移产出的三张新表逐字相同（否则升级库与新库会不会分叉）。"""
+    """AC：新装脚本与迁移产出的每个新表逐字相同（否则升级库与新库会分叉）。"""
 
     generated = gen_schema.render_section()
     migration = _migration_sql()
-    patches = _later_column_patches()
 
     for table in sorted(set(REQUIRED_TABLES) - V020_TABLES):
         block = re.search(
@@ -189,12 +214,14 @@ def test_new_tables_match_the_fresh_install_script() -> None:
         )
         assert block is not None, f"生成段里没有 {table} 的 CREATE TABLE"
 
-        # 新装段含后补的列；把它剥掉后，剩下的必须与 001 建表时一字不差。
+        # 新装段含后补的列；把它剥掉后，剩下的必须与该表自己的建表迁移一字不差。
+        owner = _owner_migration_for_table(table)
+        owner_sql = owner.read_text(encoding="utf-8")
         base = block.group(0)
-        added = patches.get(table, set())
+        added = _column_patches_after(owner).get(table, set())
         for column in sorted(added):
             base = re.sub(rf"\n  {re.escape(column)} [^\n]*", "", base)
-        assert base in _first_migration_sql(), f"{table} 的初始建表语句与 001 不一致"
+        assert base in owner_sql, f"{table} 的初始建表语句与 {owner.name} 不一致"
         if not added:
             assert block.group(0) in migration, f"{table} 的建表语句与 db/schema.sql 生成段不一致"
 
@@ -225,8 +252,8 @@ def test_migration_is_rerunnable() -> None:
     for path in _migration_paths():
         sql = path.read_text(encoding="utf-8")
         guards = sql.split("SET @sql = IF(")[1:]
-
-        assert guards, f"{path.name} 里没有守卫：重复执行会在第二次 ALTER 时失败"
+        if "ALTER TABLE" in re.sub(r"--[^\n]*", "", sql):
+            assert guards, f"{path.name} 里有 ALTER，却没有 information_schema 守卫"
         for guard in guards:
             assert "information_schema" in guard.split("PREPARE ", 1)[0], guard[:120]
         assert sql.count("PREPARE drawrtai_migration FROM @sql;") == len(guards)

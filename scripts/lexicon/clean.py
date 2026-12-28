@@ -2,39 +2,19 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.models.lexicon import (
+    CATEGORY_WHITELIST,
+    NEGATIVE_CATEGORY,
+    SCHEMA_VERSION,
+    slugify,
+)
 from scripts.lexicon import LexiconError
 from scripts.lexicon.extract import RawTag, ReferenceLexicon
 
-SCHEMA_VERSION = "drawrtai.lexicon/1"
 SOURCE_KIND = "reference-html"
-
-#: 参考文件 19 个分类 id；顺序就是「其余分类」的去重先后顺序。
-CATEGORY_WHITELIST: tuple[str, ...] = (
-    "style",
-    "artist",
-    "composition",
-    "camera",
-    "lighting",
-    "base",
-    "body",
-    "pose",
-    "expression",
-    "hair",
-    "face",
-    "clothing",
-    "accessory",
-    "environment",
-    "weather",
-    "props",
-    "negative",
-    "extra",
-    "text",
-)
-NEGATIVE_CATEGORY = "negative"
 
 
 class TermMatcher(Protocol):
@@ -80,16 +60,6 @@ class CleanResult:
     categories: dict[str, dict[str, int]]
     totals: dict[str, int]
     aliases: dict[str, int]
-
-
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
-
-
-def slugify(en: str) -> str:
-    """`en` → 稳定 slug：小写、非字母数字折叠为 `_`；空串兜底为 `tag`。"""
-
-    slug = _NON_ALNUM.sub("_", en.strip().lower()).strip("_")
-    return slug or "tag"
 
 
 def _validate_categories(reference: ReferenceLexicon) -> None:

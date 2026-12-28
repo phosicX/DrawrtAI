@@ -6,9 +6,15 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.errors import ErrorCode
+from app.models.lexicon import (
+    EN_MAX_CHARS,
+    RAW_INPUT_MAX_CHARS,
+    ZH_MAX_CHARS,
+    LexiconCategory,
+)
 
 #: 消息类型，与库里的 `ck_message_kind` 同值。**值域只在这里定义一次**：
 #: `app/api/serializers.py` 直接导入它，避免"加一个类型要改两处"。
@@ -819,6 +825,80 @@ class OfflineWorkRequest(BaseModel):
         max_length=1000,
         description="强制下架理由：去首尾空白后 1–200 字；作者下架时不用传",
     )
+
+
+class LexiconTagInfo(BaseModel):
+    """一条启用词条（#105）：公开读与管理员写共用同一份字段。"""
+
+    id: str = Field(description="en 派生的稳定 slug；编辑 en 不改 id")
+    category: LexiconCategory = Field(description="19 个白名单分类之一")
+    en: str = Field(description="英文写法")
+    zh: str = Field(description="中文释义")
+    aliases_zh: list[str] = Field(description="中文检索别名；只读，不作为可选词条")
+
+
+class LexiconTagListResponse(BaseModel):
+    """`GET /api/lexicon/tags`：全部启用词条 + 当前词库版本。"""
+
+    version: int = Field(description="词库版本；管理员每次成功写入递增")
+    tags: list[LexiconTagInfo]
+
+
+class LexiconTagCreateRequest(BaseModel):
+    """管理员新增词条：`id` 由服务端从 `en` 派生；别名不开放编辑（ADR-0009 决定 8）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: LexiconCategory = Field(description="19 个白名单分类之一")
+    en: str = Field(
+        min_length=1,
+        max_length=RAW_INPUT_MAX_CHARS,
+        description=f"英文写法；去首尾空白后 1–{EN_MAX_CHARS} 字，大小写不敏感唯一",
+    )
+    zh: str = Field(
+        min_length=1,
+        max_length=RAW_INPUT_MAX_CHARS,
+        description=f"中文释义；去首尾空白后 1–{ZH_MAX_CHARS} 字",
+    )
+
+
+class LexiconTagPatchRequest(BaseModel):
+    """管理员编辑词条：至少一个字段；不能改 id，也不能改中文别名。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: LexiconCategory | None = Field(default=None, description="改分类")
+    en: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=RAW_INPUT_MAX_CHARS,
+        description="改英文写法；id 保持不变",
+    )
+    zh: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=RAW_INPUT_MAX_CHARS,
+        description="改中文释义",
+    )
+
+    @field_validator("category", "en", "zh")
+    @classmethod
+    def _field_not_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("字段不能为 null")
+        return value
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> LexiconTagPatchRequest:
+        if self.category is None and self.en is None and self.zh is None:
+            raise ValueError("至少提供一个要修改的字段")
+        return self
+
+
+class LexiconTagResponse(BaseModel):
+    """管理员新增 / 编辑后的单条词条。"""
+
+    tag: LexiconTagInfo
 
 
 class ModelTypeInfo(BaseModel):

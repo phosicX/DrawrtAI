@@ -1,4 +1,4 @@
-# DrawrtAI API 契约（v0.3 全量）
+# DrawrtAI API 契约（v0.3 全量 + v0.4 词库）
 
 本文件是前后端并行的**唯一契约**。代码里的可执行副本是 `app/models/api.py`（请求/响应模型）
 与 `app/core/errors.py`（错误码）；服务起来后 `GET /docs` 是同一份东西的 OpenAPI 渲染。
@@ -6,14 +6,15 @@
 > 改契约的顺序：先改本文件 → 再改 `app/models/api.py` 与 `app/core/errors.py` → 最后改实现与测试。
 > `tests/test_errors.py` 会守住「本文件的错误码表 == 代码里的枚举」。
 
-- 版本：v0.3.1（§1–§5 全量：§5.1 资产 / §5.2 投稿 / §5.3 作品墙（公开）/ §5.4 审批（管理员）/ §5.5 超分）
+- 版本：v0.3.1（§1–§5 全量：§5.1 资产 / §5.2 投稿 / §5.3 作品墙（公开）/ §5.4 审批（管理员）/ §5.5 超分）；
+  v0.4 词库参见 §6
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
 - 账号与会话：v0.2 起（ADR-0006）。浏览器用 HttpOnly cookie `drawrtai_sid` 保持登录。
   **需要登录的端点**：`POST /api/generate`、队列与任务查询、按 id 取图 / 删图 / 看详情（§3.5 / §3.6 /
 §3.6.2 / §3.6.5）、历史与收藏列表及收藏开关（§3.6.3 / §3.6.4）、§3.9 里除注册 / 登录 / 登出之外的
   账号端点，以及 §3.11 的消息端点。**匿名可用的端点**：`/api/health`、`/api/errors`、`/api/models`、
-  `POST /api/auth/register` / `login` / `logout`，以及静态页（含 `/censored.jpg`）。
+  `GET /api/lexicon/tags`（§6.1）、`POST /api/auth/register` / `login` / `logout`，以及静态页（含 `/censored.jpg`）。
   取图从 v0.2 起只认**属主**：别人的图与不存在的图回同一种 `404`。
 
 ## 1. 通用错误体
@@ -39,7 +40,7 @@
 
 | code | HTTP | 含义 / 触发场景 |
 |---|---|---|
-| `E_BAD_REQUEST` | 400 | 入参校验失败、任务号不存在（别人的任务号也回这个，不区分）；**登录限流时同码返回 429**（见 §3.9） |
+| `E_BAD_REQUEST` | 400 | 入参校验失败、任务号不存在（别人的任务号也回这个，不区分）；**词库管理员写入的空值 / 非法分类 / 重复 / 违禁词命中**同样用本码（§6）；**登录限流时同码返回 429**（见 §3.9） |
 | `E_BLOCKED_TEXT` | 422 | L1 文本闸命中：生成侧输入违规，**任务根本不建**、不进生成阶段（#6）；v0.3 起**投稿的标题 / 描述**命中同一个闸也用本码——不进审批队列、不计投稿次数（ADR-0007 §3，#73 消费） |
 | `E_QUEUE_FULL` | 429 | 队列达到 `QUEUE_MAX`，立刻拒绝（#8） |
 | `E_COMFY_DOWN` | 503 | 连不上 ComfyUI / ComfyUI 5xx / 等待结果超时 / 生成结果落盘失败 / 展示图转码失败 / 生成侧配置或内部错误（ADR-0004） |
@@ -1062,3 +1063,73 @@ ComfyUI 侧留下的东西：
 是否显示「超分 4 倍」；产物、命中图、没有 id 的图都不显示。判据与按钮只有一份实现
 （`static/js/upscale.js` 的 `canUpscale` / `upscaleButton`），资产面板经 #71 的 `galleryActions`
 复用同一份。
+
+## 6. v0.4 词库（#105）
+
+运行时真源是 MySQL 的 `lexicon_tag` / `lexicon_meta`；`GET` 公开，写接口统一走管理员权限。
+词库是只读生成主链路之外的辅助能力（ADR-0009），不新增稳定错误码。
+
+### 6.1 `GET /api/lexicon/tags` — 词库全部启用词条（公开）
+
+游客可读；只返回 `deleted_at IS NULL` 的词条，不分页。`tags` 按 19 个白名单分类的顺序、
+类内按 `id` 升序排列。`version` 是当前词库版本；从未写入过时是 `0`。
+
+```json
+{
+  "version": 1,
+  "tags": [
+    {
+      "id": "synthetic_style",
+      "category": "style",
+      "en": "synthetic style",
+      "zh": "合成风格",
+      "aliases_zh": ["合成风"]
+    }
+  ]
+}
+```
+
+词条字段只有 `id / category / en / zh / aliases_zh`。`aliases_zh` 是中文检索别名的**只读**
+数组（DB 里为 NULL 时返回 `[]`）；v0.4 不通过 API 编辑别名。审计字段留在库里，不进入读响应。
+
+### 6.2 `POST /api/lexicon/tags` — 新增词条（管理员，201）
+
+请求体 `{"category": "style", "en": "synthetic style", "zh": "合成风格"}`；`extra` 字段
+（包括 `id` / `aliases_zh`）一律拒绝。成功返回 `{"tag": {...}}`，字段与 §6.1 的 tag 相同。
+
+- `category` 必须是 19 个白名单分类之一；`en` / `zh` 去首尾空白后必须是 1–200 字。
+- `en` 大小写不敏感唯一（含已软删的行）；重复回 `400 E_BAD_REQUEST`。
+- `en` 或 `zh` 命中 L1 本地规则（内置最小集 + 本机外部词表）→ `400 E_BAD_REQUEST`；
+  词库写入不触发云端复核。
+- `id` 由服务端从 `en` 生成稳定 slug（小写、非字母数字折叠为 `_`，冲突加 `_2`、`_3`…）；
+  客户端不能指定或修改它。编辑 `en` 也不会改已有 `id`。
+- 成功写审计（创建人 / 修改人账号 id + 昵称快照）并把 `version` 加一。
+
+### 6.3 `PATCH /api/lexicon/tags/{id}` — 编辑词条（管理员，200）
+
+请求体可含 `category` / `en` / `zh` 的任意非空子集，至少一个字段；不能带 `null`、`id`、
+`aliases_zh` 或未知字段。成功返回 `{"tag": {...}}`。空对象 / 空值 / 非法分类 / 重复 / 违禁词
+命中回 `400 E_BAD_REQUEST`；不存在或已软删回 `404 E_NOT_FOUND`。`id` 永远不变；成功递增
+`version` 并更新 `updated_by*` / `updated_at`。
+
+### 6.4 `DELETE /api/lexicon/tags/{id}` — 软删词条（管理员，204）
+
+无请求体、无响应体。写 `deleted_at` / `deleted_by` / `deleted_by_nickname`（并记
+`updated_by*` / `updated_at`），递增 `version`，**不物理删行**。软删后 §6.1 不再返回它；
+再 `PATCH` 或 `DELETE` 回 `404 E_NOT_FOUND`；其 `id` 与大小写不敏感 `en` 仍被占用，不再允许
+新建同一 `en`（v0.4 不做回收站 / 恢复）。成功和重复删除都不产生业务日志中的词条原文。
+
+### 6.5 权限、版本、审计与种子
+
+- 游客写 → `401 E_AUTH_REQUIRED`；普通用户 → `403 E_FORBIDDEN`；冻结的管理员 →
+  `403 E_ACCOUNT_FROZEN`（`AdminDep`，ADR-0006 §6）。
+- `version`：管理员每次成功新增 / 编辑 / 软删各加一；`seed` 首次或部分缺失插入成功后加一
+  （整批一次），重复导入没有任何插入时不加。写失败不推进版本。`lexicon_meta` 固定单行 `id=1`。
+- `lexicon_tag` 行留存 `created_by(_nickname) / created_at`、`updated_by(_nickname) / updated_at`、
+  `deleted_at / deleted_by(_nickname)`；三个 `*_by` 是 `app_user.id` 的可空外键
+  （`ON DELETE SET NULL`），昵称快照随行保留。种子行的三个 `*_by` 为 NULL，创建 / 修改昵称快照
+  记 `seed`。
+- 管理员写入日志只记 tag id 与动作（created / updated / deleted）；不记 `en` / `zh` / 别名。
+- 种子导入是一次运维命令（migration 后执行一次即可），**应用启动不会自动 seed**：
+  `python scripts/lexicon/seed.py`；从 `data/lexicon/tags.json` 只插缺失 `id`，不覆盖已有行
+  （含管理员改过或已软删的行），不依赖网络 / GPU / MySQL 测试。

@@ -13,6 +13,7 @@ from app.api import (
     generate,
     health,
     images,
+    lexicon,
     messages,
     models,
     queues,
@@ -26,6 +27,7 @@ router = APIRouter(prefix="/api")
 router.include_router(health.router, tags=["health"])
 router.include_router(errors.router, tags=["contract"])
 router.include_router(models.router, tags=["models"])
+router.include_router(lexicon.router, tags=["lexicon"])
 router.include_router(auth.router, tags=["auth"])
 router.include_router(account.router, tags=["account"])
 router.include_router(admin.router, tags=["admin"])

@@ -108,6 +108,32 @@ def test_generated_section_keeps_the_v030_contract_details() -> None:
     )
 
 
+def test_generated_section_keeps_the_v040_lexicon_contract() -> None:
+    """#105：词条表外键快照 / 白名单 CHECK / 大小写不敏感唯一索引与版本单行约束。"""
+
+    generated = gen_schema.render_section()
+
+    assert "CREATE TABLE IF NOT EXISTS lexicon_tag (" in generated
+    assert "aliases_zh JSON" in generated
+    assert "CONSTRAINT uk_lexicon_tag_en UNIQUE (en)" in generated
+    assert "CONSTRAINT ck_lexicon_tag_category CHECK (category IN (" in generated
+    assert (
+        "CONSTRAINT fk_lexicon_tag_created_by FOREIGN KEY (created_by) "
+        "REFERENCES app_user (id) ON DELETE SET NULL" in generated
+    )
+    assert (
+        "CONSTRAINT fk_lexicon_tag_updated_by FOREIGN KEY (updated_by) "
+        "REFERENCES app_user (id) ON DELETE SET NULL" in generated
+    )
+    assert (
+        "CONSTRAINT fk_lexicon_tag_deleted_by FOREIGN KEY (deleted_by) "
+        "REFERENCES app_user (id) ON DELETE SET NULL" in generated
+    )
+    assert "KEY ix_lexicon_tag_category_deleted (category, deleted_at)" in generated
+    assert "CREATE TABLE IF NOT EXISTS lexicon_meta (" in generated
+    assert "CONSTRAINT ck_lexicon_meta_singleton CHECK (id = 1)" in generated
+
+
 def test_hidden_prompt_works_allow_null_prompts_structurally() -> None:
     """AC：勾选隐藏提示词的作品，正负提示词列在**结构上**可空（ADR-0007 §6）。"""
 
@@ -160,13 +186,13 @@ def test_manual_and_generated_sections_are_both_present() -> None:
     assert document.index(gen_schema.BEGIN_MARKER) < document.index(gen_schema.END_MARKER)
 
 
-def test_models_cover_exactly_the_seven_tables() -> None:
+def test_models_cover_exactly_the_required_tables() -> None:
     assert {table.name for table in Base.metadata.tables.values()} == set(REQUIRED_TABLES)
     assert {table.name for table in Base.metadata.sorted_tables} == set(REQUIRED_TABLES)
 
 
 def test_new_tables_refuse_startup_when_absent(settings: Settings) -> None:
-    """AC：启动校验清单包含三张新表，缺表时按既有方式拒绝启动。"""
+    """AC：启动校验清单包含 v0.4 新表，缺表时按既有方式拒绝启动。"""
 
     engine = build_engine(settings)
     try:
@@ -174,6 +200,8 @@ def test_new_tables_refuse_startup_when_absent(settings: Settings) -> None:
             connection.execute(text("DROP TABLE work"))
             connection.execute(text("DROP TABLE submission"))
             connection.execute(text("DROP TABLE asset"))
+            connection.execute(text("DROP TABLE lexicon_tag"))
+            connection.execute(text("DROP TABLE lexicon_meta"))
     finally:
         engine.dispose()
 
@@ -184,6 +212,8 @@ def test_new_tables_refuse_startup_when_absent(settings: Settings) -> None:
     assert "asset" in message
     assert "submission" in message
     assert "work" in message
+    assert "lexicon_tag" in message
+    assert "lexicon_meta" in message
     assert "db/schema.sql" in message
     assert "拒绝启动" in message
 

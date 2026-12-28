@@ -1,0 +1,156 @@
+{
+  "schema_version": "drawrtai.lexicon/1",
+  "categories": {
+    "style": {
+      "extracted": 79,
+      "malformed": 0,
+      "blocked": 3,
+      "duplicate": 5,
+      "kept": 71
+    },
+    "artist": {
+      "extracted": 106,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 0,
+      "kept": 106
+    },
+    "composition": {
+      "extracted": 73,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 2,
+      "kept": 71
+    },
+    "camera": {
+      "extracted": 49,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 3,
+      "kept": 46
+    },
+    "lighting": {
+      "extracted": 78,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 3,
+      "kept": 75
+    },
+    "base": {
+      "extracted": 60,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 1,
+      "kept": 59
+    },
+    "body": {
+      "extracted": 60,
+      "malformed": 0,
+      "blocked": 7,
+      "duplicate": 3,
+      "kept": 50
+    },
+    "pose": {
+      "extracted": 131,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 2,
+      "kept": 129
+    },
+    "expression": {
+      "extracted": 111,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 0,
+      "kept": 111
+    },
+    "hair": {
+      "extracted": 123,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 0,
+      "kept": 123
+    },
+    "face": {
+      "extracted": 104,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 0,
+      "kept": 104
+    },
+    "clothing": {
+      "extracted": 186,
+      "malformed": 0,
+      "blocked": 10,
+      "duplicate": 4,
+      "kept": 172
+    },
+    "accessory": {
+      "extracted": 95,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 27,
+      "kept": 68
+    },
+    "environment": {
+      "extracted": 149,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 8,
+      "kept": 141
+    },
+    "weather": {
+      "extracted": 66,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 8,
+      "kept": 58
+    },
+    "props": {
+      "extracted": 167,
+      "malformed": 0,
+      "blocked": 0,
+      "duplicate": 1,
+      "kept": 166
+    },
+    "negative": {
+      "extracted": 134,
+      "malformed": 0,
+      "blocked": 7,
+      "duplicate": 0,
+      "kept": 127
+    },
+    "extra": {
+      "extracted": 59,
+      "malformed": 0,
+      "blocked": 1,
+      "duplicate": 0,
+      "kept": 58
+    },
+    "text": {
+      "extracted": 130,
+      "malformed": 0,
+      "blocked": 3,
+      "duplicate": 0,
+      "kept": 127
+    }
+  },
+  "totals": {
+    "extracted": 1960,
+    "malformed": 0,
+    "blocked": 31,
+    "duplicate": 67,
+    "kept": 1862
+  },
+  "aliases": {
+    "extra_zh": 354,
+    "synonyms": 28,
+    "malformed_extra_zh": 0,
+    "malformed_synonyms": 0,
+    "matched": 302,
+    "unmatched": 80,
+    "blocked": 1,
+    "duplicate": 168,
+    "attached": 133
+  }
+}

@@ -279,7 +279,7 @@ app/
   main.py          FastAPI 入口
   api/             路由（thin）
   core/            config, errors, logging, clock（可注入时钟）
-  services/        accounts / admin / artifacts / assets / comfy / images / llm / messages /
+  services/        accounts / admin / artifacts / assets / comfy / images / lexicon / llm / messages /
                    model_catalogue / prompt / publication / queue / review / runtime / submissions /
                    text_gate / warmup / works / workflow
   models/          pydantic schema
@@ -290,7 +290,8 @@ static/            无构建链前端：home.html（首页入口壳，`/`）+ in
                    （由 FastAPI 挂载在 /）
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /
-                   gen_schema.py / init_dev_db.py / reset_dev_data.py / create_admin.py（v0.2）
+                   gen_schema.py / init_dev_db.py / reset_dev_data.py / create_admin.py（v0.2） /
+                   lexicon/seed.py（v0.4）
 docs/              agents/, adr/, api.md
 db/                schema.sql（建库建表，人工执行）+ migrations/NNN-*.sql（ADR-0006）
 ```

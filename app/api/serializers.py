@@ -11,6 +11,7 @@ from app.models.api import (
     ImageCardInfo,
     ImageDetailInfo,
     ImageInfo,
+    LexiconTagInfo,
     MessageInfo,
     MessageKind,
     ReviewSubmissionInfo,
@@ -23,10 +24,12 @@ from app.models.api import (
     WorkDetailInfo,
     WorkInfo,
 )
+from app.models.lexicon import LexiconCategory
 from app.services.accounts import Account
 from app.services.admin import AdminUser
 from app.services.assets import AssetItem
 from app.services.images import ImageDetail, ImageSummary
+from app.services.lexicon import LexiconTagItem
 from app.services.messages import MessageItem
 from app.services.prompt import RewrittenPrompts
 from app.services.publication import ReviewSubmission
@@ -304,6 +307,18 @@ def admin_user_info(user: AdminUser) -> AdminUserInfo:
         frozen_at=user.frozen_at,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
+    )
+
+
+def lexicon_tag_info(item: LexiconTagItem) -> LexiconTagInfo:
+    """词条 → 对外字段；分类受库里的 CHECK 与写入校验双重约束，cast 只喂类型检查器。"""
+
+    return LexiconTagInfo(
+        id=item.id,
+        category=cast(LexiconCategory, item.category),
+        en=item.en,
+        zh=item.zh,
+        aliases_zh=item.aliases_zh,
     )
 
 

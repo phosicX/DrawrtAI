@@ -65,10 +65,11 @@ Copy-Item .env.example .env
 ## 起服务
 
 v0.2 起后端需要数据库（ADR-0006）：先由运维以 root 执行一次 `db/schema.sql`（建库、建应用账号、
-七张表），再在 `.env` 填 `DATABASE_URL`（模板与格式见 [`.env.example`](.env.example)）。
+九张表），再在 `.env` 填 `DATABASE_URL`（模板与格式见 [`.env.example`](.env.example)）。
 已装旧版的库不用重建：按文件名顺序依次执行 `db/migrations/` 下的脚本（都可重复执行，已跑过的会走空操作）。
 v0.3 有四个：`001-v0.3-gallery.sql`（三张新表，`image` / `message` 各加两列）、`002-submission-text-degraded.sql`（投稿文本降级标记）、
 `003-work-reviewer-snapshot.sql`（审批人昵称快照）、`004-work-offline-actor.sql`（下架人昵称快照）。
+v0.4 新增 `005-lexicon.sql`（词库 `lexicon_tag` / `lexicon_meta` 两张表）。
 应用账号只有 DML 权限，**应用永不建表**：`DATABASE_URL` 缺失 / 连不上 / 缺表时服务会打印原因并
 拒绝启动，不会出现"页面能开、但每个动作都 500"的半可用状态。
 
@@ -89,6 +90,12 @@ v0.3 有四个：`001-v0.3-gallery.sql`（三张新表，`image` / `message` 各
 
 已有邮箱会被拒绝，不会把普通用户静默提权。管理员在文生图页登录后直接进入 `/admin.html`：
 能看用户列表、按原因冻结/解冻；**看不到**用户的图片与提示词。
+
+词库迁移后导入种子（幂等，只插缺失 id，不覆盖管理员改过的行；应用启动不会自动 seed）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\lexicon\seed.py
+```
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
@@ -161,7 +168,7 @@ document 真跑这些模块，断言产出的 `<img src>` 与状态文案——�
 app/
   main.py            FastAPI 入口（应用工厂 create_app）
   api/               thin 路由：health / errors / auth / account / messages / generate / tasks /
-                     images / assets / submissions / queue
+                     images / assets / submissions / queue / lexicon（v0.4）
   core/              config（只读环境变量）、errors（十五码单一来源，v0.3）、logging（只记指纹）、
                      clock（可注入时钟，naive UTC）
   models/            pydantic 请求/响应模型
@@ -175,6 +182,7 @@ app/
                      works（作品墙公开列表与作品自己的副本，v0.3）、
                      accounts（注册/登录/会话，v0.2）、
                      messages（冻结 / 解冻通知与未读，v0.2）、
+                     lexicon（词库表 / 版本 / 管理员 CRUD / seed 导入，v0.4）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
 static/              无构建链前端：home.html（首页入口壳，`/`）、index.html（文生图，提交 → 轮询 → 看图）、
@@ -193,6 +201,7 @@ scripts/
   init_dev_db.py     造一份本地 SQLite 开发库，让没有 MySQL 的机器也能起服务（v0.2）
   reset_dev_data.py  清空开发库的图片 / 消息 / 会话，默认保留账号、默认 dry-run（v0.2）
   create_admin.py    建管理员账号（v0.2）
+  lexicon/           词库种子抽取 / 清洗（#104）与幂等导入 seed.py（#105）
   verify/            四个 ComfyUI-Nudenet 验证脚本
 assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）
 docs/                api.md / moderation.md / adr/ / agents/ / model.yaml / PRD

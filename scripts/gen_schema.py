@@ -33,6 +33,8 @@ from app.db.models import (  # noqa: E402
     Asset,
     Base,
     Image,
+    LexiconMeta,
+    LexiconTag,
     Message,
     Submission,
     UserSession,
@@ -54,6 +56,8 @@ TABLE_ORDER: tuple[type[Base], ...] = (
     Submission,
     Work,
     Message,
+    LexiconTag,
+    LexiconMeta,
 )
 
 _INDENT = "  "

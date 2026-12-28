@@ -2,7 +2,7 @@
 --
 -- 谁执行：本项目由 phosicX 以 root 执行（可重复执行，但见下面的"升级旧库"）。
 --          执行时带上 `--default-character-set=utf8mb4`（COMMENT 里有中文）。
--- 谁不执行：应用。应用账号只有 DML 权限；启动时只校验"连得上 + 七张表在 + 结构与模型一致"，
+-- 谁不执行：应用。应用账号只有 DML 权限；启动时只校验"连得上 + 九张表在 + 结构与模型一致"，
 --          缺表 / 缺列 / 缺索引都拒绝启动。详见 docs/adr/0006-accounts-and-mysql.md。
 --
 -- 时间：所有 DATETIME(6) 均为 UTC。应用连接后执行 SET time_zone = '+00:00'，
@@ -10,13 +10,14 @@
 --
 -- 本文件代表"最新一次全新安装"（ADR-0006 §1），分两段：
 --   手工段（本段到起始标记）：建库、应用账号、授权、USE、运维注释——人工维护；
---   生成段（两个标记之间）：七张 CREATE TABLE，由 scripts/gen_schema.py 从 SQLAlchemy 模型生成。
+--   生成段（两个标记之间）：九张 CREATE TABLE，由 scripts/gen_schema.py 从 SQLAlchemy 模型生成。
 --   改表先改 app/db/models.py，再跑生成器；不要手改生成段（CI 会逐字比对并变红）。
 --
 -- 升级旧库：本文件可以重复执行，但 `CREATE TABLE IF NOT EXISTS` **不会**给已存在的表补列 / 补索引。
 --   * v0.2 开发期（库内无业务数据）：DROP DATABASE drawrtai; 后重跑本文件；
 --   * v0.2 发布后：变更新增 db/migrations/NNN-*.sql，再重生成生成段（新装拿最新，已装跑 migration）。
 --     v0.3 的升级是 db/migrations/001-v0.3-gallery.sql（可重复执行：先查 information_schema 再改）。
+--     v0.4 的升级是 db/migrations/005-lexicon.sql（词库两张新表；可重复执行）。
 --   启动校验会对照模型检查列 / 索引，旧库结构不全会明确拒绝启动。
 
 CREATE DATABASE IF NOT EXISTS drawrtai
@@ -224,5 +225,44 @@ CREATE TABLE IF NOT EXISTS message (
   CONSTRAINT fk_message_work FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL,
   KEY ix_message_user_created (user_id, created_at),
   KEY ix_message_user_read (user_id, read_at)
+) ENGINE=InnoDB;
+
+-- 词库词条（#105）：运行时真源；管理员可新增、编辑、软删（ADR-0009 §2 决定 9–11）。
+--
+-- `id` 是 `en` 派生的稳定 slug，编辑 `en` 不改 id；`en` 在 MySQL 的 utf8mb4_0900_ai_ci
+-- 排序规则下大小写不敏感唯一。`deleted_at` 非空表示软删，
+-- 读接口只返回 `deleted_at` 为空的启用词条。
+-- `*_by` 指向管理员账号并 `ON DELETE SET NULL`，昵称快照列让账号注销后仍能追溯是谁做的。
+CREATE TABLE IF NOT EXISTS lexicon_tag (
+  id VARCHAR(255) NOT NULL COMMENT 'en 派生的稳定 slug；冲突加后缀，编辑 en 不改 id',
+  category VARCHAR(32) NOT NULL,
+  en VARCHAR(200) NOT NULL COMMENT '英文写法；MySQL utf8mb4_0900_ai_ci 保证大小写不敏感唯一',
+  zh VARCHAR(200) NOT NULL,
+  aliases_zh JSON COMMENT '中文检索别名 JSON 数组；只参与检索，不作为可选词条',
+  created_by BIGINT UNSIGNED,
+  created_by_nickname VARCHAR(50) NOT NULL COMMENT '创建者昵称快照；seed 导入记 ''seed''',
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  updated_by BIGINT UNSIGNED,
+  updated_by_nickname VARCHAR(50) NOT NULL COMMENT '最后修改者昵称快照（软删也算一次修改）',
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  deleted_at DATETIME(6),
+  deleted_by BIGINT UNSIGNED,
+  deleted_by_nickname VARCHAR(50),
+  PRIMARY KEY (id),
+  CONSTRAINT uk_lexicon_tag_en UNIQUE (en),
+  CONSTRAINT ck_lexicon_tag_category CHECK (category IN ('style', 'artist', 'composition', 'camera', 'lighting', 'base', 'body', 'pose', 'expression', 'hair', 'face', 'clothing', 'accessory', 'environment', 'weather', 'props', 'negative', 'extra', 'text')),
+  CONSTRAINT fk_lexicon_tag_created_by FOREIGN KEY (created_by) REFERENCES app_user (id) ON DELETE SET NULL,
+  CONSTRAINT fk_lexicon_tag_updated_by FOREIGN KEY (updated_by) REFERENCES app_user (id) ON DELETE SET NULL,
+  CONSTRAINT fk_lexicon_tag_deleted_by FOREIGN KEY (deleted_by) REFERENCES app_user (id) ON DELETE SET NULL,
+  KEY ix_lexicon_tag_category_deleted (category, deleted_at)
+) ENGINE=InnoDB;
+
+-- 词库版本（#105）：单行 `id=1`，管理员每次写入与非空 seed 导入各递增一次。
+CREATE TABLE IF NOT EXISTS lexicon_meta (
+  id SMALLINT UNSIGNED NOT NULL,
+  version BIGINT UNSIGNED NOT NULL COMMENT '每次成功写入（增 / 改 / 软删 / 非空 seed 导入）递增' DEFAULT 0,
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (id),
+  CONSTRAINT ck_lexicon_meta_singleton CHECK (id = 1)
 ) ENGINE=InnoDB;
 -- <<< generated <<<

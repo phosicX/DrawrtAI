@@ -1,4 +1,4 @@
-﻿"""L1 文本闸：本地规则集 + 云端纯文本复核（ADR-0002 决定 2/7 与 2026-12-07 修订）。
+"""L1 文本闸：本地规则集 + 云端纯文本复核（ADR-0002 决定 2/7 与 2026-12-07 修订）。
 
 两条铁律：
 
@@ -269,6 +269,14 @@ class TextGate:
         if verdict is None:
             return GateDecision(blocked=False)
         return GateDecision(blocked=True, categories=(verdict,), rules=(CLOUD_RULE_ID,))
+
+    def locally_blocked(self, text: str) -> bool:
+        """只跑本地规则（builtin + 外部词表），不触发云端复核。
+
+        词库管理写入只关心本地硬下限；不能因为云端 reviewer 已配置就多发一次网络调用。
+        """
+
+        return bool(self._scan(text))
 
     def describe(self) -> GateInfo:
         return GateInfo(

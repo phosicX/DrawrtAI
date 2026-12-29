@@ -27,6 +27,8 @@ DEFAULT_LLM_BASE_URL = "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode
 DEFAULT_REVIEW_MODEL = "deepseek-v4.1-flash"
 # 提示词改写用的默认模型（docs/API.yaml 的 drawrtAI_prompt）：只写文字，不碰图片。
 DEFAULT_PROMPT_MODEL = "deepseek-v4.1-flash"
+# RAG 检索用的默认 embedding 模型（#106，ADR-0009 §4 决定 22）。
+DEFAULT_EMBEDDING_MODEL = "text-embedding-v4"
 
 
 def _env_int(source: Mapping[str, str], name: str, default: int) -> int:
@@ -53,6 +55,21 @@ def _env_float(source: Mapping[str, str], name: str, default: float) -> float:
     if value <= 0:
         raise ValueError(f"环境变量 {name} 必须是正数，实际是 {value}")
     return value
+
+
+def _env_bool(source: Mapping[str, str], name: str, default: bool) -> bool:
+    """布尔配置：只认 1/true/yes/on 与 0/false/no/off，其它值启动即报错（#106）。"""
+
+    raw = (source.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(
+        f"环境变量 {name} 必须是布尔值（1/true/yes/on 或 0/false/no/off），实际是 {raw!r}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +126,32 @@ class Settings:
     prompt_key: str | None = None  # 空 = 普通模式无法改写（不是"退回原文"）
     prompt_model: str = DEFAULT_PROMPT_MODEL
     prompt_timeout_s: float = 15.0
+    # ---- v0.4 RAG 检索（#106，ADR-0009 §4 决定 17、21–23）----
+    # embedding 不可用（key 为空 / 超时 / 接口失败）只让检索退化为纯关键词，不阻塞生成。
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL
+    # 空 = 不可用；有效值见 effective_embedding_key()（回退 `DRAWRTAI_PROMPT_KEY`）。
+    embedding_key: str | None = None
+    # None = 未设；有效值见 effective_embedding_base_url()（回退 `DRAWRTAI_LLM_BASE_URL`）。
+    embedding_base_url: str | None = None
+    embedding_timeout_s: float = 10.0
+    rag_enabled: bool = True
+    # None = 未设；有效值见 effective_lancedb_path()（回退到仓库 var/lancedb）。
+    lancedb_path: Path | None = None
+
+    def effective_embedding_key(self) -> str | None:
+        """embedding key：显式值优先，否则回退提示词改写的 key。"""
+
+        return self.embedding_key or self.prompt_key
+
+    def effective_embedding_base_url(self) -> str:
+        """embedding base URL：显式值优先，否则回退 LLM base URL。"""
+
+        return self.embedding_base_url or self.llm_base_url or DEFAULT_LLM_BASE_URL
+
+    def effective_lancedb_path(self) -> Path:
+        """LanceDB 派生缓存目录：显式值优先，否则就是仓库 `var/lancedb`。"""
+
+        return self.lancedb_path or DEFAULT_DATA_DIR / "lancedb"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -129,6 +172,15 @@ class Settings:
         blocklist = (source.get("DRAWRTAI_MODERATION_BLOCKLIST") or "").strip()
         review_model = (source.get("DRAWRTAI_REVIEW_MODEL") or "").strip()
         prompt_model = (source.get("DRAWRTAI_PROMPT_MODEL") or "").strip()
+        prompt_key = (source.get("DRAWRTAI_PROMPT_KEY") or "").strip() or None
+        embedding_model = (source.get("DRAWRTAI_EMBEDDING_MODEL") or "").strip()
+        embedding_key = (source.get("DRAWRTAI_EMBEDDING_KEY") or "").strip() or None
+        embedding_base_url = (
+            (source.get("DRAWRTAI_EMBEDDING_BASE_URL") or "").strip().rstrip("/")
+            or None
+        )
+        lancedb = (source.get("DRAWRTAI_LANCEDB_PATH") or "").strip()
+        data_dir_path = Path(data_dir) if data_dir else DEFAULT_DATA_DIR
         return cls(
             comfy_base_url=base_url,
             database_url=database_url,
@@ -142,7 +194,7 @@ class Settings:
             submit_approved_max=_env_int(source, "SUBMIT_APPROVED_MAX", 20),
             submit_attempt_max=_env_int(source, "SUBMIT_ATTEMPT_MAX", 10),
             submit_history_max=_env_int(source, "SUBMIT_HISTORY_MAX", 20),
-            data_dir=Path(data_dir) if data_dir else DEFAULT_DATA_DIR,
+            data_dir=data_dir_path,
             workflow_dir=DEFAULT_WORKFLOW_DIR,
             model_manifest_path=Path(manifest) if manifest else DEFAULT_MODEL_MANIFEST,
             comfy_output_dir=Path(comfy_output_dir) if comfy_output_dir else None,
@@ -151,7 +203,15 @@ class Settings:
             review_model=review_model or DEFAULT_REVIEW_MODEL,
             review_timeout_s=_env_float(source, "DRAWRTAI_REVIEW_TIMEOUT_S", 5.0),
             moderation_blocklist_path=Path(blocklist) if blocklist else None,
-            prompt_key=(source.get("DRAWRTAI_PROMPT_KEY") or "").strip() or None,
+            prompt_key=prompt_key,
             prompt_model=prompt_model or DEFAULT_PROMPT_MODEL,
             prompt_timeout_s=_env_float(source, "DRAWRTAI_PROMPT_TIMEOUT_S", 15.0),
+            embedding_model=embedding_model or DEFAULT_EMBEDDING_MODEL,
+            embedding_key=embedding_key,
+            embedding_base_url=embedding_base_url,
+            embedding_timeout_s=_env_float(
+                source, "DRAWRTAI_EMBEDDING_TIMEOUT_S", 10.0
+            ),
+            rag_enabled=_env_bool(source, "DRAWRTAI_RAG_ENABLED", True),
+            lancedb_path=Path(lancedb) if lancedb else None,
         )

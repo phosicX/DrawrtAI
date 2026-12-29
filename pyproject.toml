@@ -23,6 +23,11 @@ dependencies = [
     "cryptography>=42",
     # v0.2 密码哈希（ADR-0006 §2）：bcrypt cost 12，测试注入 4。
     "bcrypt>=4.1",
+    # v0.4 RAG 检索（#106，ADR-0009 §4 决定 20、23）：版本由依赖 spike #103 实测定下；
+    # 不装 `langchain` 元包（避免 langgraph/langsmith 之外的无关依赖）。
+    "lancedb==0.42.1",
+    "langchain-core==1.9.7",
+    "langchain-lancedb==0.1.0",
 ]
 
 [project.optional-dependencies]

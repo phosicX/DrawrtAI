@@ -65,3 +65,16 @@
 - 新增/修改真实词条走管理员接口（#105），不要手改 `data/lexicon/tags.json`。
 - `artist` 类按 19 类白名单保留真实艺术家名；AGENTS §6 的「拦截真人姓名类提示词」目前是
   `docs/moderation.md` 记录的已知缺口，需在 #108 导入文生图前决定归属。本脚本不自行改分类口径。
+
+## 重建向量索引（#106）
+
+`var/lancedb/` 是派生缓存（gitignored）。主应用启动时会校验索引元数据，
+管理员写入后由主应用后台增量同步；也可以手动全量重建：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\lexicon\build_index.py
+```
+
+需要 `.env` 里的 `DRAWRTAI_EMBEDDING_KEY`（未设回退 `DRAWRTAI_PROMPT_KEY`）。
+删掉 `var/lancedb/` 后重跑即可；脚本与主应用日志只记条数 / 版本 / 维度 / 耗时，
+不记 query 原文与词条全文。

@@ -12,19 +12,26 @@ from typing import Any
 
 import httpx
 
-# 失败原因码：只用于日志与降级判断，不含任何用户文本。
-REASON_TIMEOUT = "timeout"
-REASON_UNREACHABLE = "unreachable"
-REASON_HTTP_ERROR = "http_error"
-REASON_BAD_RESPONSE = "bad_response"
-# 平台自己判定这次请求的文本违规（千问 MaaS 的 `400 data_inspection_failed`）。
-# 它不是"不可用"：平台已经替我们判过了，调用方必须按违规处理，绝不能降级放行。
-REASON_REJECTED = "rejected"
-# key 失效 / 无权限。同样是配置问题，不是"云端暂时挂了"。
-REASON_AUTH = "auth_error"
+from app.services.cloud_http import (
+    REASON_AUTH,
+    REASON_BAD_RESPONSE,
+    REASON_HTTP_ERROR,
+    REASON_REJECTED,
+    REASON_TIMEOUT,
+    REASON_UNREACHABLE,
+    classify_http_failure,
+)
 
-# 平台审核拦截的错误码（云端对所有请求都做审核，见 ADR-0002 背景）。
-INSPECTION_FAILED_CODE = "data_inspection_failed"
+__all__ = [
+    "ChatClient",
+    "LlmUnavailable",
+    "REASON_AUTH",
+    "REASON_BAD_RESPONSE",
+    "REASON_HTTP_ERROR",
+    "REASON_REJECTED",
+    "REASON_TIMEOUT",
+    "REASON_UNREACHABLE",
+]
 
 
 class LlmUnavailable(Exception):
@@ -91,31 +98,8 @@ class ChatClient:
 def _http_failure(response: httpx.Response) -> LlmUnavailable:
     """把非 200 折成原因码。平台审核拦截与 key 失效各有各的码，不能都算"不可达"。"""
 
-    code = _error_code(response)
-    detail = f"HTTP {response.status_code}" + (f" {code}" if code else "")
-    if code == INSPECTION_FAILED_CODE:
-        # 平台已经判定文本违规：没有任何"合规判定"可拿，按拦截走。
-        return LlmUnavailable(REASON_REJECTED, detail)
-    if response.status_code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
-        # 401/403 是配置问题；降级放行会让 key 失效变成永久静默降级，所以单独一个码。
-        return LlmUnavailable(REASON_AUTH, detail)
-    return LlmUnavailable(REASON_HTTP_ERROR, detail)
-
-
-def _error_code(response: httpx.Response) -> str | None:
-    """从错误体里取平台错误码（形状 `{"code": ...}` 或 `{"error": {"code": ...}}`）。"""
-
-    try:
-        body: Any = response.json()
-    except (json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(body, dict):
-        return None
-    error = body.get("error")
-    if isinstance(error, dict) and isinstance(error.get("code"), str):
-        return error["code"]
-    candidate = body.get("code")
-    return candidate if isinstance(candidate, str) else None
+    reason, detail = classify_http_failure(response)
+    return LlmUnavailable(reason, detail)
 
 
 def _assistant_text(response: httpx.Response) -> str:

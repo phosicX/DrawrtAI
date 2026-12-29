@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,6 +18,27 @@ from tests.fake_llm import FakeLlmServer
 from tests.helpers import make_client, sqlite_database_url
 
 WORKFLOW_DIR = REPO_ROOT / "assets" / "workflow"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _bypass_system_proxy_for_loopback() -> Iterator[None]:
+    """测试里的假服务都在回环地址；系统代理不能截走它们（#106 实测偶发 502）。"""
+
+    names = ("NO_PROXY", "no_proxy")
+    saved = {name: os.environ.get(name) for name in names}
+    loopback = ("127.0.0.1", "localhost", "::1")
+    for name in names:
+        existing = os.environ.get(name) or ""
+        parts = [part.strip() for part in existing.split(",") if part.strip()]
+        os.environ[name] = ",".join(dict.fromkeys([*parts, *loopback]))
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 @pytest.fixture
@@ -53,6 +75,8 @@ def settings(
         session_cleanup_interval_s=3600.0,
         # 图片清理跑不跑由用例显式调用 purge_expired() 决定，别让后台线程插进来。
         image_cleanup_interval_s=3600.0,
+        # 旧用例不关心 RAG；检索层测试显式打开（并指向假 embedding / 临时 LanceDB）。
+        rag_enabled=False,
     )
     # 应用本身不建表（应用账号没有 DDL 权限）；测试里模拟"运维已经跑过 db/schema.sql"。
     # 放在 settings 里而不是 client 里：不少用例直接用 create_app(settings) 起应用，

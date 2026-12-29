@@ -21,6 +21,7 @@ from app.services.model_catalogue import ManifestError, load_catalogue
 from app.services.prompt import build_rewriter
 from app.services.publication import PublicationReview
 from app.services.queue import TaskService
+from app.services.rag_factory import build_retrieval_service
 from app.services.submissions import SubmissionService
 from app.services.text_gate import BlocklistError, TextReviewer, build_text_gate
 from app.services.workflow import (
@@ -97,6 +98,9 @@ class Runtime:
         self.admin = AdminDirectory(self.db, settings.clock)
         # v0.4 词库（#105）：运行时真源与管理员 CRUD；公开读走同一个服务。
         self.lexicon = LexiconService(self.db, settings.clock, self.text_gate)
+        # v0.4 检索层（#106）：embedding + LanceDB 索引；故障只退关键词，不阻塞生成。
+        self.retrieval = build_retrieval_service(self.lexicon, settings)
+        self.lexicon.bind_index_listener(self.retrieval)
         # v0.2 消息（#53，ADR-0006 §7）：读冻结 / 解冻通知、未读数、打开即全部标已读。
         self.messages = Messages(self.db, settings.clock)
         self.tasks = TaskService(
@@ -118,11 +122,14 @@ class Runtime:
         # 图片清理线程第一件事是清无主文件：必须在 worker 开始写文件之前跑完。
         self.image_library.start()
         self.accounts.start()
+        # 检索索引的启动校验在这里排后台重建，不阻塞启动（#106）。
+        self.retrieval.start()
         self._validate_workflow_templates()
         self.tasks.start()
 
     def stop(self) -> None:
         self.tasks.stop()
+        self.retrieval.stop()
         self.image_library.stop()
         self.accounts.stop()
         self.db.stop()

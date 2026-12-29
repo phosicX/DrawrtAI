@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -68,6 +69,20 @@ class LexiconList:
     version: int
 
 
+class LexiconReader(Protocol):
+    """只读词库目录（检索 / MCP 只需要这一个方法）。"""
+
+    def list_tags(self) -> LexiconList: ...
+
+
+class LexiconIndexListener(Protocol):
+    """管理员写入后的索引增量通知；实现方必须非阻塞且不抛异常给写入方。"""
+
+    def schedule_upsert(self, tag_id: str) -> None: ...
+
+    def schedule_delete(self, tag_id: str) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class SeedImportResult:
     """一次 seed 导入的计数；重复执行时 `inserted=0` 且版本不变。"""
@@ -95,6 +110,33 @@ def _to_item(row: LexiconTagRow) -> LexiconTagItem:
         zh=row.zh,
         aliases_zh=[str(alias) for alias in aliases],
     )
+
+
+def load_lexicon_list(db: Database) -> LexiconList:
+    """读全部启用词条与词库版本；检索、MCP 与公开列表共用这一份排序口径。"""
+
+    with db.session_factory() as session:
+        rows = list(
+            session.scalars(
+                select(LexiconTagRow).where(LexiconTagRow.deleted_at.is_(None))
+            ).all()
+        )
+        meta = session.get(LexiconMeta, 1)
+        version = int(meta.version) if meta is not None else 0
+    rows.sort(
+        key=lambda row: (_CATEGORY_ORDER.get(row.category, len(_CATEGORY_ORDER)), row.id)
+    )
+    return LexiconList(tags=[_to_item(row) for row in rows], version=version)
+
+
+class LexiconCatalog:
+    """只读词库目录：没有 `TextGate` 的调用方（检索、MCP）也能读到与公开列表一致的结果。"""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def list_tags(self) -> LexiconList:
+        return load_lexicon_list(self._db)
 
 
 def _clean_text(value: str, field: str, max_chars: int) -> str:
@@ -268,24 +310,27 @@ def import_seed(db: Database, clock: Clock, path: Path) -> SeedImportResult:
 class LexiconService:
     """词库读写服务；每个方法一个短事务。"""
 
-    def __init__(self, db: Database, clock: Clock, text_gate: TextGate) -> None:
+    def __init__(
+        self,
+        db: Database,
+        clock: Clock,
+        text_gate: TextGate,
+        index_listener: LexiconIndexListener | None = None,
+    ) -> None:
         self._db = db
         self._clock = clock
         self._text_gate = text_gate
+        self._index_listener = index_listener
+
+    def bind_index_listener(self, listener: LexiconIndexListener | None) -> None:
+        """运行时装上/替换索引增量通知（测试与 Runtime 在服务构造后接线）。"""
+
+        self._index_listener = listener
 
     def list_tags(self) -> LexiconList:
         """全部启用词条（软删不可见），按 19 类白名单顺序、类内按 id 升序。"""
 
-        with self._db.session_factory() as session:
-            rows = list(
-                session.scalars(
-                    select(LexiconTagRow).where(LexiconTagRow.deleted_at.is_(None))
-                ).all()
-            )
-            meta = session.get(LexiconMeta, 1)
-            version = int(meta.version) if meta is not None else 0
-        rows.sort(key=lambda row: (_CATEGORY_ORDER.get(row.category, len(_CATEGORY_ORDER)), row.id))
-        return LexiconList(tags=[_to_item(row) for row in rows], version=version)
+        return load_lexicon_list(self._db)
 
     def create(
         self,
@@ -333,6 +378,7 @@ class LexiconService:
                 raise LexiconInvalid("英文写法已存在") from exc
 
         logger.info("lexicon tag created id=%s", tag_id)
+        self._notify_upsert(tag_id)
         return _to_item(row)
 
     def update(
@@ -384,6 +430,7 @@ class LexiconService:
                 raise LexiconInvalid("英文写法已存在") from exc
 
         logger.info("lexicon tag updated id=%s", tag_id)
+        self._notify_upsert(tag_id)
         return _to_item(row)
 
     def delete(self, tag_id: str, *, actor_id: int, actor_nickname: str) -> None:
@@ -405,6 +452,35 @@ class LexiconService:
             session.commit()
 
         logger.info("lexicon tag deleted id=%s", tag_id)
+        self._notify_delete(tag_id)
+
+    def _notify_upsert(self, tag_id: str) -> None:
+        listener = self._index_listener
+        if listener is None:
+            return
+        try:
+            listener.schedule_upsert(tag_id)
+        except Exception as exc:  # 索引同步问题绝不能弄挂管理员写入
+            self._log_index_sync_failure(tag_id, "upsert", exc)
+
+    def _notify_delete(self, tag_id: str) -> None:
+        listener = self._index_listener
+        if listener is None:
+            return
+        try:
+            listener.schedule_delete(tag_id)
+        except Exception as exc:
+            self._log_index_sync_failure(tag_id, "delete", exc)
+
+    def _log_index_sync_failure(
+        self, tag_id: str, action: str, exc: Exception
+    ) -> None:
+        logger.warning(
+            "lexicon index sync scheduling failed id=%s action=%s reason=%s",
+            tag_id,
+            action,
+            type(exc).__name__,
+        )
 
     def _en_taken(
         self, session: Session, en: str, *, excluding: str | None = None

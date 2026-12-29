@@ -183,6 +183,9 @@ app/
                      accounts（注册/登录/会话，v0.2）、
                      messages（冻结 / 解冻通知与未读，v0.2）、
                      lexicon（词库表 / 版本 / 管理员 CRUD / seed 导入，v0.4）、
+                     rag_embedding（embedding 客户端）、rag_adapter（LangChain / LanceDB 适配器）、
+                     rag_service（混合检索与索引同步）、rag_factory（装配与降级）、rag_types（领域类型）、
+                     cloud_http（云端 OpenAI 兼容 HTTP 的共享失败归类，v0.4）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
 static/              无构建链前端：home.html（首页入口壳，`/`）、index.html（文生图，提交 → 轮询 → 看图）、

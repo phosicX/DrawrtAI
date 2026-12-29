@@ -48,6 +48,7 @@ class FakeLlm:
         self._scenarios: deque[str] = deque()
         self.default_scenario = SUCCESS
         self._requests: list[dict[str, Any]] = []
+        self._embedding_requests: list[dict[str, Any]] = []
         #: `timeout` 剧本挂起的秒数；客户端超时应当比它短。
         self.timeout_s = 2.0
 
@@ -59,6 +60,7 @@ class FakeLlm:
         with self._lock:
             self._scenarios = deque(scenarios)
             self._requests.clear()
+            self._embedding_requests.clear()
 
     @property
     def requests(self) -> list[dict[str, Any]]:
@@ -73,6 +75,11 @@ class FakeLlm:
     def users(self) -> list[str]:
         return [message_content(request, "user") for request in self.requests]
 
+    @property
+    def embedding_requests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._embedding_requests)
+
     # ---- 服务侧内部 -------------------------------------------------------
     def _next_scenario(self) -> str:
         with self._lock:
@@ -81,6 +88,10 @@ class FakeLlm:
     def _record(self, body: Any) -> None:
         with self._lock:
             self._requests.append(body if isinstance(body, dict) else {})
+
+    def _record_embedding(self, body: Any) -> None:
+        with self._lock:
+            self._embedding_requests.append(body if isinstance(body, dict) else {})
 
     def build_app(self) -> FastAPI:
         app = FastAPI(title="FakeLLM")
@@ -111,6 +122,37 @@ class FakeLlm:
                 status_code=200,
                 content={
                     "choices": [{"message": {"role": "assistant", "content": content}}],
+                },
+            )
+
+        @app.post("/embeddings")
+        async def embeddings(request: Request) -> JSONResponse:
+            """假 embedding：按关键词映射成 3 维方向，供 #106 检索层测试使用。"""
+
+            body: Any = await request.json()
+            if not isinstance(body, dict):
+                return JSONResponse(
+                    status_code=400, content={"error": {"message": "bad body"}}
+                )
+            fake._record_embedding(body)
+            inputs = body.get("input")
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            if not isinstance(inputs, list):
+                return JSONResponse(
+                    status_code=400, content={"error": {"message": "bad input"}}
+                )
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "data": [
+                        {
+                            "object": "embedding",
+                            "index": index,
+                            "embedding": fake_embedding(str(text)),
+                        }
+                        for index, text in enumerate(inputs)
+                    ]
                 },
             )
 
@@ -155,3 +197,29 @@ def _garbage_text() -> str:
     """模型拒答的另一种形态：回一段人话，里面没有可解析的 JSON。"""
 
     return "抱歉，这个描述我没法改写成提示词。"
+
+
+_EMBEDDING_DIRECTIONS: dict[str, tuple[float, float, float]] = {
+    "cat": (1.0, 0.0, 0.0),
+    "猫": (1.0, 0.0, 0.0),
+    "kitten": (1.0, 0.0, 0.0),
+    "dog": (0.0, 1.0, 0.0),
+    "狗": (0.0, 1.0, 0.0),
+    "puppy": (0.0, 1.0, 0.0),
+    "style": (0.0, 0.0, 1.0),
+    "画风": (0.0, 0.0, 1.0),
+}
+
+
+def fake_embedding(text: str) -> list[float]:
+    """确定性假 embedding：同方向的关键词（cat / 猫 / kitten）语义相近。"""
+
+    lowered = text.lower()
+    vector = [0.0, 0.0, 0.0]
+    for keyword, direction in _EMBEDDING_DIRECTIONS.items():
+        if keyword in lowered:
+            for index, delta in enumerate(direction):
+                vector[index] += delta
+    if vector == [0.0, 0.0, 0.0]:
+        return [0.01, 0.01, 0.01]
+    return vector

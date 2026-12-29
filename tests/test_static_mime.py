@@ -26,6 +26,7 @@ JS_MODULES = (
     "/js/api.js",
     "/js/auth.js",
     "/js/nav.js",
+    "/js/lexicon.js",
 )
 
 
@@ -78,7 +79,9 @@ CACHE_REVALIDATED_PATHS = (
     "/js/api.js",
     "/js/auth.js",  # 页面 import 的具名导出就在这类模块里
     "/index.html",
+    "/lexicon.html",
     "/space.html",
+    "/js/lexicon.js",
     "/theme.css",
     "/",
 )

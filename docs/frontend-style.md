@@ -15,14 +15,14 @@
   ```
 
 - 页面里**不再出现** `<style>` 或 `style="…"`。页面只负责结构（HTML）与行为（`static/js/*.js`）。
-- 现状：五个页面各有一个 HTML——首页是 `home.html`（由 FastAPI 在 `/` 返回，见 `app/main.py`），
+- 现状：六个页面各有一个 HTML——首页是 `home.html`（由 FastAPI 在 `/` 返回，见 `app/main.py`），
   文生图表单是 `index.html`（#76 拆开），画廊是 `gallery.html`（#73），用户空间是 `space.html`，
-  后台是 `admin.html`。新增页面时同样只 link 这一份。
+  词库是 `lexicon.html`（#108），后台是 `admin.html`。新增页面时同样只 link 这一份。
 - `static/theme.css` 里按顺序分六段：变量 → 基础元素 → 四类组件 → 状态与提示
   → 全局导航 → 各页面局部规则。
   新增页面把自己的局部规则放到最后一节，不要复制别页的规则。
-- 页面私有规则一律挂在 `<body class="page-*">` 上：现有五个作用域是 `page-home`、
-  `page-generate`、`page-gallery`、`page-space`、`page-admin`。新页面先给自己一个
+- 页面私有规则一律挂在 `<body class="page-*">` 上：现有六个作用域是 `page-home`、
+  `page-generate`、`page-gallery`、`page-space`、`page-lexicon`、`page-admin`。新页面先给自己一个
   `page-*`，再写局部规则，避免选择器跨页打架。
 - 页面开头那段说明文字用 `.page-lede`：统一行宽（62ch），别让一句话横跨整个版心。
 - 基础元素与各页局部规则不是第五类组件，而是为了满足「样式来源只有一处」才放进同一文件。
@@ -99,6 +99,8 @@
 
 - `.form` 是「一行字段 + 按钮」的横排布局；输入框的边框、内边距与字号自动继承。
 - 需要更宽的输入行时加 `form--wide`（文生图页的提示词就是这一档）。
+- 需要整列排布的长表单用 `.form--stack`（投稿 / 词条对话框）；它只在 `.form` 上改成
+  一列字段与按钮，页面不要再另写 `flex-direction: column`。
 - 成组的字段（例如高级参数面板）用 `.field-group`（`<fieldset class="field-group">`），
   它负责边框与内边距，字段仍用原生 `label` / `input`。
 - 对话框里的表单用 `.dialog .form` 的间距，不需要再写 `margin`。
@@ -143,7 +145,7 @@
 
 ## 5. 全局导航（`static/js/nav.js`）
 
-五项入口的顺序固定在 `SITE_NAV` 里，所有页面共用：
+六项入口的顺序固定在 `SITE_NAV` 里，所有页面共用：
 
 | 入口 | 现状 |
 |---|---|
@@ -151,10 +153,12 @@
 | 文生图 | `/index.html`（表单与结果区） |
 | 画廊 | `/gallery.html`（#73 落地：我的投稿 + 资产投稿入口） |
 | 用户空间 | `/space.html`（未读数角标挂在这里） |
+| 词库 | `/lexicon.html`（#108 落地：本地过滤 / 正负池 / 导入文生图；游客只读） |
 | 后台 | `/admin.html`（**仅管理员**：#76 起按身份过滤） |
 
 「后台」在配置里带 `adminOnly: true`，由 `navItems` 按 `user.role === 'admin'` 过滤；
-普通用户与游客看到的仍是前四项。ADR-0006 §6 / `docs/api.md` 与这张表在 #76 一起改过。
+普通用户与游客看到的是前五项（含词库）。ADR-0006 §6 / `docs/api.md` 与这张表在 #76 一起改过，
+#108 新增词库一项。
 
 用法：
 
@@ -169,7 +173,7 @@ renderNav(document.getElementById('site-nav'), {
 });
 ```
 
-- `navItems(user, unread)` 返回站点项（管理员五项、其余身份四项）+ 账号区
+- `navItems(user, unread)` 返回站点项（管理员六项、其余身份五项）+ 账号区
   （游客是「登录 / 注册」，登录后是昵称与「登出」）。
 - 纯函数返回 `{kind, key, label, href?, badge?, action?}`；`renderNav` 只负责画 DOM，
   所以 `tests/test_static_js.py` 能在 node 里直接断言「有哪几项、后台是否出现、角标挂在哪一项」。
@@ -192,5 +196,5 @@ renderNav(document.getElementById('site-nav'), {
   ```
 
   它会检查：每个 `static/*.html` 都 link 了 `/theme.css`、没有内联 `<style>` / `style="…"`、
-  五项导航与画廊链接、JS 生成的卡片/按钮挂了组件类；#77 起还会检查页面作用域类、
+  六项导航与画廊链接、JS 生成的卡片/按钮挂了组件类；#77 起还会检查页面作用域类、
   状态行的 `role`、对比度（AA）、焦点可见性、禁用态与 `.card` 的盒模型。

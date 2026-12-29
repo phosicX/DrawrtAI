@@ -4,9 +4,10 @@
 // DOM 用传入的 `doc`（默认全局 document）创建，全部 textContent，不拼 innerHTML。
 //
 // #76 收口后的约定：
-// 1. 五项固定顺序：首页、文生图、画廊、用户空间、后台。所有页面只从这里取。
+// 1. 六项固定顺序：首页、文生图、画廊、用户空间、词库、后台。所有页面只从这里取。
 // 2. 「后台」只对管理员出现（`adminOnly`）：普通用户与游客的导航里没有这一项。
 // 3. 首页是 `/`（static/home.html），文生图表单仍在 `/index.html`——两者不再共用一页。
+// 4. 「词库」（#108）所有角色可见（游客只读），排在后台前面。
 
 /** 本版站点导航的唯一配置；页面只从这里取，不在各页另抄一份。 */
 export const SITE_NAV = [
@@ -14,6 +15,7 @@ export const SITE_NAV = [
   { key: 'generate', label: '文生图', href: '/index.html' },
   { key: 'gallery', label: '画廊', href: '/gallery.html' },
   { key: 'space', label: '用户空间', href: '/space.html' },
+  { key: 'lexicon', label: '词库', href: '/lexicon.html' },
   // 后台入口不是按页面隐藏，而是按身份过滤：只由 navItems 决定画不画。
   { key: 'admin', label: '后台', href: '/admin.html', adminOnly: true }
 ];

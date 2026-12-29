@@ -952,6 +952,167 @@ body.page-admin #review-dialog {
   margin: var(--space-4) 0;
 }
 
+/* ---- 页面：词库 ---- */
+
+body.page-lexicon {
+  max-width: var(--page-max-wide);
+}
+
+body.page-lexicon .lexicon-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, 18rem);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+body.page-lexicon .lexicon-layout > * {
+  min-width: 0;
+}
+
+body.page-lexicon .lexicon-browser h2,
+body.page-lexicon .lexicon-selection h2 {
+  margin-top: var(--space-2);
+}
+
+body.page-lexicon .lexicon-toolbar,
+body.page-lexicon .lexicon-random,
+body.page-lexicon .lexicon-actions {
+  margin: var(--space-3) 0;
+}
+
+body.page-lexicon .lexicon-toolbar input[type="search"] {
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding: var(--control-padding-y) var(--control-padding-x-compact);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-md);
+}
+
+body.page-lexicon .lexicon-toolbar input[type="search"]:hover:not(:disabled) {
+  border-color: var(--color-text-muted);
+}
+
+body.page-lexicon .lexicon-categories {
+  margin: var(--space-3) 0;
+}
+
+body.page-lexicon .lexicon-hint {
+  margin-bottom: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+body.page-lexicon .lexicon-tags {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--space-2);
+}
+
+body.page-lexicon .lexicon-tag {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+}
+
+body.page-lexicon .lexicon-tag-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+body.page-lexicon .lexicon-tag-en {
+  color: var(--color-text-strong);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+body.page-lexicon .lexicon-tag-zh {
+  font-size: var(--font-size-sm);
+}
+
+body.page-lexicon .lexicon-tag-category {
+  flex: 1 1 100%;
+  font-size: var(--font-size-xs);
+}
+
+body.page-lexicon .lexicon-tag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+body.page-lexicon .lexicon-tag-actions .btn,
+body.page-lexicon .lexicon-actions .btn,
+body.page-lexicon .lexicon-selected .btn {
+  padding: var(--space-1) var(--control-padding-x-compact);
+  font-size: var(--font-size-xs);
+}
+
+body.page-lexicon .lexicon-tag-actions .btn[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+body.page-lexicon .lexicon-selection h3 {
+  margin-bottom: var(--space-2);
+}
+
+body.page-lexicon .lexicon-selected {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+body.page-lexicon .lexicon-selected li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+}
+
+body.page-lexicon .lexicon-selected-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+body.page-lexicon .lexicon-selected-zh {
+  margin-left: var(--space-2);
+  font-size: var(--font-size-xs);
+}
+
+body.page-lexicon .lexicon-admin {
+  margin-top: var(--space-4);
+}
+
+body.page-lexicon #lexicon-dialog .form {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+body.page-lexicon #lexicon-dialog label {
+  min-width: 0;
+}
+
 /* ---- 小屏 ---- */
 
 @media (max-width: 720px) {
@@ -969,6 +1130,14 @@ body.page-admin #review-dialog {
 
   .gallery {
     grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  }
+
+  body.page-lexicon .lexicon-layout {
+    grid-template-columns: 1fr;
+  }
+
+  body.page-lexicon .lexicon-tags {
+    grid-template-columns: 1fr;
   }
 
   #site-nav > span:first-of-type,

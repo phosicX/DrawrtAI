@@ -377,10 +377,10 @@ def test_legacy_generate_deep_links_redirect_to_the_generate_page(
 
 
 @pytest.mark.parametrize(
-    "path", ["/", "/index.html", "/gallery.html", "/space.html", "/admin.html"]
+    "path", ["/", "/index.html", "/gallery.html", "/space.html", "/lexicon.html", "/admin.html"]
 )
 def test_every_nav_target_is_served(client: TestClient, path: str) -> None:
-    """#76 AC：五项导航没有死链，深链接与刷新都能直接打开对应页面。"""
+    """#76 / #108 AC：六项导航没有死链，深链接与刷新都能直接打开对应页面。"""
 
     response = client.get(path)
     assert response.status_code == 200, path

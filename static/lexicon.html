@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrawrtAI 词库</title>
+  <!-- 样式只有一份（#70）：变量与按钮 / 卡片 / 表单 / 对话框四类组件见 /theme.css。 -->
+  <link rel="stylesheet" href="/theme.css">
+</head>
+<body class="page-lexicon">
+  <header id="site-nav"></header>
+  <h1>词库</h1>
+  <p class="muted page-lede">
+    按分类浏览词条，自由组合正向 / 负向池；随机选词按默认池生成。选择只保存在本页，导入后进入文生图页替换提示词字段，
+    不改模型、分辨率与采样参数。游客只读；管理员可维护词条（新增 / 编辑 / 删除），写操作由服务端校验。
+  </p>
+  <p id="lexicon-status" class="muted" role="status">词库加载中…</p>
+  <p id="lexicon-error" class="bad" role="alert"></p>
+
+  <main class="lexicon-layout">
+    <section class="card lexicon-browser" aria-labelledby="lexicon-browse-title">
+      <h2 id="lexicon-browse-title">浏览词条</h2>
+      <div class="form lexicon-toolbar">
+        <label for="lexicon-search">搜索</label>
+        <input id="lexicon-search" type="search" placeholder="搜索英文、中文或中文别名" autocomplete="off">
+        <label for="lexicon-bilingual"><input id="lexicon-bilingual" type="checkbox" checked> 中英对照</label>
+      </div>
+
+      <div id="lexicon-categories" class="lexicon-categories" role="tablist" aria-label="词条分类"></div>
+
+      <div class="form lexicon-random">
+        <label for="lexicon-random-count">随机数量</label>
+        <input id="lexicon-random-count" type="number" min="1" max="30" step="1" value="5">
+        <button id="lexicon-random-positive" type="button" class="btn">随机正向</button>
+        <button id="lexicon-random-negative" type="button" class="btn">随机负向</button>
+      </div>
+      <p class="muted lexicon-hint">
+        随机正向取非负向分类，随机负向只取「负向」分类；随机结果会替换对应一侧的已选词。
+      </p>
+      <p id="lexicon-empty" class="muted" hidden>没有匹配的词条。</p>
+      <div id="lexicon-tags" class="lexicon-tags"></div>
+    </section>
+
+    <aside class="card lexicon-selection" aria-labelledby="lexicon-selection-title">
+      <h2 id="lexicon-selection-title">已选词条</h2>
+      <p id="lexicon-import-status" class="muted" role="status"></p>
+      <section aria-labelledby="lexicon-positive-title">
+        <h3 id="lexicon-positive-title">正向 <span id="lexicon-positive-count" class="muted">0</span></h3>
+        <ul id="lexicon-positive-list" class="lexicon-selected"></ul>
+      </section>
+      <section aria-labelledby="lexicon-negative-title">
+        <h3 id="lexicon-negative-title">负向 <span id="lexicon-negative-count" class="muted">0</span></h3>
+        <ul id="lexicon-negative-list" class="lexicon-selected"></ul>
+      </section>
+      <div class="lexicon-actions">
+        <button id="lexicon-clear" type="button" class="btn" disabled>清空已选</button>
+        <button id="lexicon-import" type="button" class="btn btn--primary" disabled>导入文生图</button>
+      </div>
+    </aside>
+  </main>
+
+  <section id="lexicon-admin" class="card lexicon-admin" hidden>
+    <h2>管理员维护</h2>
+    <p class="muted page-lede">
+      新增、编辑与软删词条会立刻回读词库列表；软删词条不再出现在本页与后续检索中。游客与普通用户看不到这些入口。
+    </p>
+    <div class="lexicon-actions">
+      <button id="lexicon-add" type="button" class="btn btn--primary">新增词条</button>
+    </div>
+  </section>
+
+  <dialog id="lexicon-dialog" class="dialog">
+    <h2 id="lexicon-dialog-title">新增词条</h2>
+    <form id="lexicon-form" class="form">
+      <label for="lexicon-form-category">分类</label>
+      <select id="lexicon-form-category"></select>
+      <label for="lexicon-form-en">英文写法</label>
+      <input id="lexicon-form-en" type="text" maxlength="200" required>
+      <label for="lexicon-form-zh">中文释义</label>
+      <input id="lexicon-form-zh" type="text" maxlength="200" required>
+      <p id="lexicon-dialog-error" class="bad" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="lexicon-save" type="submit" class="btn btn--primary">保存</button>
+        <button id="lexicon-cancel" type="button" class="btn">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module">
+    import { renderNav } from '/js/nav.js';
+    import {
+      currentUser,
+      createLexiconTag,
+      deleteLexiconTag,
+      listLexiconTags,
+      logout,
+      unreadForNav,
+      updateLexiconTag
+    } from '/js/api.js';
+    import {
+      ALL_CATEGORY,
+      LEXICON_CATEGORIES,
+      addToSelection,
+      emptySelection,
+      filterLexiconTags,
+      lexiconCreatePayload,
+      lexiconPatchPayload,
+      pruneSelection,
+      randomLexiconTags,
+      removeFromSelection,
+      renderLexiconCategories,
+      renderLexiconSelection,
+      renderLexiconTagList,
+      writeLexiconImport
+    } from '/js/lexicon.js';
+
+    const navEl = document.getElementById('site-nav');
+    const statusEl = document.getElementById('lexicon-status');
+    const errorEl = document.getElementById('lexicon-error');
+    const adminEl = document.getElementById('lexicon-admin');
+    const adminAddEl = document.getElementById('lexicon-add');
+    const searchEl = document.getElementById('lexicon-search');
+    const bilingualEl = document.getElementById('lexicon-bilingual');
+    const categoriesEl = document.getElementById('lexicon-categories');
+    const tagsEl = document.getElementById('lexicon-tags');
+    const emptyEl = document.getElementById('lexicon-empty');
+    const randomCountEl = document.getElementById('lexicon-random-count');
+    const randomPositiveEl = document.getElementById('lexicon-random-positive');
+    const randomNegativeEl = document.getElementById('lexicon-random-negative');
+    const positiveListEl = document.getElementById('lexicon-positive-list');
+    const negativeListEl = document.getElementById('lexicon-negative-list');
+    const positiveCountEl = document.getElementById('lexicon-positive-count');
+    const negativeCountEl = document.getElementById('lexicon-negative-count');
+    const clearEl = document.getElementById('lexicon-clear');
+    const importEl = document.getElementById('lexicon-import');
+    const importStatusEl = document.getElementById('lexicon-import-status');
+    const dialogEl = document.getElementById('lexicon-dialog');
+    const dialogTitleEl = document.getElementById('lexicon-dialog-title');
+    const formEl = document.getElementById('lexicon-form');
+    const formCategoryEl = document.getElementById('lexicon-form-category');
+    const formEnEl = document.getElementById('lexicon-form-en');
+    const formZhEl = document.getElementById('lexicon-form-zh');
+    const dialogErrorEl = document.getElementById('lexicon-dialog-error');
+    const saveEl = document.getElementById('lexicon-save');
+    const cancelEl = document.getElementById('lexicon-cancel');
+
+    let tags = [];
+    let version = 0;
+    let activeCategory = ALL_CATEGORY;
+    let selection = emptySelection();
+    let canManage = false;
+    let loaded = false;
+    let editing = null;
+    let writing = false;
+
+    function describeError(err) {
+      if (err && err.status === 401) {
+        return '登录已过期，请重新登录。';
+      }
+      if (err && err.status === 403) {
+        return err.message || '没有权限执行该操作。';
+      }
+      return (err && err.message) || ('请求失败：' + err);
+    }
+
+    function tagById(id) {
+      return tags.find(function (tag) { return tag.id === id; });
+    }
+
+    function fillCategorySelect() {
+      formCategoryEl.replaceChildren();
+      LEXICON_CATEGORIES.forEach(function (item) {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = item.label;
+        formCategoryEl.appendChild(option);
+      });
+    }
+
+    function selectedWords(ids) {
+      return ids.map(function (id) {
+        const tag = tagById(id);
+        return tag ? tag.en : '';
+      }).filter(function (word) { return Boolean(word); });
+    }
+
+    function render() {
+      const bilingual = Boolean(bilingualEl.checked);
+      renderLexiconCategories(categoriesEl, activeCategory, function (id) {
+        activeCategory = id;
+        render();
+      }, document);
+      const visible = filterLexiconTags(tags, {
+        category: activeCategory,
+        query: searchEl.value
+      });
+      tagsEl.hidden = visible.length === 0;
+      emptyEl.hidden = !loaded || visible.length !== 0;
+      renderLexiconTagList(tagsEl, visible, {
+        bilingual: bilingual,
+        selection: selection,
+        canManage: canManage,
+        onSelect: selectTag,
+        onEdit: openEditDialog,
+        onDelete: deleteTag
+      }, document);
+      renderLexiconSelection(positiveListEl, selection.positive, tags, {
+        bilingual: bilingual,
+        pool: 'positive',
+        onRemove: unselectTag
+      }, document);
+      renderLexiconSelection(negativeListEl, selection.negative, tags, {
+        bilingual: bilingual,
+        pool: 'negative',
+        onRemove: unselectTag
+      }, document);
+      positiveCountEl.textContent = String(selection.positive.length);
+      negativeCountEl.textContent = String(selection.negative.length);
+      const empty = selection.positive.length + selection.negative.length === 0;
+      clearEl.disabled = empty;
+      importEl.disabled = empty;
+    }
+
+    async function loadTags() {
+      try {
+        const data = await listLexiconTags();
+        tags = Array.isArray(data.tags) ? data.tags : [];
+        version = Number(data.version) || 0;
+        selection = pruneSelection(selection, tags);
+        loaded = true;
+        errorEl.textContent = '';
+        statusEl.textContent = '词库 v' + version + ' · 共 ' + tags.length + ' 条启用词条。';
+        render();
+      } catch (err) {
+        loaded = false;
+        statusEl.textContent = '';
+        errorEl.textContent = '词库加载失败：' + describeError(err);
+        render();
+      }
+    }
+
+    function selectTag(id, pool) {
+      selection = addToSelection(selection, id, pool);
+      importStatusEl.textContent = '';
+      errorEl.textContent = '';
+      render();
+    }
+
+    function unselectTag(id, pool) {
+      selection = removeFromSelection(selection, id, pool);
+      importStatusEl.textContent = '';
+      render();
+    }
+
+    function readRandomCount() {
+      const count = Number(randomCountEl.value);
+      if (!Number.isInteger(count) || count < 1 || count > 30) {
+        errorEl.textContent = '随机数量请填 1–30 的整数。';
+        return null;
+      }
+      errorEl.textContent = '';
+      return count;
+    }
+
+    function randomize(polarity) {
+      const count = readRandomCount();
+      if (count === null) {
+        return;
+      }
+      const picks = randomLexiconTags(tags, { count: count, polarity: polarity });
+      const ids = picks.map(function (tag) { return tag.id; });
+      const label = polarity === 'negative' ? '负向' : '正向';
+      if (ids.length === 0) {
+        importStatusEl.textContent = '没有可随机的' + label + '词条。';
+        return;
+      }
+      selection = polarity === 'negative'
+        ? { positive: selection.positive, negative: ids }
+        : { positive: ids, negative: selection.negative };
+      importStatusEl.textContent = '已随机生成 ' + ids.length + ' 个' + label + '词条。';
+      render();
+    }
+
+    function clearSelection() {
+      selection = emptySelection();
+      importStatusEl.textContent = '';
+      errorEl.textContent = '';
+      render();
+    }
+
+    function openCreateDialog() {
+      editing = null;
+      dialogTitleEl.textContent = '新增词条';
+      formCategoryEl.value = LEXICON_CATEGORIES[0].id;
+      formEnEl.value = '';
+      formZhEl.value = '';
+      dialogErrorEl.textContent = '';
+      dialogEl.showModal();
+      formEnEl.focus();
+    }
+
+    function openEditDialog(tag) {
+      editing = tag;
+      dialogTitleEl.textContent = '编辑词条';
+      formCategoryEl.value = tag.category;
+      formEnEl.value = tag.en;
+      formZhEl.value = tag.zh;
+      dialogErrorEl.textContent = '';
+      dialogEl.showModal();
+      formEnEl.focus();
+    }
+
+    async function saveTag() {
+      if (writing) {
+        return;
+      }
+      const values = {
+        category: formCategoryEl.value,
+        en: formEnEl.value,
+        zh: formZhEl.value
+      };
+      const built = editing
+        ? lexiconPatchPayload(values, editing)
+        : lexiconCreatePayload(values);
+      if (built.error) {
+        dialogErrorEl.textContent = built.error;
+        return;
+      }
+      writing = true;
+      saveEl.disabled = true;
+      dialogErrorEl.textContent = '';
+      try {
+        if (editing) {
+          await updateLexiconTag(editing.id, built.payload);
+        } else {
+          await createLexiconTag(built.payload);
+        }
+        dialogEl.close();
+        await loadTags();
+        statusEl.textContent = '已保存词条 · 词库 v' + version + ' · 共 ' + tags.length + ' 条。';
+      } catch (err) {
+        dialogErrorEl.textContent = describeError(err);
+      } finally {
+        writing = false;
+        saveEl.disabled = false;
+      }
+    }
+
+    async function deleteTag(tag) {
+      if (!window.confirm('删除词条「' + tag.en + '」？软删后本页不再显示，且不能恢复。')) {
+        return;
+      }
+      errorEl.textContent = '';
+      try {
+        await deleteLexiconTag(tag.id);
+        await loadTags();
+        statusEl.textContent = '已删除词条 · 词库 v' + version + ' · 共 ' + tags.length + ' 条。';
+      } catch (err) {
+        errorEl.textContent = '删除失败：' + describeError(err);
+      }
+    }
+
+    async function doLogout() {
+      try {
+        await logout();
+      } catch (err) {
+        // 登出失败也按已登出处理：cookie 由服务端删除。
+      }
+      window.location.href = '/';
+    }
+
+    searchEl.addEventListener('input', render);
+    bilingualEl.addEventListener('change', render);
+    randomPositiveEl.addEventListener('click', function () { randomize('positive'); });
+    randomNegativeEl.addEventListener('click', function () { randomize('negative'); });
+    clearEl.addEventListener('click', clearSelection);
+    adminAddEl.addEventListener('click', openCreateDialog);
+    cancelEl.addEventListener('click', function () { dialogEl.close(); });
+    formEl.addEventListener('submit', function (event) {
+      event.preventDefault();
+      saveTag();
+    });
+    dialogEl.addEventListener('close', function () {
+      editing = null;
+      dialogErrorEl.textContent = '';
+    });
+
+    importEl.addEventListener('click', function () {
+      errorEl.textContent = '';
+      const positiveWords = selectedWords(selection.positive);
+      const negativeWords = selectedWords(selection.negative);
+      let plan = null;
+      try {
+        plan = writeLexiconImport(window.sessionStorage, positiveWords, negativeWords);
+      } catch (err) {
+        errorEl.textContent = '无法写入浏览器会话存储：' + err;
+        return;
+      }
+      if (!plan) {
+        importStatusEl.textContent = '请先选择至少一个词条。';
+        return;
+      }
+      window.location.href = plan.href;
+    });
+
+    async function init() {
+      let account = null;
+      let unread = 0;
+      try {
+        account = await currentUser();
+      } catch (err) {
+        account = null;
+      }
+      canManage = Boolean(account && account.role === 'admin' && account.status !== 'frozen');
+      unread = await unreadForNav(account);
+      renderNav(navEl, {
+        user: account,
+        unread: unread,
+        onLogin: function () { window.location.href = '/index.html?login=1'; },
+        onLogout: doLogout
+      });
+      adminEl.hidden = !canManage;
+      fillCategorySelect();
+      render();
+      await loadTags();
+    }
+
+    init();
+  </script>
+</body>
+</html>

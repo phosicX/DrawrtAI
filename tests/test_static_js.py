@@ -49,11 +49,13 @@ SUBMISSION_JS = STATIC_DIR / "js" / "submission.js"
 WORKS_JS = STATIC_DIR / "js" / "works.js"
 WORK_DETAIL_JS = STATIC_DIR / "js" / "work-detail.js"
 REVIEW_JS = STATIC_DIR / "js" / "review.js"
+LEXICON_JS = STATIC_DIR / "js" / "lexicon.js"
 INDEX_HTML = STATIC_DIR / "index.html"
 HOME_HTML = STATIC_DIR / "home.html"
 SPACE_HTML = STATIC_DIR / "space.html"
 GALLERY_HTML = STATIC_DIR / "gallery.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
+LEXICON_HTML = STATIC_DIR / "lexicon.html"
 NODE = shutil.which("node")
 
 # 只有真正要执行 JS 的用例依赖 node；页面接线那条用纯 Python 断言，不该被一起跳过。
@@ -941,20 +943,20 @@ def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path
     rendered = _run_harness(NAV_HARNESS, NAV_JS, tmp_path)
     guest = rendered["guest"]
     assert [item["kind"] for item in guest] == [
-        "link", "link", "link", "link", "button",
+        "link", "link", "link", "link", "link", "button",
     ]
     assert [item["label"] for item in guest][-1] == "登录 / 注册"
     assert guest[-1]["action"] == "login"
 
     user = rendered["user"]
     assert [item["kind"] for item in user] == [
-        "link", "link", "link", "link", "text", "button",
+        "link", "link", "link", "link", "link", "text", "button",
     ]
-    assert [item["label"] for item in user[:4]] == [
-        "首页", "文生图", "画廊", "用户空间",
+    assert [item["label"] for item in user[:5]] == [
+        "首页", "文生图", "画廊", "用户空间", "词库",
     ]
-    assert user[4]["label"] == "你好，小明"
-    assert user[5]["action"] == "logout"
+    assert user[5]["label"] == "你好，小明"
+    assert user[6]["action"] == "logout"
 
     labels = [item["label"] for item in rendered["frozen"]]
     assert any("冻结" in label for label in labels)
@@ -1415,9 +1417,9 @@ process.stdout.write(JSON.stringify({
 
 @requires_node
 def test_only_admins_see_the_admin_nav_entry(tmp_path: Path) -> None:
-    """#76：后台入口只在管理员登录后出现；普通用户与游客的导航里没有它。
+    """#76 / #108：后台入口只在管理员登录后出现；词库人人可见；普通用户与游客没有后台。
 
-    这条同时守住「后台是第五项、排在站点四项之后」——它是站点导航的一部分，
+    这条同时守住「后台是第六项、排在站点五项之后」——它是站点导航的一部分，
     不是塞进账号区的按钮。
     """
 
@@ -1437,13 +1439,16 @@ process.stdout.write(JSON.stringify({
         "/index.html",
         "/gallery.html",
         "/space.html",
+        "/lexicon.html",
         "/admin.html",
     ]
-    assert admin_links[4]["label"] == "后台"
+    assert admin_links[4]["label"] == "词库"
+    assert admin_links[5]["label"] == "后台"
     for who in ("user", "guest"):
         links = [item for item in rendered[who] if item["kind"] == "link"]
         assert all(item["href"] != "/admin.html" for item in links)
         assert all("后台" not in item["label"] for item in rendered[who])
+        assert any(item["href"] == "/lexicon.html" for item in links)
 
 
 def test_home_page_is_an_entry_shell_not_the_generate_form() -> None:
@@ -1487,7 +1492,7 @@ def test_every_page_mounts_the_same_shared_nav() -> None:
 def test_login_entry_lands_on_the_only_auth_dialog() -> None:
     """#76：登录框只在文生图页；其它页面带 `?login=1` 过去，由那一页清参数并弹框。"""
 
-    for page in (HOME_HTML, GALLERY_HTML, SPACE_HTML, ADMIN_HTML):
+    for page in (HOME_HTML, GALLERY_HTML, SPACE_HTML, ADMIN_HTML, LEXICON_HTML):
         text = page.read_text(encoding="utf-8")
         assert "/index.html?login=1" in text, page.name
 
@@ -2806,16 +2811,17 @@ process.stdout.write(JSON.stringify({
 def test_nav_lists_the_current_items_and_the_gallery_entry_links_to_the_page(
     tmp_path: Path,
 ) -> None:
-    """#76：站点五项由一份配置产出；后台项只对管理员出现，其余四项人人可见。"""
+    """#76 / #108：站点六项由一份配置产出；后台项只对管理员出现，其余五项（含词库）人人可见。"""
 
     rendered = _run_harness(SITE_NAV_HARNESS, NAV_JS, tmp_path)
-    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间", "后台"]
+    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间", "词库", "后台"]
 
-    # 管理员看到五项；普通用户与游客看不到后台（#76 的 AC）。
-    assert [item["label"] for item in rendered["admin"][:5]] == rendered["configured"]
+    # 管理员看到六项；普通用户与游客看不到后台，但看得到词库（#108）。
+    assert [item["label"] for item in rendered["admin"][:6]] == rendered["configured"]
     for group in ("user", "guest"):
         items = rendered[group]
-        assert [item["label"] for item in items[:4]] == rendered["configured"][:4]
+        assert [item["label"] for item in items[:5]] == rendered["configured"][:5]
+        assert items[4]["href"] == "/lexicon.html"
         assert all("后台" not in item["label"] for item in items)
     for group in ("admin", "user", "guest"):
         items = rendered[group]
@@ -2878,10 +2884,10 @@ process.stdout.write(JSON.stringify(container.children.map((child) => ({
 
 @requires_node
 def test_gallery_nav_entry_renders_as_a_link(tmp_path: Path) -> None:
-    """#73 / #76：游客的四项站点导航都渲染成真链接，画廊项指向 /gallery.html。"""
+    """#73 / #76 / #108：游客的五项站点导航都渲染成真链接，画廊项指向 /gallery.html。"""
 
     rendered = _run_harness(NAV_RENDER_HARNESS, NAV_JS, tmp_path)
-    assert [item["tag"] for item in rendered] == ["a", "a", "a", "a", "button"]
+    assert [item["tag"] for item in rendered] == ["a", "a", "a", "a", "a", "button"]
     gallery = rendered[2]
     assert gallery["text"] == "画廊"
     assert gallery["href"] == "/gallery.html"
@@ -4186,7 +4192,7 @@ def test_text_and_state_colours_meet_wcag_aa() -> None:
 
 
 def test_every_page_declares_one_scope_class() -> None:
-    """AC：五个页面共用一套变量与组件；页面私有的局部规则挂在各自的 `page-*` 上。"""
+    """AC：六个页面共用一套变量与组件；页面私有的局部规则挂在各自的 `page-*` 上。"""
 
     expected = {
         HOME_HTML: "page-home",
@@ -4194,6 +4200,7 @@ def test_every_page_declares_one_scope_class() -> None:
         GALLERY_HTML: "page-gallery",
         SPACE_HTML: "page-space",
         ADMIN_HTML: "page-admin",
+        LEXICON_HTML: "page-lexicon",
     }
     for page, scope in expected.items():
         body = re.search(r"<body class=\"([^\"]*)\"", page.read_text(encoding="utf-8"))
@@ -4305,3 +4312,647 @@ def test_cards_buttons_and_dialogs_share_one_surface_treatment() -> None:
     assert "border" in card and "padding" in card
     assert "box-shadow" in _css_rule(".dialog")
     assert "border-radius" in _css_rule(".btn")
+
+
+# ---- #108：词库页面（本地过滤 / 随机 / 正负池 / 导入文生图） ----
+
+LEXICON_SAMPLE_TAGS_JS = """
+const TAGS = [
+  { id: 'silver_hair', category: 'hair', en: 'silver hair', zh: '银发',
+    aliases_zh: ['银色头发'] },
+  { id: 'starry_sky', category: 'environment', en: 'starry sky', zh: '星空',
+    aliases_zh: [] },
+  { id: 'lowres', category: 'negative', en: 'lowres', zh: '低清',
+    aliases_zh: ['低分辨率'] },
+  { id: 'oil_painting', category: 'style', en: 'oil painting', zh: '油画',
+    aliases_zh: ['厚涂'] },
+  { id: 'soft_light', category: 'extra', en: 'soft light', zh: '柔光',
+    aliases_zh: [] },
+];
+"""
+
+LEXICON_FILTER_HARNESS = (
+    """
+const [, , moduleUrl] = process.argv;
+const { filterLexiconTags } = await import(moduleUrl);
+"""
+    + LEXICON_SAMPLE_TAGS_JS
+    + """
+const ids = (tags) => tags.map((tag) => tag.id);
+process.stdout.write(JSON.stringify({
+  category: ids(filterLexiconTags(TAGS, { category: 'negative' })),
+  queryEn: ids(filterLexiconTags(TAGS, { query: 'SILVER' })),
+  queryZh: ids(filterLexiconTags(TAGS, { query: '星空' })),
+  queryAlias: ids(filterLexiconTags(TAGS, { query: '厚涂' })),
+  both: ids(filterLexiconTags(TAGS, { category: 'style', query: 'oil' })),
+  none: ids(filterLexiconTags(TAGS, { category: 'hair', query: 'starry' })),
+  allDefault: ids(filterLexiconTags(TAGS)),
+  padded: ids(filterLexiconTags(TAGS, { query: '  LOWRES  ' })),
+}));
+"""
+)
+
+
+@requires_node
+def test_lexicon_local_filter_matches_category_en_zh_and_alias(tmp_path: Path) -> None:
+    """#108：前端一次取全量词条后本地按分类 / 英文 / 中文 / 别名过滤（大小写不敏感）。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库的本地过滤应当在可测模块 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_FILTER_HARNESS, LEXICON_JS, tmp_path)
+    assert rendered["category"] == ["lowres"]
+    assert rendered["queryEn"] == ["silver_hair"]
+    assert rendered["queryZh"] == ["starry_sky"]
+    assert rendered["queryAlias"] == ["oil_painting"]
+    assert rendered["both"] == ["oil_painting"]
+    assert rendered["none"] == []
+    assert rendered["allDefault"] == [
+        "silver_hair", "starry_sky", "lowres", "oil_painting", "soft_light",
+    ]
+    assert rendered["padded"] == ["lowres"]
+
+
+LEXICON_RANDOM_HARNESS = (
+    """
+const [, , moduleUrl] = process.argv;
+const { randomLexiconTags, defaultPool } = await import(moduleUrl);
+"""
+    + LEXICON_SAMPLE_TAGS_JS
+    + """
+const seq = (values) => {
+  let index = 0;
+  return () => values[index++ % values.length];
+};
+const positive = randomLexiconTags(TAGS, {
+  count: 2, polarity: 'positive', random: seq([0, 0])
+});
+const negative = randomLexiconTags(TAGS, {
+  count: 5, polarity: 'negative', random: () => 0.5
+});
+const positiveStyle = randomLexiconTags(TAGS, {
+  count: 5, polarity: 'positive', category: 'style', random: () => 0
+});
+const tooMany = randomLexiconTags(TAGS, {
+  count: 99, polarity: 'positive', random: () => 0
+});
+const zero = randomLexiconTags(TAGS, { count: 0, polarity: 'positive' });
+process.stdout.write(JSON.stringify({
+  positive: positive.map((tag) => tag.id),
+  positiveUnique: new Set(positive.map((tag) => tag.id)).size === positive.length,
+  negative: negative.map((tag) => tag.id),
+  positiveStyle: positiveStyle.map((tag) => tag.id),
+  tooManyCount: tooMany.length,
+  tooManyUnique: new Set(tooMany.map((tag) => tag.id)).size === tooMany.length,
+  tooManyHasNegative: tooMany.some((tag) => tag.category === 'negative'),
+  zeroLength: zero.length,
+  negativePool: defaultPool(TAGS[2]),
+  positivePool: defaultPool(TAGS[0]),
+}));
+"""
+)
+
+
+@requires_node
+def test_lexicon_random_uses_the_default_pools_and_never_repeats(tmp_path: Path) -> None:
+    """#108：随机正向取非负向分类，随机负向只取 negative；结果不重复，count 不超过池大小。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库随机选词应当在可测模块 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_RANDOM_HARNESS, LEXICON_JS, tmp_path)
+    assert len(rendered["positive"]) == 2
+    assert rendered["positiveUnique"] is True
+    assert "lowres" not in rendered["positive"]
+    assert rendered["negative"] == ["lowres"]
+    assert rendered["positiveStyle"] == ["oil_painting"]
+    assert rendered["tooManyCount"] == 4
+    assert rendered["tooManyUnique"] is True
+    assert rendered["tooManyHasNegative"] is False
+    assert rendered["zeroLength"] == 0
+    assert rendered["negativePool"] == "negative"
+    assert rendered["positivePool"] == "positive"
+
+
+LEXICON_SELECTION_HARNESS = (
+    """
+const [, , moduleUrl] = process.argv;
+const {
+  emptySelection, addToSelection, removeFromSelection, pruneSelection
+} = await import(moduleUrl);
+"""
+    + LEXICON_SAMPLE_TAGS_JS
+    + """
+let selection = emptySelection();
+selection = addToSelection(selection, 'lowres', 'positive');
+const negativeTagInPositive = selection.positive.includes('lowres');
+selection = addToSelection(selection, 'lowres', 'negative');
+const moved = {
+  positive: selection.positive.includes('lowres'),
+  negative: selection.negative.includes('lowres'),
+};
+selection = addToSelection(selection, 'silver_hair', 'negative');
+const positiveTagInNegative = selection.negative.includes('silver_hair');
+selection = removeFromSelection(selection, 'silver_hair', 'negative');
+const removed = selection.negative.includes('silver_hair');
+selection = addToSelection(selection, 'ghost', 'positive');
+const pruned = pruneSelection(selection, TAGS);
+process.stdout.write(JSON.stringify({
+  negativeTagInPositive,
+  moved,
+  positiveTagInNegative,
+  removed,
+  pruned,
+}));
+"""
+)
+
+
+@requires_node
+def test_lexicon_any_tag_can_join_either_pool_and_moves_between_them(tmp_path: Path) -> None:
+    """#108：分类只是默认归属；任何词条都可放进正向或负向，且不会同时出现在两边。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库正负池选择应当在可测模块 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_SELECTION_HARNESS, LEXICON_JS, tmp_path)
+    assert rendered["negativeTagInPositive"] is True
+    assert rendered["moved"] == {"positive": False, "negative": True}
+    assert rendered["positiveTagInNegative"] is True
+    assert rendered["removed"] is False
+    assert rendered["pruned"] == {"positive": [], "negative": ["lowres"]}
+
+
+LEXICON_IMPORT_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const {
+  LEXICON_IMPORT_KEY,
+  lexiconImportPlan,
+  writeLexiconImport,
+  readLexiconImport,
+  lexiconFormPatch,
+  applyLexiconImportToForm,
+} = await import(moduleUrl);
+
+function fakeStorage() {
+  const data = new Map();
+  return {
+    getItem(key) { return data.has(key) ? data.get(key) : null; },
+    setItem(key, value) { data.set(key, String(value)); },
+    removeItem(key) { data.delete(key); },
+  };
+}
+
+const normal = lexiconImportPlan(['silver hair', 'starry sky'], []);
+const advanced = lexiconImportPlan(['silver hair'], ['lowres', 'blurry']);
+const dedup = lexiconImportPlan(
+  ['  silver hair ', 'silver hair', '', 'starry sky'],
+  ['lowres', 'lowres', '  ']
+);
+const storage = fakeStorage();
+const written = writeLexiconImport(storage, ['silver hair'], ['lowres']);
+const storedRaw = storage.getItem(LEXICON_IMPORT_KEY);
+const read = readLexiconImport(storage);
+const afterRead = storage.getItem(LEXICON_IMPORT_KEY);
+const bad = fakeStorage();
+bad.setItem(LEXICON_IMPORT_KEY, '{bad');
+const badRead = readLexiconImport(bad);
+const controls = {
+  modeEl: { value: 'normal' },
+  promptEl: { value: 'old' },
+  negativeEl: { value: 'old negative' },
+  calls: 0,
+  syncMode() { this.calls += 1; },
+};
+applyLexiconImportToForm(advanced, controls);
+const normalControls = {
+  modeEl: { value: 'advanced' },
+  promptEl: { value: 'old' },
+  negativeEl: { value: 'old negative' },
+  calls: 0,
+  syncMode() { this.calls += 1; },
+};
+applyLexiconImportToForm(normal, normalControls);
+process.stdout.write(JSON.stringify({
+  normal,
+  advanced,
+  dedup,
+  written,
+  storedRaw,
+  read,
+  afterRead,
+  badRead,
+  patch: lexiconFormPatch(advanced),
+  patchKeys: Object.keys(lexiconFormPatch(advanced)).sort(),
+  controls: {
+    mode: controls.modeEl.value,
+    prompt: controls.promptEl.value,
+    negative: controls.negativeEl.value,
+    calls: controls.calls,
+  },
+  normalControls: {
+    mode: normalControls.modeEl.value,
+    prompt: normalControls.promptEl.value,
+    negative: normalControls.negativeEl.value,
+    calls: normalControls.calls,
+  },
+  emptyPlan: lexiconImportPlan([], []),
+}));
+"""
+
+
+@requires_node
+def test_lexicon_import_builds_the_normal_and_advanced_handoff(tmp_path: Path) -> None:
+    """#108：正向词拼成描述；有负向词切高级并分开填；只把英文词放进 sessionStorage。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库导入文生图的纯逻辑应当在 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_IMPORT_HARNESS, LEXICON_JS, tmp_path)
+    normal = rendered["normal"]
+    assert normal["mode"] == "normal"
+    assert normal["prompt"] == "silver hair, starry sky"
+    assert normal["negativePrompt"] == ""
+    assert normal["href"] == "/index.html?mode=normal"
+    assert normal["positive"] == ["silver hair", "starry sky"]
+    assert normal["negative"] == []
+
+    advanced = rendered["advanced"]
+    assert advanced["mode"] == "advanced"
+    assert advanced["prompt"] == "silver hair"
+    assert advanced["negativePrompt"] == "lowres, blurry"
+    assert advanced["href"] == "/index.html?mode=advanced"
+    assert advanced["negative"] == ["lowres", "blurry"]
+    assert rendered["dedup"]["positive"] == ["silver hair", "starry sky"]
+    assert rendered["dedup"]["negative"] == ["lowres"]
+    assert rendered["emptyPlan"] == {
+        "mode": "normal",
+        "positive": [],
+        "negative": [],
+        "prompt": "",
+        "negativePrompt": "",
+        "href": "/index.html?mode=normal",
+    }
+
+    # 只存英文词（+ mode）；中文展示文本不进 sessionStorage。
+    stored = json.loads(rendered["storedRaw"])
+    assert stored["positive"] == ["silver hair"]
+    assert stored["negative"] == ["lowres"]
+    assert all(not any("\u4e00" <= ch <= "\u9fff" for ch in word) for word in stored["positive"])
+    assert rendered["written"]["href"] == "/index.html?mode=advanced"
+    assert rendered["read"]["mode"] == "advanced"
+    assert rendered["read"]["prompt"] == "silver hair"
+    assert rendered["read"]["negativePrompt"] == "lowres"
+    # 读一次即消费：刷新页面不应重复回填。
+    assert rendered["afterRead"] is None
+    assert rendered["badRead"] is None
+
+
+@requires_node
+def test_lexicon_import_patch_only_replaces_mode_and_prompt_fields(tmp_path: Path) -> None:
+    """#108 AC：导入只改 mode / positive / negative，模型、分辨率与采样参数原样保留。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库导入文生图的表单回填应当在 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_IMPORT_HARNESS, LEXICON_JS, tmp_path)
+    assert rendered["patchKeys"] == ["mode", "negativePrompt", "prompt"]
+    assert rendered["patch"] == {
+        "mode": "advanced",
+        "prompt": "silver hair",
+        "negativePrompt": "lowres, blurry",
+    }
+    assert rendered["controls"] == {
+        "mode": "advanced",
+        "prompt": "silver hair",
+        "negative": "lowres, blurry",
+        "calls": 1,
+    }
+    assert rendered["normalControls"] == {
+        "mode": "normal",
+        "prompt": "silver hair, starry sky",
+        "negative": "",
+        "calls": 1,
+    }
+
+
+LEXICON_ADMIN_FORM_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const { lexiconTagProblem, lexiconCreatePayload, lexiconPatchPayload } = await import(moduleUrl);
+const valid = { category: 'style', en: '  oil painting ', zh: ' 油画 ' };
+process.stdout.write(JSON.stringify({
+  create: lexiconCreatePayload(valid),
+  blankEn: lexiconTagProblem({ category: 'style', en: '   ', zh: '油画' }),
+  blankZh: lexiconTagProblem({ category: 'style', en: 'oil', zh: '  ' }),
+  badCategory: lexiconTagProblem({ category: 'unknown', en: 'oil', zh: '油画' }),
+  tooLong: lexiconTagProblem({ category: 'style', en: 'x'.repeat(201), zh: '油画' }),
+  unchanged: lexiconPatchPayload(
+    { category: 'style', en: 'oil', zh: '油画' },
+    { category: 'style', en: 'oil', zh: '油画' }
+  ),
+  changedCategory: lexiconPatchPayload(
+    { category: 'hair', en: 'oil', zh: '油画' },
+    { category: 'style', en: 'oil', zh: '油画' }
+  ),
+  changedEn: lexiconPatchPayload(
+    { category: 'style', en: ' new oil ', zh: '油画' },
+    { category: 'style', en: 'oil', zh: '油画' }
+  ),
+}));
+"""
+
+
+@requires_node
+def test_lexicon_admin_form_checks_required_fields_and_sends_only_changes(tmp_path: Path) -> None:
+    """#108：管理员新增 / 编辑先做本地校验；编辑只发改过的字段，避免无意义写入。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库管理员表单校验应当在 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_ADMIN_FORM_HARNESS, LEXICON_JS, tmp_path)
+    assert rendered["create"] == {
+        "payload": {"category": "style", "en": "oil painting", "zh": "油画"}
+    }
+    for key in ("blankEn", "blankZh", "badCategory", "tooLong"):
+        assert rendered[key], key
+    assert rendered["unchanged"]["error"]
+    assert rendered["changedCategory"] == {"payload": {"category": "hair"}}
+    assert rendered["changedEn"] == {"payload": {"en": "new oil"}}
+
+
+LEXICON_RENDER_HARNESS = (
+    """
+const [, , moduleUrl] = process.argv;
+const {
+  renderLexiconTagList, renderLexiconCategories, renderLexiconSelection, ALL_CATEGORY
+} = await import(moduleUrl);
+"""
+    + LEXICON_SAMPLE_TAGS_JS
+    + """
+function makeNode(tag) {
+  return {
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    title: '',
+    type: '',
+    attributes: {},
+    listeners: {},
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren() { this.children.length = 0; },
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, name)
+        ? this.attributes[name] : null;
+    },
+  };
+}
+const doc = { createElement: (tag) => makeNode(tag) };
+function textOf(node) {
+  return [node.textContent].concat(node.children.map(textOf)).join('|');
+}
+function buttonsOf(node) {
+  const out = [];
+  if (node.tag === 'button') {
+    out.push({
+      text: node.textContent,
+      className: node.className,
+      pressed: node.getAttribute('aria-pressed'),
+      label: node.getAttribute('aria-label'),
+    });
+  }
+  node.children.forEach((child) => { out.push(...buttonsOf(child)); });
+  return out;
+}
+const tags = TAGS.slice(0, 2);
+const selection = { positive: ['silver_hair'], negative: [] };
+const shown = makeNode('div');
+renderLexiconTagList(shown, tags, {
+  bilingual: true, selection, canManage: false, onSelect() {}, onEdit() {}, onDelete() {}
+}, doc);
+const englishOnly = makeNode('div');
+renderLexiconTagList(englishOnly, tags, { bilingual: false, selection }, doc);
+const admin = makeNode('div');
+renderLexiconTagList(admin, tags, {
+  bilingual: true, selection, canManage: true, onSelect() {}, onEdit() {}, onDelete() {}
+}, doc);
+const cats = makeNode('div');
+let chosen = null;
+renderLexiconCategories(cats, 'hair', (id) => { chosen = id; }, doc);
+const catButtons = cats.children.map((child) => ({
+  text: child.textContent,
+  selected: child.getAttribute('aria-selected'),
+  role: child.getAttribute('role'),
+}));
+cats.children.find((child) => child.textContent === '画风').listeners.click[0]();
+const selected = makeNode('ul');
+renderLexiconSelection(selected, selection.positive, TAGS, {
+  bilingual: true, pool: 'positive', onRemove() {}
+}, doc);
+const emptySelected = makeNode('ul');
+renderLexiconSelection(emptySelected, [], TAGS, {
+  bilingual: true, pool: 'negative', onRemove() {}
+}, doc);
+process.stdout.write(JSON.stringify({
+  shownText: textOf(shown),
+  shownButtons: buttonsOf(shown),
+  englishText: textOf(englishOnly),
+  adminButtonTexts: buttonsOf(admin).map((button) => button.text),
+  catCount: catButtons.length,
+  firstCat: catButtons[0],
+  lastCat: catButtons[catButtons.length - 1],
+  hairCat: catButtons.find((button) => button.text === '发型'),
+  chosen,
+  selectedText: textOf(selected),
+  selectedButtons: buttonsOf(selected),
+  emptyText: textOf(emptySelected),
+}));
+"""
+)
+
+
+@requires_node
+def test_lexicon_render_helpers_show_bilingual_text_and_admin_only_actions(
+    tmp_path: Path,
+) -> None:
+    """#108：中英对照只影响展示；游客看不到编辑 / 删除，管理员才有入口。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库卡片渲染应当在 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_RENDER_HARNESS, LEXICON_JS, tmp_path)
+    assert "silver hair" in rendered["shownText"]
+    assert "银发" in rendered["shownText"]
+    assert "银发" not in rendered["englishText"]
+    assert "silver hair" in rendered["englishText"]
+    shown_texts = [button["text"] for button in rendered["shownButtons"]]
+    assert shown_texts == ["正向", "负向", "正向", "负向"]
+    assert rendered["shownButtons"][0]["pressed"] == "true"
+    assert rendered["shownButtons"][1]["pressed"] == "false"
+    assert rendered["adminButtonTexts"] == [
+        "正向", "负向", "编辑", "删除", "正向", "负向", "编辑", "删除",
+    ]
+    assert "删除" in rendered["adminButtonTexts"]
+
+    assert rendered["catCount"] == 20
+    assert rendered["firstCat"]["text"] == "全部"
+    assert rendered["lastCat"]["text"] == "长句"
+    assert rendered["hairCat"]["selected"] == "true"
+    assert rendered["catCount"] and rendered["chosen"] == "style"
+    assert "silver hair" in rendered["selectedText"]
+    assert "银发" in rendered["selectedText"]
+    assert [button["text"] for button in rendered["selectedButtons"]] == ["移除"]
+    assert "未选择" in rendered["emptyText"]
+
+
+def test_lexicon_page_wires_public_read_and_admin_controls_behind_role() -> None:
+    """#108：游客可浏览 / 组合 / 导入；管理员增删改入口只在管理员身份下显示。"""
+
+    assert LEXICON_HTML.is_file(), "词库页应当是 static/lexicon.html（#108）"
+    text = LEXICON_HTML.read_text(encoding="utf-8")
+    assert '<body class="page-lexicon">' in text
+    assert '<header id="site-nav"></header>' in text
+    assert '<link rel="stylesheet" href="/theme.css">' in text
+    assert "/js/lexicon.js" in text
+    assert "/js/api.js" in text
+    assert "/js/nav.js" in text
+    for marker in (
+        'id="lexicon-status"',
+        'id="lexicon-error"',
+        'id="lexicon-categories"',
+        'id="lexicon-tags"',
+        'id="lexicon-search"',
+        'id="lexicon-bilingual"',
+        'id="lexicon-random-count"',
+        'id="lexicon-random-positive"',
+        'id="lexicon-random-negative"',
+        'id="lexicon-positive-list"',
+        'id="lexicon-negative-list"',
+        'id="lexicon-clear"',
+        'id="lexicon-import"',
+        'id="lexicon-admin"',
+        'id="lexicon-add"',
+        'id="lexicon-dialog"',
+        'id="lexicon-form"',
+        'id="lexicon-dialog-error"',
+    ):
+        assert marker in text, marker
+    assert re.search(r'<section[^>]*id="lexicon-admin"[^>]*\bhidden\b', text)
+    assert re.search(r'id="lexicon-status"[^>]*role="status"', text)
+    assert re.search(r'id="lexicon-error"[^>]*role="alert"', text)
+    for name in (
+        "renderNav(",
+        "currentUser(",
+        "unreadForNav(",
+        "listLexiconTags",
+        "createLexiconTag",
+        "updateLexiconTag",
+        "deleteLexiconTag",
+        "filterLexiconTags",
+        "randomLexiconTags",
+        "renderLexiconTagList",
+        "renderLexiconCategories",
+        "renderLexiconSelection",
+        "writeLexiconImport",
+        "lexiconCreatePayload",
+        "lexiconPatchPayload",
+    ):
+        assert name in text, name
+    assert re.search(r"account\.role\s*===\s*'admin'", text)
+    assert "account.status !== 'frozen'" in text
+    assert "window.sessionStorage" in text
+    assert "/index.html?login=1" in text
+    for forbidden in ("innerHTML", "img.src", "/images/", "<style", 'style="'):
+        assert forbidden not in text, forbidden
+
+
+def test_index_page_consumes_the_lexicon_import_without_other_form_fields() -> None:
+    """#108 AC：文生图页读取 sessionStorage 导入，只改 mode / prompt / negative 三个字段。"""
+
+    text = INDEX_HTML.read_text(encoding="utf-8")
+    assert "/js/lexicon.js" in text
+    assert "readLexiconImport" in text
+    assert "applyLexiconImportToForm" in text
+    assert "window.sessionStorage" in text
+    assert "syncMode()" in text
+    assert "applyLexiconImportToForm(imported" in text
+    # 导入函数只把三个控件交给 lexicon.js；其它表单项不在这个调用里。
+    match = re.search(
+        r"function applyLexiconImport\(\) \{(.*?)\n    \}", text, flags=re.DOTALL
+    )
+    assert match is not None, "index.html 应有 applyLexiconImport()"
+    body = match.group(1)
+    for touched in ("modeEl", "promptEl", "negativeEl", "syncMode"):
+        assert touched in body, touched
+    for untouched in (
+        "modelEl", "resolutionEl", "countEl", "seedEl", "stepsEl", "cfgEl",
+        "samplerEl", "schedulerEl", "denoiseEl", "customSizeEl",
+    ):
+        assert untouched not in body, untouched
+
+
+LEXICON_API_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const calls = [];
+let nextBody = null;
+globalThis.fetch = async (path, options) => {
+  calls.push({
+    path,
+    method: options && options.method ? options.method : 'GET',
+    body: options && options.body ? JSON.parse(options.body) : null,
+  });
+  const body = nextBody;
+  return {
+    ok: true,
+    status: body === null ? 204 : 200,
+    json: async () => {
+      if (body === null) { throw new Error('no body'); }
+      return body;
+    },
+  };
+};
+const api = await import(moduleUrl);
+nextBody = {
+  version: 3,
+  tags: [{ id: 'a', category: 'style', en: 'a', zh: '甲', aliases_zh: [] }],
+};
+const listed = await api.listLexiconTags();
+nextBody = { tag: { id: 'a', category: 'style', en: 'a', zh: '甲', aliases_zh: [] } };
+const created = await api.createLexiconTag({ category: 'style', en: 'a', zh: '甲' });
+nextBody = { tag: { id: 'a', category: 'style', en: 'a', zh: '乙', aliases_zh: [] } };
+const updated = await api.updateLexiconTag('tag id', { zh: '乙' });
+nextBody = null;
+const deleted = await api.deleteLexiconTag('tag id');
+process.stdout.write(JSON.stringify({
+  listed, created, updated, deleted: deleted === undefined ? null : deleted, calls,
+}));
+"""
+
+
+@requires_node
+def test_lexicon_api_wrappers_use_the_documented_routes_and_methods(tmp_path: Path) -> None:
+    """#105 / #108：公开读 GET；管理员写 POST / PATCH / DELETE，id 进 URL 前编码。"""
+
+    rendered = _run_harness(LEXICON_API_HARNESS, API_JS, tmp_path)
+    assert rendered["listed"]["version"] == 3
+    assert rendered["created"]["zh"] == "甲"
+    assert rendered["updated"]["zh"] == "乙"
+    assert rendered["deleted"] is None
+    assert rendered["calls"] == [
+        {"path": "/api/lexicon/tags", "method": "GET", "body": None},
+        {
+            "path": "/api/lexicon/tags",
+            "method": "POST",
+            "body": {"category": "style", "en": "a", "zh": "甲"},
+        },
+        {
+            "path": "/api/lexicon/tags/tag%20id",
+            "method": "PATCH",
+            "body": {"zh": "乙"},
+        },
+        {"path": "/api/lexicon/tags/tag%20id", "method": "DELETE", "body": None},
+    ]

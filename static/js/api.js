@@ -439,3 +439,50 @@ export async function rejectSubmission(id, reason) {
   }
   return result.data.submission;
 }
+
+// ---- 词库（#105 / #108）：公开读，管理员增 / 改 / 软删 ----
+
+/** 全部启用词条（游客可读）。返回 `{version, tags}`；页面本地过滤与随机，不逐条请求。 */
+export async function listLexiconTags() {
+  const result = await requestJson('/api/lexicon/tags');
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data;
+}
+
+/** 管理员新增词条：只发 category / en / zh（id 与别名由服务端决定），返回新词条。 */
+export async function createLexiconTag(payload) {
+  const result = await requestJson('/api/lexicon/tags', jsonBody(payload));
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.tag;
+}
+
+/** 管理员编辑词条：payload 只含改过的 category / en / zh，返回更新后的词条。 */
+export async function updateLexiconTag(id, payload) {
+  const result = await requestJson(
+    '/api/lexicon/tags/' + encodeURIComponent(id),
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }
+  );
+  if (!result.ok || !result.data) {
+    throw parseError(result.status, result.data);
+  }
+  return result.data.tag;
+}
+
+/** 管理员软删词条（204，无响应体）；已软删 / 不存在由服务端回 404。 */
+export async function deleteLexiconTag(id) {
+  const result = await requestJson(
+    '/api/lexicon/tags/' + encodeURIComponent(id),
+    { method: 'DELETE' }
+  );
+  if (!result.ok) {
+    throw parseError(result.status, result.data);
+  }
+}

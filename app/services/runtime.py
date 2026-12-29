@@ -110,7 +110,8 @@ class Runtime:
             self.models,
             self.text_gate,
             # 没配 DRAWRTAI_PROMPT_KEY 时是 None：普通模式会明确 504，而不是偷偷退回原文（#7）。
-            rewriter=build_rewriter(settings),
+            # v0.4 RAG 注入（#107）：普通模式改写前用检索层取参考词条；开关在 build_rewriter 里。
+            rewriter=build_rewriter(settings, retriever=self.retrieval),
         )
 
     def start(self) -> None:

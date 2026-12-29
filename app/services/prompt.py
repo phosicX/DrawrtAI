@@ -18,11 +18,18 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from app.core.config import Settings
+from app.services.lexicon import LexiconTagItem
 from app.services.llm import REASON_BAD_RESPONSE, ChatClient, LlmUnavailable
+from app.services.rag_types import TagRetriever
+
+logger = logging.getLogger("drawrtai")
 
 #: 每次生成都追加、且不向用户展示的负向词（AC 固定值，顺序即输出顺序）。
 MANDATORY_NEGATIVES: tuple[str, ...] = (
@@ -230,33 +237,99 @@ class RewriteUnavailable(Exception):
 #: 仍然报 `E_LLM_TIMEOUT`（八码里没有"配置错误"这一类）。
 REASON_UNCONFIGURED = "unconfigured"
 
+#: RAG 注入取回的参考词条数（#107、ADR-0009 §4 决定 17/18：检索 top-k 默认 6）。
+REFERENCE_TOP_K = 6
+
 
 class LlmRewriter:
     """把 `ChatClient` 包成「按写法模板改写提示词」的改写器，只认结构化 JSON 答案。
 
     不可用（超时 / 不可达 / 拒答 / 返回看不懂）时抛 `RewriteUnavailable(reason)`。
+    传入 `retriever` 时，先把「用户描述 + 画风」检索到的 top-k 词条作为参考上下文注入
+    user 消息；检索失败 / 无命中就退回无 RAG 的消息继续改写（#107）。
     """
 
-    def __init__(self, client: ChatClient) -> None:
+    def __init__(
+        self, client: ChatClient, *, retriever: TagRetriever | None = None
+    ) -> None:
         self._client = client
+        self._retriever = retriever
 
     def rewrite(
         self, text: str, *, template: PromptTemplate, paint_style: str
     ) -> RewriteAnswer:
+        references: list[LexiconTagItem] = []
+        retriever = self._retriever
+        if retriever is not None:
+            references = _reference_tags(
+                retriever, query=_retrieval_query(text, paint_style)
+            )
         try:
             answer = self._client.complete(
                 system=template.system_prompt,
-                user=_user_message(text, paint_style),
+                user=_user_message(text, paint_style, references=references),
             )
         except LlmUnavailable as exc:
             raise RewriteUnavailable(exc.reason) from exc
         return parse_rewrite(answer)
 
 
-def _user_message(text: str, paint_style: str) -> str:
-    """送改写的用户消息：只有描述与画风要求，JSON 契约在 system 里。"""
+def _retrieval_query(text: str, paint_style: str) -> str:
+    """检索 query = 用户描述 + 画风（空画风不占位）；原文绝不写进日志。"""
 
-    return f"画面描述：\n{text}\n\n画风要求：{paint_style}"
+    style = paint_style.strip()
+    return f"{text}\n{style}" if style else text
+
+
+def _reference_tags(retriever: TagRetriever, *, query: str) -> list[LexiconTagItem]:
+    """检索参考词条；任何失败都降级为空列表（无 RAG 继续改写），绝不阻塞改写。
+
+    日志只记 top_k / 命中条数 / 词条 id / 耗时 / 是否降级，不记 query 原文与词条全文。
+    检索层内部退关键词时是否降级由它自己的 `rag retrieval` 日志记录（#106）；这里只在
+    注入兜底（检索直接抛错）时补 `degraded=True`，不重复断言"未降级"。
+    """
+
+    started = time.perf_counter()
+    try:
+        found = list(retriever.search_tags(query, limit=REFERENCE_TOP_K))
+    except Exception as exc:  # noqa: BLE001 - 检索只是增强，任何异常都不能阻塞改写
+        logger.warning(
+            "rag inject top_k=%d hits=0 ids=[] elapsed_ms=%.1f degraded=True reason=%s",
+            REFERENCE_TOP_K,
+            (time.perf_counter() - started) * 1000.0,
+            type(exc).__name__,
+        )
+        return []
+    tags = found[:REFERENCE_TOP_K]
+    logger.info(
+        "rag inject top_k=%d hits=%d ids=%s elapsed_ms=%.1f",
+        REFERENCE_TOP_K,
+        len(tags),
+        [tag.id for tag in tags],
+        (time.perf_counter() - started) * 1000.0,
+    )
+    return tags
+
+
+def _user_message(
+    text: str, paint_style: str, *, references: Sequence[LexiconTagItem] = ()
+) -> str:
+    """送改写的用户消息：描述与画风要求，加了检索结果就再附一段参考词条。
+
+    JSON 契约仍在 system 里；没有参考词条时输出与 v0.3.1 逐字节一致（开关关闭 = 旧行为）。
+    """
+
+    message = f"画面描述：\n{text}\n\n画风要求：{paint_style}"
+    if not references:
+        return message
+    lines = [
+        f"- {tag.en}（{tag.zh}）" if tag.zh else f"- {tag.en}" for tag in references
+    ]
+    return (
+        f"{message}\n\n"
+        "可参考的词库词条（仅供改写参考，不必全部使用；与画面无关的请忽略）：\n"
+        + "\n".join(lines)
+    )
 
 
 def parse_rewrite(answer: str) -> RewriteAnswer:
@@ -317,8 +390,13 @@ def _as_text(value: object, *, allow_empty: bool = False) -> str | None:
     return text
 
 
-def build_rewriter(settings: Settings) -> LlmRewriter | None:
-    """按配置装一个改写器。没配 key = 普通模式不可用（不是"退回原文"）。"""
+def build_rewriter(
+    settings: Settings, *, retriever: TagRetriever | None = None
+) -> LlmRewriter | None:
+    """按配置装一个改写器。没配 key = 普通模式不可用（不是"退回原文"）。
+
+    `DRAWRTAI_RAG_ENABLED=false` 时不挂检索器：改写消息与 v0.3.1 完全一致（#107）。
+    """
 
     if not settings.prompt_key:
         return None
@@ -328,5 +406,6 @@ def build_rewriter(settings: Settings) -> LlmRewriter | None:
             key=settings.prompt_key,
             model=settings.prompt_model,
             timeout_s=settings.prompt_timeout_s,
-        )
+        ),
+        retriever=retriever if settings.rag_enabled else None,
     )

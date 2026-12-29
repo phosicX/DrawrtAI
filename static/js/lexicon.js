@@ -137,6 +137,20 @@ export function addToSelection(selection, tagId, pool) {
   return next;
 }
 
+/**
+ * 用一批随机词条替换指定池；同一批 id 会从另一侧移除，保持「一个词条只在一侧」的约束。
+ */
+export function replacePoolSelection(selection, pool, ids) {
+  const next = copySelection(selection);
+  const target = pool === 'negative' ? 'negative' : 'positive';
+  const other = target === 'positive' ? 'negative' : 'positive';
+  const picked = (Array.isArray(ids) ? ids : []).slice();
+  const pickedSet = new Set(picked);
+  next[target] = picked;
+  next[other] = next[other].filter(function (id) { return !pickedSet.has(id); });
+  return next;
+}
+
 /** 从指定池移除一个词条；返回新状态。 */
 export function removeFromSelection(selection, tagId, pool) {
   const next = copySelection(selection);
@@ -347,6 +361,7 @@ export function renderLexiconCategories(container, activeCategory, onChoose, doc
   entries.forEach(function (entry) {
     const button = documentRef.createElement('button');
     button.type = 'button';
+    button.className = 'btn';
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', entry.id === activeCategory ? 'true' : 'false');
     button.textContent = entry.label;
@@ -378,7 +393,7 @@ export function renderLexiconTagList(container, tags, options, doc) {
       return;
     }
     const item = documentRef.createElement('article');
-    item.className = 'lexicon-tag';
+    item.className = 'card lexicon-tag';
 
     const text = documentRef.createElement('div');
     text.className = 'lexicon-tag-text';

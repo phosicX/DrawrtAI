@@ -3222,7 +3222,7 @@ def test_gallery_page_wires_the_submission_module_and_shared_components() -> Non
     assert '/js/work-detail.js' in text
     assert 'workPageRange' in text
     assert 'class="dialog"' in text
-    assert 'class="form"' in text
+    assert 'class="form form--stack"' in text
     assert 'class="btn' in text
     assert "通过审批后不能改回" in text
     assert "innerHTML" not in SUBMISSION_JS.read_text(encoding="utf-8")
@@ -4438,7 +4438,7 @@ LEXICON_SELECTION_HARNESS = (
     """
 const [, , moduleUrl] = process.argv;
 const {
-  emptySelection, addToSelection, removeFromSelection, pruneSelection
+  emptySelection, addToSelection, replacePoolSelection, removeFromSelection, pruneSelection
 } = await import(moduleUrl);
 """
     + LEXICON_SAMPLE_TAGS_JS
@@ -4457,12 +4457,18 @@ selection = removeFromSelection(selection, 'silver_hair', 'negative');
 const removed = selection.negative.includes('silver_hair');
 selection = addToSelection(selection, 'ghost', 'positive');
 const pruned = pruneSelection(selection, TAGS);
+const replaced = replacePoolSelection(
+  { positive: ['starry_sky'], negative: ['lowres', 'silver_hair'] },
+  'positive',
+  ['lowres', 'starry_sky']
+);
 process.stdout.write(JSON.stringify({
   negativeTagInPositive,
   moved,
   positiveTagInNegative,
   removed,
   pruned,
+  replaced,
 }));
 """
 )
@@ -4481,6 +4487,10 @@ def test_lexicon_any_tag_can_join_either_pool_and_moves_between_them(tmp_path: P
     assert rendered["positiveTagInNegative"] is True
     assert rendered["removed"] is False
     assert rendered["pruned"] == {"positive": [], "negative": ["lowres"]}
+    assert rendered["replaced"] == {
+        "positive": ["lowres", "starry_sky"],
+        "negative": ["silver_hair"],
+    }
 
 
 LEXICON_IMPORT_HARNESS = """
@@ -4747,6 +4757,7 @@ const catButtons = cats.children.map((child) => ({
   text: child.textContent,
   selected: child.getAttribute('aria-selected'),
   role: child.getAttribute('role'),
+  className: child.className,
 }));
 cats.children.find((child) => child.textContent === '画风').listeners.click[0]();
 const selected = makeNode('ul');
@@ -4760,6 +4771,7 @@ renderLexiconSelection(emptySelected, [], TAGS, {
 process.stdout.write(JSON.stringify({
   shownText: textOf(shown),
   shownButtons: buttonsOf(shown),
+  firstItemClass: shown.children[0].className,
   englishText: textOf(englishOnly),
   adminButtonTexts: buttonsOf(admin).map((button) => button.text),
   catCount: catButtons.length,
@@ -4793,6 +4805,8 @@ def test_lexicon_render_helpers_show_bilingual_text_and_admin_only_actions(
     assert shown_texts == ["正向", "负向", "正向", "负向"]
     assert rendered["shownButtons"][0]["pressed"] == "true"
     assert rendered["shownButtons"][1]["pressed"] == "false"
+    assert "card" in rendered["firstItemClass"]
+    assert "lexicon-tag" in rendered["firstItemClass"]
     assert rendered["adminButtonTexts"] == [
         "正向", "负向", "编辑", "删除", "正向", "负向", "编辑", "删除",
     ]
@@ -4800,6 +4814,7 @@ def test_lexicon_render_helpers_show_bilingual_text_and_admin_only_actions(
 
     assert rendered["catCount"] == 20
     assert rendered["firstCat"]["text"] == "全部"
+    assert rendered["firstCat"]["className"] == "btn"
     assert rendered["lastCat"]["text"] == "长句"
     assert rendered["hairCat"]["selected"] == "true"
     assert rendered["catCount"] and rendered["chosen"] == "style"
@@ -4854,6 +4869,7 @@ def test_lexicon_page_wires_public_read_and_admin_controls_behind_role() -> None
         "deleteLexiconTag",
         "filterLexiconTags",
         "randomLexiconTags",
+        "replacePoolSelection",
         "renderLexiconTagList",
         "renderLexiconCategories",
         "renderLexiconSelection",

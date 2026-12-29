@@ -343,6 +343,11 @@ a.card:focus-visible {
   margin: 0;
 }
 
+.form--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
 .form label,
 .field-group label {
   color: var(--color-text-strong);
@@ -350,7 +355,7 @@ a.card:focus-visible {
   font-weight: 500;
 }
 
-.form :is(input[type="text"], input[type="email"], input[type="password"], input[type="number"],
+.form :is(input[type="text"], input[type="email"], input[type="password"], input[type="search"], input[type="number"],
     select, textarea),
 .field-group :is(input[type="text"], input[type="number"], select) {
   font: inherit;
@@ -371,7 +376,8 @@ a.card:focus-visible {
 
 .form input[type="text"],
 .form input[type="email"],
-.form input[type="password"] {
+.form input[type="password"],
+.form input[type="search"] {
   flex: 1 1 14rem;
 }
 
@@ -461,6 +467,10 @@ a.card:focus-visible {
 
 .dialog label {
   min-width: 5rem;
+}
+
+.dialog .form--stack label {
+  min-width: 0;
 }
 
 .dialog textarea {
@@ -902,15 +912,6 @@ body.page-gallery #submit-dialog {
   max-width: min(38rem, 92vw);
 }
 
-body.page-gallery #submit-dialog .form {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-body.page-gallery #submit-dialog label {
-  min-width: 0;
-}
-
 /* ---- 页面：后台 ---- */
 
 body.page-admin {
@@ -980,22 +981,6 @@ body.page-lexicon .lexicon-actions {
   margin: var(--space-3) 0;
 }
 
-body.page-lexicon .lexicon-toolbar input[type="search"] {
-  flex: 1 1 14rem;
-  min-width: 0;
-  padding: var(--control-padding-y) var(--control-padding-x-compact);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: var(--font-size-md);
-}
-
-body.page-lexicon .lexicon-toolbar input[type="search"]:hover:not(:disabled) {
-  border-color: var(--color-text-muted);
-}
-
 body.page-lexicon .lexicon-categories {
   margin: var(--space-3) 0;
 }
@@ -1018,9 +1003,6 @@ body.page-lexicon .lexicon-tag {
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border: var(--border-width) solid var(--color-border-soft);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-soft);
 }
 
 body.page-lexicon .lexicon-tag-text {
@@ -1102,15 +1084,6 @@ body.page-lexicon .lexicon-selected-zh {
 
 body.page-lexicon .lexicon-admin {
   margin-top: var(--space-4);
-}
-
-body.page-lexicon #lexicon-dialog .form {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-body.page-lexicon #lexicon-dialog label {
-  min-width: 0;
 }
 
 /* ---- 小屏 ---- */

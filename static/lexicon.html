@@ -71,7 +71,7 @@
 
   <dialog id="lexicon-dialog" class="dialog">
     <h2 id="lexicon-dialog-title">新增词条</h2>
-    <form id="lexicon-form" class="form">
+    <form id="lexicon-form" class="form form--stack">
       <label for="lexicon-form-category">分类</label>
       <select id="lexicon-form-category"></select>
       <label for="lexicon-form-en">英文写法</label>
@@ -107,6 +107,7 @@
       lexiconPatchPayload,
       pruneSelection,
       randomLexiconTags,
+      replacePoolSelection,
       removeFromSelection,
       renderLexiconCategories,
       renderLexiconSelection,
@@ -274,9 +275,7 @@
         importStatusEl.textContent = '没有可随机的' + label + '词条。';
         return;
       }
-      selection = polarity === 'negative'
-        ? { positive: selection.positive, negative: ids }
-        : { positive: ids, negative: selection.negative };
+      selection = replacePoolSelection(selection, polarity, ids);
       importStatusEl.textContent = '已随机生成 ' + ids.length + ' 个' + label + '词条。';
       render();
     }

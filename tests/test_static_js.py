@@ -2992,6 +2992,7 @@ def test_frontend_usage_doc_documents_variables_and_the_four_components() -> Non
         ".btn",
         ".card",
         ".form",
+        ".form--stack",
         ".dialog",
         "画廊",
         "后台",
@@ -4646,6 +4647,65 @@ def test_lexicon_import_patch_only_replaces_mode_and_prompt_fields(tmp_path: Pat
     }
 
 
+LEXICON_NEGATIVE_ONLY_HARNESS = """
+const [, , moduleUrl] = process.argv;
+const {
+  LEXICON_IMPORT_KEY,
+  lexiconImportProblem,
+  writeLexiconImport,
+  readLexiconImport,
+} = await import(moduleUrl);
+function fakeStorage() {
+  const data = new Map();
+  return {
+    getItem(key) { return data.has(key) ? data.get(key) : null; },
+    setItem(key, value) { data.set(key, String(value)); },
+    removeItem(key) { data.delete(key); },
+  };
+}
+const writeStorage = fakeStorage();
+const written = writeLexiconImport(writeStorage, [], ['lowres']);
+const afterWrite = writeStorage.getItem(LEXICON_IMPORT_KEY);
+const tampered = fakeStorage();
+tampered.setItem(
+  LEXICON_IMPORT_KEY,
+  JSON.stringify({ mode: 'advanced', positive: [], negative: ['lowres'] })
+);
+const read = readLexiconImport(tampered);
+process.stdout.write(JSON.stringify({
+  empty: lexiconImportProblem([], []),
+  negativeOnly: lexiconImportProblem([], ['lowres']),
+  positiveOnly: lexiconImportProblem(['silver hair'], []),
+  advanced: lexiconImportProblem(['silver hair'], ['lowres']),
+  written,
+  afterWrite,
+  read,
+  afterRead: tampered.getItem(LEXICON_IMPORT_KEY),
+}));
+"""
+
+
+@requires_node
+def test_lexicon_import_blocks_negative_only_selection_and_tampered_storage(
+    tmp_path: Path,
+) -> None:
+    """#108 review：正向提示词必填——只选负向不能写入导入交接，坏载荷也不会进高级空表单。"""
+
+    if not LEXICON_JS.is_file():
+        pytest.fail("词库导入的业务约束应当在 static/js/lexicon.js 里（#108）")
+
+    rendered = _run_harness(LEXICON_NEGATIVE_ONLY_HARNESS, LEXICON_JS, tmp_path)
+    assert rendered["empty"]
+    assert rendered["negativeOnly"]
+    assert "正向" in rendered["negativeOnly"]
+    assert rendered["positiveOnly"] == ""
+    assert rendered["advanced"] == ""
+    assert rendered["written"] is None
+    assert rendered["afterWrite"] is None
+    assert rendered["read"] is None
+    assert rendered["afterRead"] is None
+
+
 LEXICON_ADMIN_FORM_HARNESS = """
 const [, , moduleUrl] = process.argv;
 const { lexiconTagProblem, lexiconCreatePayload, lexiconPatchPayload } = await import(moduleUrl);
@@ -4806,6 +4866,7 @@ def test_lexicon_render_helpers_show_bilingual_text_and_admin_only_actions(
     assert rendered["shownButtons"][0]["pressed"] == "true"
     assert rendered["shownButtons"][1]["pressed"] == "false"
     assert "card" in rendered["firstItemClass"]
+    assert "gallery-card" in rendered["firstItemClass"]
     assert "lexicon-tag" in rendered["firstItemClass"]
     assert rendered["adminButtonTexts"] == [
         "正向", "负向", "编辑", "删除", "正向", "负向", "编辑", "删除",
@@ -4835,6 +4896,7 @@ def test_lexicon_page_wires_public_read_and_admin_controls_behind_role() -> None
     assert "/js/lexicon.js" in text
     assert "/js/api.js" in text
     assert "/js/nav.js" in text
+    assert 'class="gallery lexicon-tags"' in text
     for marker in (
         'id="lexicon-status"',
         'id="lexicon-error"',
@@ -4874,6 +4936,7 @@ def test_lexicon_page_wires_public_read_and_admin_controls_behind_role() -> None
         "renderLexiconCategories",
         "renderLexiconSelection",
         "writeLexiconImport",
+        "lexiconImportProblem",
         "lexiconCreatePayload",
         "lexiconPatchPayload",
     ):
@@ -4896,6 +4959,7 @@ def test_index_page_consumes_the_lexicon_import_without_other_form_fields() -> N
     assert "window.sessionStorage" in text
     assert "syncMode()" in text
     assert "applyLexiconImportToForm(imported" in text
+    assert "请先填写正向提示词" in text
     # 导入函数只把三个控件交给 lexicon.js；其它表单项不在这个调用里。
     match = re.search(
         r"function applyLexiconImport\(\) \{(.*?)\n    \}", text, flags=re.DOTALL

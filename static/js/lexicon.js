@@ -210,12 +210,28 @@ export function lexiconImportPlan(positiveWords, negativeWords) {
   };
 }
 
-/** 写 sessionStorage（只写英文词 + mode）；没有任何已选词时返回 null，不写空载荷。 */
+/**
+ * 导入前的业务约束：正向提示词必填，所以只选负向词不能单独导入。
+ * 返回 '' 表示可导入，否则是一句给用户看的中文提示。
+ */
+export function lexiconImportProblem(positiveWords, negativeWords) {
+  const positive = cleanWords(positiveWords);
+  const negative = cleanWords(negativeWords);
+  if (positive.length > 0) {
+    return '';
+  }
+  if (negative.length > 0) {
+    return '负向词条不能单独导入：请先至少选择一个正向词条（正向提示词必填）。';
+  }
+  return '请先选择至少一个词条。';
+}
+
+/** 写 sessionStorage（只写英文词 + mode）；空词表或只选负向词返回 null，不写无效载荷。 */
 export function writeLexiconImport(storage, positiveWords, negativeWords) {
-  const plan = lexiconImportPlan(positiveWords, negativeWords);
-  if (plan.positive.length === 0 && plan.negative.length === 0) {
+  if (lexiconImportProblem(positiveWords, negativeWords)) {
     return null;
   }
+  const plan = lexiconImportPlan(positiveWords, negativeWords);
   storage.setItem(LEXICON_IMPORT_KEY, JSON.stringify({
     mode: plan.mode,
     positive: plan.positive,
@@ -253,7 +269,7 @@ export function readLexiconImport(storage) {
     return null;
   }
   const plan = lexiconImportPlan(data.positive, data.negative);
-  if (plan.positive.length === 0 && plan.negative.length === 0) {
+  if (lexiconImportProblem(plan.positive, plan.negative)) {
     return null;
   }
   return plan;
@@ -393,7 +409,7 @@ export function renderLexiconTagList(container, tags, options, doc) {
       return;
     }
     const item = documentRef.createElement('article');
-    item.className = 'card lexicon-tag';
+    item.className = 'card gallery-card lexicon-tag';
 
     const text = documentRef.createElement('div');
     text.className = 'lexicon-tag-text';

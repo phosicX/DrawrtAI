@@ -38,7 +38,7 @@
         随机正向取非负向分类，随机负向只取「负向」分类；随机结果会替换对应一侧的已选词。
       </p>
       <p id="lexicon-empty" class="muted" hidden>没有匹配的词条。</p>
-      <div id="lexicon-tags" class="lexicon-tags"></div>
+      <div id="lexicon-tags" class="gallery lexicon-tags"></div>
     </section>
 
     <aside class="card lexicon-selection" aria-labelledby="lexicon-selection-title">
@@ -103,6 +103,7 @@
       addToSelection,
       emptySelection,
       filterLexiconTags,
+      lexiconImportProblem,
       lexiconCreatePayload,
       lexiconPatchPayload,
       pruneSelection,
@@ -388,6 +389,11 @@
       errorEl.textContent = '';
       const positiveWords = selectedWords(selection.positive);
       const negativeWords = selectedWords(selection.negative);
+      const problem = lexiconImportProblem(positiveWords, negativeWords);
+      if (problem) {
+        importStatusEl.textContent = problem;
+        return;
+      }
       let plan = null;
       try {
         plan = writeLexiconImport(window.sessionStorage, positiveWords, negativeWords);

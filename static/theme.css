@@ -990,22 +990,8 @@ body.page-lexicon .lexicon-hint {
   font-size: var(--font-size-sm);
 }
 
-body.page-lexicon .lexicon-tags {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: var(--space-2);
-}
-
-body.page-lexicon .lexicon-tag {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-}
-
 body.page-lexicon .lexicon-tag-text {
+  flex: 1 1 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -1106,10 +1092,6 @@ body.page-lexicon .lexicon-admin {
   }
 
   body.page-lexicon .lexicon-layout {
-    grid-template-columns: 1fr;
-  }
-
-  body.page-lexicon .lexicon-tags {
     grid-template-columns: 1fr;
   }
 

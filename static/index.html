@@ -298,8 +298,12 @@
         const rest = query.toString();
         history.replaceState(null, '', location.pathname + (rest ? '?' + rest : ''));
       }
-      statusEl.textContent = '已从词库导入 ' +
-        (imported.positive.length + imported.negative.length) + ' 个词条，可直接生成。';
+      if (imported.prompt) {
+        statusEl.textContent = '已从词库导入 ' +
+          (imported.positive.length + imported.negative.length) + ' 个词条，可直接生成。';
+      } else {
+        statusEl.textContent = '已从词库导入负向词条；请先填写正向提示词。';
+      }
       showError('');
     }
 

@@ -99,6 +99,8 @@
 
 - `.form` 是「一行字段 + 按钮」的横排布局；输入框的边框、内边距与字号自动继承。
 - 需要更宽的输入行时加 `form--wide`（文生图页的提示词就是这一档）。
+- 需要整列排布的长表单用 `.form--stack`（投稿 / 词条对话框）；它只在 `.form` 上改成
+  一列字段与按钮，页面不要再另写 `flex-direction: column`。
 - 成组的字段（例如高级参数面板）用 `.field-group`（`<fieldset class="field-group">`），
   它负责边框与内边距，字段仍用原生 `label` / `input`。
 - 对话框里的表单用 `.dialog .form` 的间距，不需要再写 `margin`。

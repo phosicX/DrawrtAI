@@ -14,7 +14,8 @@
 - 清理（启动 + 周期）删文件并清空正负提示词；墓碑期满（2 倍保留期）再由清理线程整行硬删，
   硬删之后 404（墓碑期里始终 410，不因清理线程跑到哪一步而变码）；
 - 用户显式删除（`delete`）= 立刻删行 + 文件，不做墓碑；
-- 启动时清掉 `var/` 里不在库的无主文件（v0.1 遗留 / `.part` 残片）。
+- 启动时把 `data_dir` 里不在库的无主文件移到 `quarantine/`
+  （v0.1 遗留 / `.part` 残片；#121，不直接删除）。
 
 #71 把"是否在资产里"接进这套判据：资产（`asset` 表，只摘标记不删图）与收藏一样免除保留期。
 豁免只看**活跃**标记（`removed_at IS NULL`）——移出资产的那一刻起，这张图立刻按原来的
@@ -24,9 +25,9 @@
 SQL 判据**上（`live_asset_exists()`），否则"列表说还在、清理说该删"这种分叉迟早出现；
 资产服务反过来依赖本模块的归属判定，互相 import 会成环。
 
-磁盘布局只在本模块拼：`var/images/<id>.png` 放 PNG 原件（下载图，也是 ComfyUI 给的字节），
-`var/cache/<id>.webp` 放展示图，首次请求时从原件转码，之后直接命中。派生文件与原件分开放，
-是为了让「命中图不落盘」的断言始终只盯 `var/images/`。
+磁盘布局只在本模块拼：`data_dir/images/<id>.png` 放 PNG 原件（下载图，也是 ComfyUI 给的字节），
+`data_dir/cache/<id>.webp` 放展示图，首次请求时从原件转码，之后直接命中。派生文件与原件分开放，
+是为了让「命中图不落盘」的断言始终只盯 `images/`。
 
 取图返回**字节**而不是路径：`FileResponse` 是延迟打开文件的，另一个线程可能在打开前把文件删掉
 ——那样用户看到的是 503，而正确答案是 `E_IMAGE_GONE`。v0.2 的图最大 1536px（几百 KB 的 WEBP），
@@ -126,6 +127,7 @@ class ImageStore:
     def __init__(self, settings: Settings) -> None:
         self._images_dir = settings.data_dir / "images"
         self._cache_dir = settings.data_dir / "cache"
+        self._quarantine_dir = settings.data_dir / "quarantine"
         # 两个请求同时要同一张展示图时，避免它们写同一个 `.part` 文件互相踩。
         self._lock = threading.Lock()
 
@@ -157,19 +159,44 @@ class ImageStore:
             self.original_path(image_id).unlink(missing_ok=True)
             self.display_path(image_id).unlink(missing_ok=True)
 
-    def remove_orphans(self, known_ids: Container[int]) -> int:
-        """删掉磁盘上不在库里的文件（无属主）：返回删除个数。
+    def _quarantine_file(self, path: Path, kind: str) -> bool:
+        """把无主文件移到 `data_dir/quarantine/<kind>/`，不直接删除（#121）。
 
-        只认 `<id>.png` / `<id>.webp` 且 id 在库里；其余一律算无主——包括 `.part` 残片
-        （上一次进程在改名前崩掉留下的半个文件）和 v0.1 遗留文件。只删文件，不删目录。
-        调用点只有启动清理：那时任务还没开始，不存在"正在写的文件"这种竞态。
+        同名文件已存在时加计数后缀，避免覆盖上一次隔离的文件；失败只记告警。
         """
 
-        removed = 0
+        destination_dir = self._quarantine_dir / kind
+        try:
+            destination_dir.mkdir(parents=True, exist_ok=True)
+            candidate = destination_dir / path.name
+            counter = 1
+            while candidate.exists():
+                candidate = destination_dir / f"{path.stem}.{counter}{path.suffix}"
+                counter += 1
+            path.replace(candidate)
+        except OSError as exc:
+            logger.warning(
+                "orphan quarantine failed path=%s error=%s",
+                path.name,
+                type(exc).__name__,
+            )
+            return False
+        return True
+
+    def quarantine_orphans(self, known_ids: Container[int]) -> int:
+        """把磁盘上不在库里的文件移到隔离目录（无属主）：返回移动个数（#121）。
+
+        只认 `<id>.png` / `<id>.webp` 且 id 在库里；其余一律算无主——包括 `.part` 残片
+        （上一次进程在改名前崩掉留下的半个文件）和 v0.1 遗留文件。只移文件，不删目录，
+        不直接 unlink：库指错 / 为空时也不能把用户图片删掉。调用点只有启动清理：那时任务
+        还没开始，不存在"正在写的文件"这种竞态。
+        """
+
+        moved = 0
         with self._lock:
-            for directory, suffix in (
-                (self._images_dir, ".png"),
-                (self._cache_dir, ".webp"),
+            for directory, suffix, kind in (
+                (self._images_dir, ".png", "images"),
+                (self._cache_dir, ".webp", "cache"),
             ):
                 if not directory.is_dir():
                     continue
@@ -183,18 +210,9 @@ class ImageStore:
                     )
                     if owned:
                         continue
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError as exc:
-                        # 一个被占用的残留文件不该拖垮启动：跳过它，下一轮启动再试。
-                        logger.warning(
-                            "image orphan sweep failed path=%s error=%s",
-                            path.name,
-                            type(exc).__name__,
-                        )
-                        continue
-                    removed += 1
-        return removed
+                    if self._quarantine_file(path, kind):
+                        moved += 1
+        return moved
 
     # ---- 审阅副本（投稿，ADR-0007 §5）--------------------------------------
     def review_copy_path(self, submission_id: int) -> Path:
@@ -263,26 +281,26 @@ class ImageStore:
                 raise ImageGone(path.name)
             return path.read_bytes()
 
-    def remove_orphan_works(
+    def quarantine_orphan_works(
         self,
         pending_ids: Container[int],
         work_ids: Container[int],
     ) -> int:
-        """启动清点：删 `var/works/` 下不在库的副本与 `.part` 残片（#74）。
+        """启动清点：把 `data_dir/works/` 下不在库的副本与 `.part` 残片移到隔离目录（#121）。
 
         - `works/pending/<id>.webp` 只认**仍待审**的投稿；撤回 / 被拒 / 已通过的行不该再留文件；
         - `works/<id>.webp` 只认仍存在的作品（下架不删副本，所以不按状态过滤）；
-        - `.part` 残片一律删。只删文件，不删目录。
+        - `.part` 残片一律隔离。只移文件，不删目录、不直接 unlink。
         """
 
-        removed = 0
+        moved = 0
         with self._lock:
             works_dir = self._data_works_dir()
             directories = (
-                (works_dir / "pending", pending_ids),
-                (works_dir, work_ids),
+                (works_dir / "pending", pending_ids, "works/pending"),
+                (works_dir, work_ids, "works"),
             )
-            for directory, known in directories:
+            for directory, known, kind in directories:
                 if not directory.is_dir():
                     continue
                 for path in directory.iterdir():
@@ -291,17 +309,9 @@ class ImageStore:
                     owned = path.stem.isdigit() and int(path.stem) in known
                     if owned and path.suffix == ".webp":
                         continue
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError as exc:
-                        logger.warning(
-                            "work orphan sweep failed path=%s error=%s",
-                            path.name,
-                            type(exc).__name__,
-                        )
-                        continue
-                    removed += 1
-        return removed
+                    if self._quarantine_file(path, kind):
+                        moved += 1
+        return moved
 
     def _data_works_dir(self) -> Path:
         # `_images_dir` 的父目录就是 data_dir；单独存一份字段要改构造函数的所有调用点。
@@ -469,9 +479,9 @@ class ImageLibrary:
 
     # ---- 生命周期 ---------------------------------------------------------
     def start(self) -> None:
-        """启动：先清无主文件、再清一次过期行，然后起周期清理线程（ADR-0006 §5）。"""
+        """启动：先隔离无主文件、再清一次过期行，然后起周期清理线程（ADR-0006 §5）。"""
 
-        self.purge_orphans()
+        self.quarantine_orphans()
         self.purge_expired()
         self._stop.clear()
         self._thread = threading.Thread(
@@ -941,15 +951,16 @@ class ImageLibrary:
             logger.info("image purge tombstoned=%d removed=%d", tombstoned, removed)
         return PurgeResult(tombstoned=tombstoned, removed=removed)
 
-    def purge_orphans(self) -> int:
-        """启动清理：删掉 `var/` 里不在库的文件（v0.1 遗留 / 崩溃残片），日志记数量。"""
+    def quarantine_orphans(self) -> int:
+        """启动清理：把 `data_dir` 里不在库的文件移到隔离目录（v0.1 遗留 / 崩溃残片），
+        日志记数量。"""
 
         with self._db.session_factory() as session:
             known = set(session.scalars(select(ImageRow.id)))
-        removed = self._store.remove_orphans(known)
-        if removed:
-            logger.info("image orphan sweep removed=%d", removed)
-        return removed
+        moved = self._store.quarantine_orphans(known)
+        if moved:
+            logger.info("image orphan sweep quarantined=%d", moved)
+        return moved
 
     def _tombstone(self, expired_before: datetime, hard_cutoff: datetime) -> int:
         """删文件 + 清空正负提示词；窗口是 [hard_cutoff, expired_before)。

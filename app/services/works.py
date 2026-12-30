@@ -266,7 +266,8 @@ class Works:
         return detail
 
     def sweep_orphans(self) -> int:
-        """启动清点：删 `var/works/` 里不在库的副本（撤回 / 被拒 / 崩溃残留）。"""
+        """启动清点：把 `data_dir/works/` 里不在库的副本移进隔离目录
+        （撤回 / 被拒 / 崩溃残留；#121）。"""
 
         with self._db.session_factory() as session:
             # 下架的作品也保留副本（作品行还在），所以清点按"作品行存在"而不是"可见"。
@@ -276,7 +277,7 @@ class Works:
                     select(Submission.id).where(Submission.status == "pending")
                 )
             )
-        return self._store.remove_orphan_works(pending_submissions, work_ids)
+        return self._store.quarantine_orphan_works(pending_submissions, work_ids)
 
     # ---- 内部 -------------------------------------------------------------
     @staticmethod

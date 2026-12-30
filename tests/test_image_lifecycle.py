@@ -317,13 +317,14 @@ def test_delete_requires_login_and_is_forbidden_when_frozen(
         assert [row["id"] for row in image_rows(client)] == [image["id"]]
 
 
-def test_startup_sweep_removes_files_without_a_row_and_keeps_the_owned_ones(
+def test_startup_sweep_quarantines_files_without_a_row_and_keeps_the_owned_ones(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
-    """AC：启动清理磁盘上不在库里的无主旧文件；有行的文件一个都不能误删。"""
+    """AC（#121）：启动清扫把不在库里的无主文件移进隔离目录，不直接删除；有行的文件一个都不能动。"""
 
     images_dir = settings.data_dir / "images"
     cache_dir = settings.data_dir / "cache"
+    quarantine = settings.data_dir / "quarantine"
     images_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
     # v0.1 遗留 / 崩溃残片：没有对应行，也没有属主。
@@ -335,6 +336,9 @@ def test_startup_sweep_removes_files_without_a_row_and_keeps_the_owned_ones(
         assert not (images_dir / "987654.png").exists()
         assert not (cache_dir / "987654.webp").exists()
         assert not (images_dir / "123.png.part").exists()
+        assert (quarantine / "images" / "987654.png").read_bytes() == b"\x89PNG\r\n\x1a\nstale"
+        assert (quarantine / "cache" / "987654.webp").read_bytes() == b"RIFF____WEBPstale"
+        assert (quarantine / "images" / "123.png.part").read_bytes() == b"half written"
 
         task = generate_task(client, fake_comfy)
         image = task["images"][0]

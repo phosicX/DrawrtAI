@@ -17,6 +17,16 @@
   <p id="lexicon-status" class="muted" role="status">词库加载中…</p>
   <p id="lexicon-error" class="bad" role="alert"></p>
 
+  <section id="lexicon-admin" class="card lexicon-admin" hidden>
+    <h2>管理员维护</h2>
+    <p class="muted page-lede">
+      新增、编辑与软删词条会立刻回读词库列表；软删词条不再出现在本页与后续检索中。游客与普通用户看不到这些入口。
+    </p>
+    <div class="lexicon-actions">
+      <button id="lexicon-add" type="button" class="btn btn--primary">新增词条</button>
+    </div>
+  </section>
+
   <main class="lexicon-layout">
     <section class="card lexicon-browser" aria-labelledby="lexicon-browse-title">
       <h2 id="lexicon-browse-title">浏览词条</h2>
@@ -59,16 +69,6 @@
     </aside>
   </main>
 
-  <section id="lexicon-admin" class="card lexicon-admin" hidden>
-    <h2>管理员维护</h2>
-    <p class="muted page-lede">
-      新增、编辑与软删词条会立刻回读词库列表；软删词条不再出现在本页与后续检索中。游客与普通用户看不到这些入口。
-    </p>
-    <div class="lexicon-actions">
-      <button id="lexicon-add" type="button" class="btn btn--primary">新增词条</button>
-    </div>
-  </section>
-
   <dialog id="lexicon-dialog" class="dialog">
     <h2 id="lexicon-dialog-title">新增词条</h2>
     <form id="lexicon-form" class="form form--stack">
@@ -77,7 +77,7 @@
       <label for="lexicon-form-en">英文写法</label>
       <input id="lexicon-form-en" type="text" maxlength="200" required>
       <label for="lexicon-form-zh">中文释义</label>
-      <input id="lexicon-form-zh" type="text" maxlength="200" required>
+      <textarea id="lexicon-form-zh" rows="3" maxlength="200" required></textarea>
       <p id="lexicon-dialog-error" class="bad" role="alert"></p>
       <div class="dialog-actions">
         <button id="lexicon-save" type="submit" class="btn btn--primary">保存</button>

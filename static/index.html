@@ -97,7 +97,7 @@
   <!-- 登录/注册框（#47）：没登录时点「生成」或导航里的「登录」都会打开它。 -->
   <dialog id="auth-dialog" class="dialog">
     <h2>登录</h2>
-    <form id="login-form" class="form">
+    <form id="login-form" class="form form--stack">
       <label for="login-email">邮箱</label>
       <input id="login-email" name="email" type="email" autocomplete="username" maxlength="254" required>
       <label for="login-password">密码</label>
@@ -105,7 +105,7 @@
       <button type="submit" class="btn btn--primary">登录</button>
     </form>
     <h2>注册</h2>
-    <form id="register-form" class="form">
+    <form id="register-form" class="form form--stack">
       <label for="register-email">邮箱</label>
       <input id="register-email" name="email" type="email" autocomplete="username" maxlength="254" required>
       <label for="register-password">密码</label>

@@ -28,6 +28,9 @@ dependencies = [
     "lancedb==0.42.1",
     "langchain-core==1.9.7",
     "langchain-lancedb==0.1.0",
+    # v0.4 MCP 只读服务（#109，ADR-0009 §5 决定 25–27）：mcp 2.x 是 v1 的 breaking 改版，
+    # 版本与 API 用法由依赖 spike #103 实测锁定。
+    "mcp==2.4.1",
 ]
 
 [project.optional-dependencies]

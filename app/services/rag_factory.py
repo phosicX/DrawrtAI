@@ -14,13 +14,46 @@ logger = logging.getLogger("drawrtai")
 def build_retrieval_service(
     lexicon: LexiconReader, settings: Settings
 ) -> RagRetrievalService:
-    if not settings.rag_enabled:
+    return _assemble(
+        lexicon,
+        settings,
+        enabled=settings.rag_enabled,
+        allow_index_creation=True,
+    )
+
+
+def build_readonly_retrieval_service(
+    lexicon: LexiconReader, settings: Settings
+) -> RagRetrievalService:
+    """MCP 等只读进程：遵守 RAG 开关，且索引目录不存在时不创建、不写盘。"""
+
+    return _assemble(
+        lexicon,
+        settings,
+        enabled=settings.rag_enabled,
+        allow_index_creation=False,
+    )
+
+
+def _assemble(
+    lexicon: LexiconReader,
+    settings: Settings,
+    *,
+    enabled: bool,
+    allow_index_creation: bool,
+) -> RagRetrievalService:
+    if not enabled:
         return RagRetrievalService(
             lexicon, index=None, model=settings.embedding_model, enabled=False
         )
 
     key = settings.effective_embedding_key()
     if not key:
+        return RagRetrievalService(
+            lexicon, index=None, model=settings.embedding_model, enabled=True
+        )
+    path = settings.effective_lancedb_path()
+    if not allow_index_creation and not path.exists():
         return RagRetrievalService(
             lexicon, index=None, model=settings.embedding_model, enabled=True
         )
@@ -37,7 +70,7 @@ def build_retrieval_service(
             timeout_s=settings.embedding_timeout_s,
         )
         embeddings = OpenAICompatibleEmbeddings(client)
-        index = LanceTagIndex(settings.effective_lancedb_path(), embeddings)
+        index = LanceTagIndex(path, embeddings)
     except Exception as exc:
         logger.warning("rag retrieval keyword-only reason=%s", type(exc).__name__)
         return RagRetrievalService(

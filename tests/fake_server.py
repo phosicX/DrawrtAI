@@ -21,8 +21,9 @@ class FakeHttpServer:
     #: 报错文案里用的名字（子类覆盖成"假 ComfyUI" / "假云端 LLM"）。
     label = "假服务"
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, *, lifespan: str = "off") -> None:
         self._app = app
+        self._lifespan = lifespan
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
         self._port: int | None = None
@@ -39,7 +40,9 @@ class FakeHttpServer:
         sock.bind(("127.0.0.1", 0))
         self._port = int(sock.getsockname()[1])
 
-        config = uvicorn.Config(self._app, log_level="error", access_log=False, lifespan="off")
+        config = uvicorn.Config(
+            self._app, log_level="error", access_log=False, lifespan=self._lifespan
+        )
         server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()

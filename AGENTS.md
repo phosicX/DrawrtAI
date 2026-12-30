@@ -284,8 +284,8 @@ app/
   api/             路由（thin）
   core/            config, errors, logging, clock（可注入时钟）
   services/        accounts / admin / artifacts / assets / cloud_http / comfy / images / lexicon / llm /
-                   messages / model_catalogue / prompt / publication / queue / rag_adapter /
-                   rag_embedding / rag_factory / rag_service / rag_types / review / runtime /
+                   mcp_server（MCP 只读服务，v0.4）/ messages / model_catalogue / prompt / publication /
+                   queue / rag_adapter / rag_embedding / rag_factory / rag_service / rag_types / review / runtime /
                    submissions / text_gate / warmup / works / workflow
   models/          pydantic schema
   db/              引擎 / 会话 / SQLAlchemy 模型（v0.2，ADR-0006）
@@ -296,7 +296,7 @@ static/            无构建链前端：home.html（首页入口壳，`/`）+ in
 tests/
 scripts/           bootstrap.ps1 / whoami.ps1 / warmup.py / demo.ps1 / verify/ /
                    gen_schema.py / init_dev_db.py / reset_dev_data.py / create_admin.py（v0.2） /
-                   lexicon/seed.py（v0.4）
+                   lexicon/seed.py（v0.4） / mcp_server.py / mcp_smoke.py（v0.4）
 docs/              agents/, adr/, api.md
 db/                schema.sql（建库建表，人工执行）+ migrations/NNN-*.sql（ADR-0006）
 ```

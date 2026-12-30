@@ -414,10 +414,10 @@ def test_reviewer_or_author_deleted_work_does_not_break_the_wall(
         admin_context.__exit__(None, None, None)
 
 
-def test_startup_sweep_keeps_live_copies_and_removes_orphans(
+def test_startup_sweep_keeps_live_copies_and_quarantines_orphans(
     settings: Settings, fake_comfy: FakeComfyServer
 ) -> None:
-    """启动作业清点：只删不在库的审阅 / 作品副本，活文件一个都不能碰。"""
+    """启动作业清点（#121）：把不在库的审阅 / 作品副本移进隔离目录，活文件一个都不能碰。"""
 
     admin_context, admin = _admin(settings)
     try:
@@ -443,6 +443,10 @@ def test_startup_sweep_keeps_live_copies_and_removes_orphans(
             assert not orphan_pending.exists()
             assert not orphan_work.exists()
             assert not partial.exists()
+            quarantine = settings.data_dir / "quarantine" / "works"
+            assert (quarantine / "pending" / "999.webp").read_bytes() == b"orphan"
+            assert (quarantine / "999.webp").read_bytes() == b"orphan"
+            assert (quarantine / "pending" / "12.webp.part").read_bytes() == b"orphan"
     finally:
         admin_context.__exit__(None, None, None)
 

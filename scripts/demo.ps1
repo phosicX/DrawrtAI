@@ -23,6 +23,7 @@ param(
     [int]$Port = 8000,
     [string]$BindHost = '0.0.0.0',
     [string]$Python,
+    [string]$LogDir,
     [int]$HealthTimeoutSec = 40,
     [switch]$SkipWarmup,
     [switch]$SkipSmoke,
@@ -39,8 +40,9 @@ $root = Split-Path -Parent $PSScriptRoot
 # When uvicorn listens on 0.0.0.0, probe loopback; otherwise probe the bound address.
 $localHost = if ($BindHost -eq '0.0.0.0' -or $BindHost -eq '::') { '127.0.0.1' } else { $BindHost }
 $script:server = $null
-$script:logOut = Join-Path $root 'var\demo-server.out.log'
-$script:logErr = Join-Path $root 'var\demo-server.err.log'
+$logDirectory = if ($LogDir) { $LogDir } else { Join-Path $root 'var' }
+$script:logOut = Join-Path $logDirectory 'demo-server.out.log'
+$script:logErr = Join-Path $logDirectory 'demo-server.err.log'
 
 function Resolve-Python {
     if ($Python) {
@@ -96,9 +98,8 @@ function Wait-Health {
 
 $pythonPath = Resolve-Python
 
-$varDir = Join-Path $root 'var'
-if (-not (Test-Path -LiteralPath $varDir)) {
-    New-Item -ItemType Directory -Path $varDir -Force | Out-Null
+if (-not (Test-Path -LiteralPath $logDirectory)) {
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 }
 
 Write-Host "==> [1/3] starting backend on ${BindHost}:$Port"
@@ -164,7 +165,6 @@ try {
 finally {
     Stop-DemoServer
 }
-
 
 
 

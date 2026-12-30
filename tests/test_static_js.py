@@ -1305,6 +1305,28 @@ def test_login_and_register_forms_stack_labels_above_their_inputs() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("page", "dialog_id"),
+    ((INDEX_HTML, "auth-dialog"), (LEXICON_HTML, "lexicon-dialog")),
+)
+def test_wide_dialogs_share_one_component_modifier(page: Path, dialog_id: str) -> None:
+    """#122：登录 / 注册与词条编辑对话框共用宽弹窗修饰符，不各页重复宽度规则。"""
+
+    text = page.read_text(encoding="utf-8")
+    assert f'<dialog id="{dialog_id}" class="dialog dialog--wide">' in text
+    wide_rules = [
+        declarations
+        for selector, declarations in _css_rules()
+        if selector == ".dialog--wide"
+    ]
+    assert wide_rules
+    assert any(
+        "width: min(38rem, 92vw)" in declarations
+        and "max-width: 92vw" in declarations
+        for declarations in wide_rules
+    )
+
+
 ADMIN_HARNESS = """
 const [, , moduleUrl, formatUrl] = process.argv;
 const { freezeReasonProblem, canModerate, renderUserRows } = await import(moduleUrl);
@@ -5004,8 +5026,8 @@ def test_lexicon_admin_add_entry_is_above_the_browser_and_admin_only() -> None:
     assert "adminAddEl.addEventListener('click', openCreateDialog)" in text
 
 
-def test_lexicon_dialog_is_wide_and_dialog_textareas_have_usable_area() -> None:
-    """#122：词条编辑 / 新增对话框加宽；多行输入框占满宽度并有可用高度。"""
+def test_lexicon_dialog_textarea_has_usable_width_and_height() -> None:
+    """#122：词条编辑 / 新增对话框的多行输入框占满宽度并有可用高度。"""
 
     text = LEXICON_HTML.read_text(encoding="utf-8")
     form = text.split('<form id="lexicon-form"', 1)[1].split("</form>", 1)[0]
@@ -5015,22 +5037,9 @@ def test_lexicon_dialog_is_wide_and_dialog_textareas_have_usable_area() -> None:
         form,
     )
 
-    rules = _css_rules()
-    dialog_rules = [
-        declarations
-        for selector, declarations in rules
-        if selector == "body.page-lexicon #lexicon-dialog"
-    ]
-    assert dialog_rules
-    assert any(
-        "width: min(38rem, 92vw)" in declarations
-        and "max-width: 92vw" in declarations
-        for declarations in dialog_rules
-    )
-
     textarea_rules = [
         declarations
-        for selector, declarations in rules
+        for selector, declarations in _css_rules()
         if selector == "body.page-lexicon #lexicon-dialog textarea"
     ]
     assert textarea_rules

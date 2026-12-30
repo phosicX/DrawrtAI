@@ -487,6 +487,11 @@ a.card:focus-visible {
   max-width: 32rem;
 }
 
+.dialog--wide {
+  width: min(38rem, 92vw);
+  max-width: 92vw;
+}
+
 .dialog-actions,
 .detail-actions {
   display: flex;
@@ -1076,11 +1081,6 @@ body.page-lexicon .lexicon-selected-zh {
 
 body.page-lexicon .lexicon-admin {
   margin: 0 0 var(--space-4);
-}
-
-body.page-lexicon #lexicon-dialog {
-  width: min(38rem, 92vw);
-  max-width: 92vw;
 }
 
 body.page-lexicon #lexicon-dialog textarea {

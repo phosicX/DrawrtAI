@@ -394,6 +394,12 @@ a.card:focus-visible {
   width: 100%;
 }
 
+/* 竖排表单的主轴是高度：输入框不能再沿用横排的 14rem flex-basis。 */
+.form.form--stack :is(input[type="text"], input[type="email"], input[type="password"],
+    input[type="search"]) {
+  flex: 0 0 auto;
+}
+
 .form input[type="checkbox"],
 .form input[type="radio"] {
   width: 1rem;
@@ -1069,7 +1075,17 @@ body.page-lexicon .lexicon-selected-zh {
 }
 
 body.page-lexicon .lexicon-admin {
-  margin-top: var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+
+body.page-lexicon #lexicon-dialog {
+  width: min(38rem, 92vw);
+  max-width: 92vw;
+}
+
+body.page-lexicon #lexicon-dialog textarea {
+  width: 100%;
+  min-height: calc(var(--space-6) * 2);
 }
 
 /* ---- 小屏 ---- */

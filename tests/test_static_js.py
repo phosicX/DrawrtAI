@@ -57,6 +57,15 @@ GALLERY_HTML = STATIC_DIR / "gallery.html"
 ADMIN_HTML = STATIC_DIR / "admin.html"
 LEXICON_HTML = STATIC_DIR / "lexicon.html"
 NODE = shutil.which("node")
+SITE_NAV_LABELS = ["首页", "文生图", "画廊", "词库", "用户空间", "后台"]
+SITE_NAV_HREFS = [
+    "/",
+    "/index.html",
+    "/gallery.html",
+    "/lexicon.html",
+    "/space.html",
+    "/admin.html",
+]
 
 # 只有真正要执行 JS 的用例依赖 node；页面接线那条用纯 Python 断言，不该被一起跳过。
 requires_node = pytest.mark.skipif(
@@ -952,9 +961,7 @@ def test_nav_shows_login_for_guests_and_space_for_signed_in_users(tmp_path: Path
     assert [item["kind"] for item in user] == [
         "link", "link", "link", "link", "link", "text", "button",
     ]
-    assert [item["label"] for item in user[:5]] == [
-        "首页", "文生图", "画廊", "用户空间", "词库",
-    ]
+    assert [item["label"] for item in user[:5]] == SITE_NAV_LABELS[:5]
     assert user[5]["label"] == "你好，小明"
     assert user[6]["action"] == "logout"
 
@@ -1260,6 +1267,44 @@ def test_index_page_wires_the_login_dialog_and_gated_submit() -> None:
     assert "refreshNav()" in text
 
 
+def test_login_and_register_forms_stack_labels_above_their_inputs() -> None:
+    """#122：登录 / 注册卡片竖排，标签紧邻对应输入框；输入框不能在列方向被拉高。"""
+
+    text = INDEX_HTML.read_text(encoding="utf-8")
+    forms = (
+        (
+            "login-form",
+            (("login-email", "login-email"), ("login-password", "login-password")),
+        ),
+        (
+            "register-form",
+            (
+                ("register-email", "register-email"),
+                ("register-password", "register-password"),
+                ("register-nickname", "register-nickname"),
+            ),
+        ),
+    )
+    for form_id, fields in forms:
+        assert f'<form id="{form_id}" class="form form--stack">' in text
+        form = text.split(f'<form id="{form_id}"', 1)[1].split("</form>", 1)[0]
+        for label_id, input_id in fields:
+            assert re.search(
+                rf'<label for="{label_id}">[^<]+</label>\s*<input id="{input_id}"',
+                form,
+            ), (form_id, label_id)
+
+    stacked_inputs = [
+        declarations
+        for selector, declarations in _css_rules()
+        if ".form--stack" in selector and "input" in selector
+    ]
+    assert any(
+        "flex: 0 0 auto" in declarations
+        for declarations in stacked_inputs
+    )
+
+
 ADMIN_HARNESS = """
 const [, , moduleUrl, formatUrl] = process.argv;
 const { freezeReasonProblem, canModerate, renderUserRows } = await import(moduleUrl);
@@ -1417,7 +1462,8 @@ process.stdout.write(JSON.stringify({
 
 @requires_node
 def test_only_admins_see_the_admin_nav_entry(tmp_path: Path) -> None:
-    """#76 / #108：后台入口只在管理员登录后出现；词库人人可见；普通用户与游客没有后台。
+    """#76 / #108 / #122：后台入口只在管理员登录后出现；词库排在用户空间前；
+    普通用户与游客没有后台。
 
     这条同时守住「后台是第六项、排在站点五项之后」——它是站点导航的一部分，
     不是塞进账号区的按钮。
@@ -1434,16 +1480,8 @@ process.stdout.write(JSON.stringify({
 """
     rendered = _run_harness(harness, NAV_JS, tmp_path)
     admin_links = [item for item in rendered["admin"] if item["kind"] == "link"]
-    assert [item["href"] for item in admin_links] == [
-        "/",
-        "/index.html",
-        "/gallery.html",
-        "/space.html",
-        "/lexicon.html",
-        "/admin.html",
-    ]
-    assert admin_links[4]["label"] == "词库"
-    assert admin_links[5]["label"] == "后台"
+    assert [item["href"] for item in admin_links] == SITE_NAV_HREFS
+    assert [item["label"] for item in admin_links] == SITE_NAV_LABELS
     for who in ("user", "guest"):
         links = [item for item in rendered[who] if item["kind"] == "link"]
         assert all(item["href"] != "/admin.html" for item in links)
@@ -2788,7 +2826,8 @@ def test_pages_use_the_shared_button_form_card_and_dialog_components() -> None:
     for text, name in ((index, "index.html"), (space, "space.html"), (admin, "admin.html")):
         assert 'class="btn' in text, name
         assert 'class="dialog' in text, name
-    assert 'class="form"' in index
+    assert 'class="form form--wide"' in index
+    assert 'class="form form--stack"' in index
     assert 'class="form"' in space
     # 卡片组件至少落在文生图页的改写面板与管理页的表格容器上。
     assert 'class="card' in index
@@ -2811,17 +2850,18 @@ process.stdout.write(JSON.stringify({
 def test_nav_lists_the_current_items_and_the_gallery_entry_links_to_the_page(
     tmp_path: Path,
 ) -> None:
-    """#76 / #108：站点六项由一份配置产出；后台项只对管理员出现，其余五项（含词库）人人可见。"""
+    """#76 / #108 / #122：站点六项由一份配置产出；后台项只对管理员出现，
+    其余五项（含词库）人人可见。"""
 
     rendered = _run_harness(SITE_NAV_HARNESS, NAV_JS, tmp_path)
-    assert rendered["configured"] == ["首页", "文生图", "画廊", "用户空间", "词库", "后台"]
+    assert rendered["configured"] == SITE_NAV_LABELS
 
     # 管理员看到六项；普通用户与游客看不到后台，但看得到词库（#108）。
     assert [item["label"] for item in rendered["admin"][:6]] == rendered["configured"]
     for group in ("user", "guest"):
         items = rendered[group]
         assert [item["label"] for item in items[:5]] == rendered["configured"][:5]
-        assert items[4]["href"] == "/lexicon.html"
+        assert [item["href"] for item in items[:5]] == SITE_NAV_HREFS[:5]
         assert all("后台" not in item["label"] for item in items)
     for group in ("admin", "user", "guest"):
         items = rendered[group]
@@ -4947,6 +4987,57 @@ def test_lexicon_page_wires_public_read_and_admin_controls_behind_role() -> None
     assert "/index.html?login=1" in text
     for forbidden in ("innerHTML", "img.src", "/images/", "<style", 'style="'):
         assert forbidden not in text, forbidden
+
+
+def test_lexicon_admin_add_entry_is_above_the_browser_and_admin_only() -> None:
+    """#122：管理员新增入口在词库页顶部，不必滑到底；非管理员仍由角色过滤隐藏。"""
+
+    text = LEXICON_HTML.read_text(encoding="utf-8")
+    admin_start = text.index('<section id="lexicon-admin"')
+    layout_start = text.index('<main class="lexicon-layout">')
+    assert admin_start < layout_start
+
+    admin_section = text[admin_start : text.index("</section>", admin_start)]
+    assert 'id="lexicon-add"' in admin_section
+    assert ">新增词条</button>" in admin_section
+    assert "adminEl.hidden = !canManage" in text
+    assert "adminAddEl.addEventListener('click', openCreateDialog)" in text
+
+
+def test_lexicon_dialog_is_wide_and_dialog_textareas_have_usable_area() -> None:
+    """#122：词条编辑 / 新增对话框加宽；多行输入框占满宽度并有可用高度。"""
+
+    text = LEXICON_HTML.read_text(encoding="utf-8")
+    form = text.split('<form id="lexicon-form"', 1)[1].split("</form>", 1)[0]
+    assert re.search(
+        r'<label for="lexicon-form-zh">[^<]+</label>\s*'
+        r'<textarea id="lexicon-form-zh"[^>]*rows="\d+"',
+        form,
+    )
+
+    rules = _css_rules()
+    dialog_rules = [
+        declarations
+        for selector, declarations in rules
+        if selector == "body.page-lexicon #lexicon-dialog"
+    ]
+    assert dialog_rules
+    assert any(
+        "width: min(38rem, 92vw)" in declarations
+        and "max-width: 92vw" in declarations
+        for declarations in dialog_rules
+    )
+
+    textarea_rules = [
+        declarations
+        for selector, declarations in rules
+        if selector == "body.page-lexicon #lexicon-dialog textarea"
+    ]
+    assert textarea_rules
+    assert any(
+        "width: 100%" in declarations and "min-height" in declarations
+        for declarations in textarea_rules
+    )
 
 
 def test_index_page_consumes_the_lexicon_import_without_other_form_fields() -> None:

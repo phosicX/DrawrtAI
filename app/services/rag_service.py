@@ -310,7 +310,7 @@ class RagRetrievalService:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         ids = [tag.id for tag in results]
         if degraded:
-            logger.info(
+            logger.warning(
                 "rag retrieval top_k=%d hits=%d ids=%s elapsed_ms=%.1f "
                 "degraded=True mode=%s reason=%s",
                 limit,

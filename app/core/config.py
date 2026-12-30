@@ -137,6 +137,13 @@ class Settings:
     rag_enabled: bool = True
     # None = 未设；有效值见 effective_lancedb_path()（回退到仓库 var/lancedb）。
     lancedb_path: Path | None = None
+    # ---- v0.4 MCP 只读服务（#109，ADR-0009 §5 决定 26）----
+    # 独立进程，不挂进 FastAPI；默认只监听回环。非回环必须同时设置 token，否则进程拒绝启动。
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8765
+    mcp_token: str | None = None
+    # 进程内令牌桶：默认 60 次/分钟（按 HTTP 请求计），多 worker 会成倍放大限额。
+    mcp_rate_per_min: int = 60
 
     def effective_embedding_key(self) -> str | None:
         """embedding key：显式值优先，否则回退提示词改写的 key。"""
@@ -180,6 +187,8 @@ class Settings:
             or None
         )
         lancedb = (source.get("DRAWRTAI_LANCEDB_PATH") or "").strip()
+        mcp_host = (source.get("DRAWRTAI_MCP_HOST") or "").strip() or "127.0.0.1"
+        mcp_token = (source.get("DRAWRTAI_MCP_TOKEN") or "").strip() or None
         data_dir_path = Path(data_dir) if data_dir else DEFAULT_DATA_DIR
         return cls(
             comfy_base_url=base_url,
@@ -214,4 +223,8 @@ class Settings:
             ),
             rag_enabled=_env_bool(source, "DRAWRTAI_RAG_ENABLED", True),
             lancedb_path=Path(lancedb) if lancedb else None,
+            mcp_host=mcp_host,
+            mcp_port=_env_int(source, "DRAWRTAI_MCP_PORT", 8765),
+            mcp_token=mcp_token,
+            mcp_rate_per_min=_env_int(source, "DRAWRTAI_MCP_RATE_PER_MIN", 60),
         )

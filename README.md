@@ -105,6 +105,9 @@ v0.4 新增 `005-lexicon.sql`（词库 `lexicon_tag` / `lexicon_meta` 两张表�
 - 健康检查：`GET /api/health`（ComfyUI 不可达时**仍然 200**，只在 `comfy.reachable` 里如实报告）
 - 交互式契约：<http://127.0.0.1:8000/docs>，仓库内的可读版本是 [`docs/api.md`](docs/api.md)
 
+MCP 只读服务（v0.4，#109）的入口是 `.\.venv\Scripts\python.exe scripts\mcp_server.py`（默认
+`http://127.0.0.1:8765/mcp`）；环境变量、工具 schema 与 client 配置见 [`docs/mcp.md`](docs/mcp.md)。
+
 ## 演示前：一条命令
 
 ```powershell
@@ -185,6 +188,7 @@ app/
                      lexicon（词库表 / 版本 / 管理员 CRUD / seed 导入，v0.4）、
                      rag_embedding（embedding 客户端）、rag_adapter（LangChain / LanceDB 适配器）、
                      rag_service（混合检索与索引同步）、rag_factory（装配与降级）、rag_types（领域类型）、
+                     mcp_server（MCP 只读工具 / Bearer 鉴权 / 令牌桶 / 独立进程装配，v0.4）、
                      cloud_http（云端 OpenAI 兼容 HTTP 的共享失败归类，v0.4）、
                      artifacts（ComfyUI 侧产物清理）、warmup（演示预热门）、runtime
   db/                引擎 / 会话 / SQLAlchemy 模型（app/db/，v0.2，ADR-0006）
@@ -205,6 +209,8 @@ scripts/
   reset_dev_data.py  清空开发库的图片 / 消息 / 会话，默认保留账号、默认 dry-run（v0.2）
   create_admin.py    建管理员账号（v0.2）
   lexicon/           词库种子抽取 / 清洗（#104）与幂等导入 seed.py（#105）
+  mcp_server.py      MCP 只读服务（Streamable HTTP，独立进程，v0.4）
+  mcp_smoke.py       MCP 官方 SDK client 冒烟（v0.4）
   verify/            四个 ComfyUI-Nudenet 验证脚本
 assets/              工作流模板、外部词表样例（moderation/blocklist.example.txt）
 docs/                api.md / moderation.md / adr/ / agents/ / model.yaml / PRD

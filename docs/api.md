@@ -1,4 +1,4 @@
-# DrawrtAI API 契约（v0.3 全量 + v0.4 词库）
+# DrawrtAI API 契约（v0.4.0）
 
 本文件是前后端并行的**唯一契约**。代码里的可执行副本是 `app/models/api.py`（请求/响应模型）
 与 `app/core/errors.py`（错误码）；服务起来后 `GET /docs` 是同一份东西的 OpenAPI 渲染。
@@ -6,7 +6,7 @@
 > 改契约的顺序：先改本文件 → 再改 `app/models/api.py` 与 `app/core/errors.py` → 最后改实现与测试。
 > `tests/test_errors.py` 会守住「本文件的错误码表 == 代码里的枚举」。
 
-- 版本：v0.3.1（§1–§5 全量：§5.1 资产 / §5.2 投稿 / §5.3 作品墙（公开）/ §5.4 审批（管理员）/ §5.5 超分）；
+- 版本：v0.4.0（§1–§5 全量：§5.1 资产 / §5.2 投稿 / §5.3 作品墙（公开）/ §5.4 审批（管理员）/ §5.5 超分）；
   v0.4 词库参见 §6
 - 基址：同源，路径前缀 `/api`
 - 编码：请求与响应都是 `application/json`（图片端点除外）
@@ -104,7 +104,7 @@ v0.1 只有一个 worker：同一时刻最多一个任务在 `generating`，其�
 ```json
 {
   "status": "ok",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "comfy": {"configured": true, "reachable": true, "detail": null},
   "moderation": {
     "builtin_entries": 11,

@@ -2,6 +2,49 @@
 
 本项目的所有重要变更都记在这里。版本号跟 GitHub 上的 tag 走；每一条都对应主分支里已合并的 PR。
 
+## [v0.4.0] — 2026-12-31
+
+词库、RAG 与 MCP：独立词库页 + 普通模式改写前检索注入 + 独立只读 MCP 服务。
+ADR：[`docs/adr/0009-lexicon-rag-mcp.md`](docs/adr/0009-lexicon-rag-mcp.md)。
+发布前修复：#121 数据目录隔离与孤儿清扫、#122 导航 / 登录 / 词库界面。
+
+### 新增
+
+- **契约与依赖**（#100 / #103）：ADR-0009 与 GLOSSARY 定下词库 / RAG / MCP 边界；依赖 spike
+  锁定 Windows + Python 3.13 的 `lancedb`、`langchain-core`、`langchain-lancedb`、`mcp` 版本与 API 用法。
+- **词库数据**（#104）：19 类白名单 + 违禁词扫描 + 人工抽查；1960 条参考词条清洗为 1862 条 SFW 种子
+  （blocked 31、duplicate 67），产物 `data/lexicon/tags.json` 与只含计数的报告。
+- **词库存储与 API**（#105）：迁移 `005-lexicon.sql` 新建 `lexicon_tag` / `lexicon_meta`；
+  `GET /api/lexicon/tags` 公开只读，管理员可新增 / 编辑 / 软删；带审计字段、版本递增与幂等 seed 脚本
+  `scripts/lexicon/seed.py`。
+- **检索层**（#106）：embedding 客户端、LangChain + LanceDB 混合检索与中文别名；索引记录模型 / 维度 /
+  词库版本，启动后台重建、管理员增量同步与 `scripts/lexicon/build_index.py`；embedding 不可用退关键词。
+- **RAG 注入**（#107）：普通模式改写前检索 top-k 词条并注入上下文；输出 JSON 契约与 L1 位置不变，
+  失败降级，`DRAWRTAI_RAG_ENABLED=false` 时行为与 v0.3.1 一致。
+- **词库页面**（#108）：独立 `/lexicon.html`，分类 / 自由组合 / 随机 / 中英对照 / 管理员维护；
+  已选英文词可导入文生图（有负向词进高级模式）。
+- **MCP 只读服务**（#109）：独立 Streamable HTTP 进程（默认 `127.0.0.1:8765/mcp`），提供
+  `list_categories` / `search_tags` / `random_tags`；Bearer token、非回环强制 token、令牌桶限流，
+  附官方 SDK client 冒烟与 `docs/mcp.md`。
+
+### 变更
+
+- **版本与文档**（#110）：版本 `0.4.0`；新增 v0.4 发布说明与 CHANGELOG，同步 README / AGENTS /
+  PRD / API 契约 / v0.4 计划状态。
+- **plan 文档归位**（#111）：`docs/v0.3-plan.md` 迁入 `docs/plans/`，同步 11 处引用。
+
+### 修复
+
+- **数据目录隔离**（#121）：测试子进程使用临时运行数据目录，防止启动时孤儿清扫误删真实
+  `var/images` / `var/cache` / `var/works`；孤儿文件不再直接删除，统一移入 `quarantine/`。
+- **界面修复**（#122）：导航「用户空间」与「词库」顺序修正，词库管理员新增入口移到顶部，
+  登录卡片与词库编辑卡片布局调整。
+
+### 已知缺口
+
+- **真实艺术家姓名未被拦截**：`artist` 类保留 106 个真实艺术家名；v0.4 不改分类口径、不拦截，
+  作为已知缺口记录（见 `docs/moderation.md` §7）。后续若要补拦截，另开红线相关票。
+
 ## [v0.3.1] — 2026-12-17
 
 修 v0.3.0 上线后的三处问题（投稿 404、账号注销入口、静态资源缓存），无新功能。
